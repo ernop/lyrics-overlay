@@ -550,7 +550,11 @@ Active when `scoreGenerator` is configured in `settings.json` and either
   hitbox. `desktop/score-window.js` hosts the standard OS window (plain
   left-click focuses the window normally, right-click toggles
   `desktop/score-config-panel.js`, wheel flips pages, `Ctrl+wheel` zooms and
-  auto-releases pinned `score-bars-per-system` when exceeding horizontal fit).
+  auto-releases pinned `score-bars-per-system` when exceeding horizontal fit,
+  and geometry commits suppress self-echoed GSettings `changed` callbacks via
+  `_savingGeometry`—shared across `score-window.js`, `lyric-window.js`,
+  `pitch-window.js`, and `pitch-panel.js`—so cross-monitor moves persist
+  without snapping back).
   `service/settings-page/lead-sheet.js` renders the full-song interactive
   white-paper SVG viewer & editor (`?score=1`) with a matching collapsible
   live `⚙ Sheet options` drawer.

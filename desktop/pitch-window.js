@@ -71,6 +71,7 @@ export class PitchWindow {
         this._lyric = null;
         this._shown = false;
         this._drag = null;
+        this._savingGeometry = false;
         this._box = null;
         this._monitorIndex = monitors.primaryIndex;
 
@@ -195,7 +196,7 @@ export class PitchWindow {
     }
 
     _place() {
-        if (this._drag)
+        if (this._drag || this._savingGeometry)
             return;
         const dock = this._settings.get_string('pitch-dock');
         if (dock === 'separate') {
@@ -378,17 +379,23 @@ export class PitchWindow {
         }
         const settings = this._settings;
         const box = this._box;
-        const area = this._workArea(this._monitorIndex);
-        if (drag.zone === 'move' && drag.snap) {
-            settings.set_string('pitch-dock', drag.snap);
-        } else if (drag.zone === 'move' || drag.dock === 'separate') {
-            settings.set_value('pitch-box', new GLib.Variant('a{sd}', geometryFromBox(box, area)));
-            settings.set_int('pitch-box-monitor', this._monitorIndex === this._monitors.primaryIndex ? -1 : this._monitorIndex);
-            settings.set_string('pitch-dock', 'separate');
-        } else if (drag.dock === 'below' || drag.dock === 'above') {
-            settings.set_double('pitch-docked-height', clamp(box.height / area.height, DOCKED_HEIGHT_RANGE));
-        } else {
-            settings.set_double('pitch-docked-width', clamp(box.width / area.width, DOCKED_WIDTH_RANGE));
+        const monitorIndex = this._monitorIndex;
+        const area = this._workArea(monitorIndex);
+        this._savingGeometry = true;
+        try {
+            if (drag.zone === 'move' && drag.snap) {
+                settings.set_string('pitch-dock', drag.snap);
+            } else if (drag.zone === 'move' || drag.dock === 'separate') {
+                settings.set_int('pitch-box-monitor', monitorIndex === this._monitors.primaryIndex ? -1 : monitorIndex);
+                settings.set_value('pitch-box', new GLib.Variant('a{sd}', geometryFromBox(box, area)));
+                settings.set_string('pitch-dock', 'separate');
+            } else if (drag.dock === 'below' || drag.dock === 'above') {
+                settings.set_double('pitch-docked-height', clamp(box.height / area.height, DOCKED_HEIGHT_RANGE));
+            } else {
+                settings.set_double('pitch-docked-width', clamp(box.width / area.width, DOCKED_WIDTH_RANGE));
+            }
+        } finally {
+            this._savingGeometry = false;
         }
         this._place();
     }

@@ -678,3 +678,112 @@ loop.run();
 
     assert.doesNotMatch(h.desktopLog, /JS ERROR|TypeError|ReferenceError|SyntaxError/u, h.desktopLog);
 }
+
+test('multi-monitor: Piano Lead Sheet, separate pitch panel, and lyric overlay stay on the monitor they are moved to', {timeout: 120000}, async t => {
+    const monitors = [{width: 1600, height: 900}, {width: 1280, height: 720}];
+    const h = await startHarness({
+        answers: ANSWERS,
+        xwayland: true,
+        enableExtension: false,
+        enableRaiser: false,
+        monitors,
+    });
+    t.after(() => h.close());
+
+    await multiMonitorScenario(h, monitors).catch(error => {
+        error.message += `\n--- desktop log:\n${h.desktopLog.split('\n').slice(-40).join('\n')}`
+            + `\n--- service log:\n${h.serviceLog.split('\n').slice(-30).join('\n')}`;
+        throw error;
+    });
+});
+
+async function multiMonitorScenario(h, monitors) {
+    const mon0Right = monitors[0].width;
+    await h.evalJs('Main.overview.hide(); true');
+    await h.waitFor(async () => !(await h.evalJs('Main.overview.visible')), 'overview to close');
+
+    await h.gsettings.set('overlay-enabled', 'true');
+    await h.gsettings.set('score-enabled', 'true');
+    await h.gsettings.set('score-box-monitor', '1');
+    await h.gsettings.set('score-box', "{'cx': 0.5, 'cy': 0.5, 'width': 0.5, 'height': 0.5}");
+
+    await h.startDesktop();
+    const playing = await h.play({tabId: 4, heartbeatMs: 5000, media: media(8), metadata: METADATA, next: null});
+    assert.equal(playing.status, 204);
+
+    const scoreMutter = () => h.evalJs(`global.display.list_all_windows()
+        .filter(w => (w.get_title() ?? '').startsWith('Piano Lead Sheet'))
+        .map(w => ({x: w.get_frame_rect().x, y: w.get_frame_rect().y, width: w.get_frame_rect().width, height: w.get_frame_rect().height, mon: w.get_monitor(), skip_taskbar: w.is_skip_taskbar()}))[0] ?? null`);
+
+    // 1. Piano Lead Sheet opens on Monitor 1, finishes quiet mapping, then moves to Monitor 0 and stays there past the save debounce.
+    const initialScore = await h.waitFor(async () => {
+        const w = await scoreMutter();
+        return w && !w.skip_taskbar && w.mon === 1 && w;
+    }, 'Piano Lead Sheet to map quietly on Monitor 1');
+    assert.ok(initialScore.x >= mon0Right, JSON.stringify(initialScore));
+
+    await h.evalJs(`(() => {
+        const w = global.display.list_all_windows().find(x => (x.get_title() ?? '').startsWith('Piano Lead Sheet'));
+        w.move_frame(true, 300, 200);
+        return true;
+    })()`);
+    await sleep(600);
+    const scoreOn0 = await scoreMutter();
+    assert.equal(scoreOn0?.mon, 0, `Piano Lead Sheet popped back from Monitor 0: ${JSON.stringify(scoreOn0)}`);
+    assert.ok(near(scoreOn0.x, 300, 12), `Piano Lead Sheet drifted after move: ${JSON.stringify(scoreOn0)}`);
+    assert.equal((await h.gsettings.get('score-box-monitor')).trim(), '-1');
+
+    // Move Piano Lead Sheet back to Monitor 1 and confirm it stays on Monitor 1 too.
+    await h.evalJs(`(() => {
+        const w = global.display.list_all_windows().find(x => (x.get_title() ?? '').startsWith('Piano Lead Sheet'));
+        w.move_frame(true, ${mon0Right + 200}, 140);
+        return true;
+    })()`);
+    await sleep(600);
+    const scoreBackOn1 = await scoreMutter();
+    assert.equal(scoreBackOn1?.mon, 1, `Piano Lead Sheet popped back from Monitor 1: ${JSON.stringify(scoreBackOn1)}`);
+    assert.ok(scoreBackOn1.x >= mon0Right, JSON.stringify(scoreBackOn1));
+    assert.equal((await h.gsettings.get('score-box-monitor')).trim(), '1');
+
+    await h.gsettings.set('score-enabled', 'false');
+    await h.waitFor(async () => !(await h.desktopStatus()).scoreVisible, 'Piano Lead Sheet to hide');
+
+    // 2. Separate pitch panel dragged from Monitor 1 onto Monitor 0 stays on Monitor 0.
+    await h.gsettings.set('pitch-dock', "'separate'");
+    await h.gsettings.set('pitch-box-monitor', '1');
+    await h.gsettings.set('pitch-box', "{'cx': 0.5, 'cy': 0.5, 'width': 0.35, 'height': 0.2}");
+    await h.gsettings.set('pitch-enabled', 'true');
+    const pitchOn1 = await h.waitFor(async () => {
+        const s = await h.desktopStatus();
+        return s.pitchVisible && s.pitchBox && s.pitchBox.x >= mon0Right && s;
+    }, 'separate pitch panel on Monitor 1');
+    const pitchFrom = center(pitchOn1.pitchBox);
+    await h.evalJs(drag({from: pitchFrom, by: [500 - pitchFrom[0], 300 - pitchFrom[1]], modifier: 'KEY_Control_L'}));
+    const pitchOn0 = await h.waitFor(async () => {
+        const s = await h.desktopStatus();
+        return s.pitchVisible && s.pitchBox && s.pitchBox.x < mon0Right && s;
+    }, 'Ctrl+drag pitch panel from Monitor 1 onto Monitor 0');
+    await sleep(200);
+    assert.ok((await h.desktopStatus()).pitchBox.x < mon0Right, JSON.stringify(pitchOn0.pitchBox));
+    assert.equal((await h.gsettings.get('pitch-box-monitor')).trim(), '-1');
+    await h.gsettings.set('pitch-enabled', 'false');
+    await h.waitFor(async () => !(await h.desktopStatus()).pitchVisible, 'pitch panel to hide');
+
+    // 3. Lyric overlay Ctrl+dragged from Monitor 0 onto Monitor 1 stays on Monitor 1.
+    const lyricOn0 = await h.waitFor(async () => {
+        const s = await h.desktopStatus();
+        return s.lyricVisible && s.inkBox && s.lyricBox.x < mon0Right && s;
+    }, 'lyric overlay on Monitor 0');
+    const lyricFrom = inkCenter(lyricOn0);
+    await h.evalJs(drag({from: lyricFrom, by: [mon0Right + 400 - lyricFrom[0], 450 - lyricFrom[1]], modifier: 'KEY_Control_L'}));
+    const lyricOn1 = await h.waitFor(async () => {
+        const s = await h.desktopStatus();
+        return s.lyricVisible && s.lyricBox && s.lyricBox.x >= mon0Right && s;
+    }, 'Ctrl+drag lyric overlay from Monitor 0 onto Monitor 1');
+    await sleep(200);
+    assert.ok((await h.desktopStatus()).lyricBox.x >= mon0Right, JSON.stringify(lyricOn1.lyricBox));
+    assert.equal((await h.gsettings.get('box-monitor')).trim(), '1');
+
+    playing.stop();
+    assert.doesNotMatch(h.desktopLog, /JS ERROR|TypeError|ReferenceError|SyntaxError/u, h.desktopLog);
+}

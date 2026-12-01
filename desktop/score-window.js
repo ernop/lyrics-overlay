@@ -13,7 +13,7 @@ import GLib from 'gi://GLib';
 import Gtk from 'gi://Gtk?version=3.0';
 
 import {
-    boxFromGeometry, geometryFromBox,
+    boxFromGeometry, clampGeometry, geometryFromBox,
 } from '../shared/overlay-geometry.js';
 import {
     buildLeadSheet, findActiveLeadSheetPosition, planLeadSheetPage,
@@ -165,6 +165,7 @@ export class ScoreWindow {
         this._scalePreview = null;
         this._scaleCommitId = 0;
         this._applyingStored = false;
+        this._savingGeometry = false;
         this._lastPainted = null;
 
         this._configPanel = new ScoreConfigPanel({
@@ -528,6 +529,10 @@ export class ScoreWindow {
     }
 
     _restoreStoredGeometry() {
+        if (this._saveTimerId) {
+            GLib.source_remove(this._saveTimerId);
+            this._saveTimerId = 0;
+        }
         this._monitorIndex = this._monitors.indexForSetting(this._settings.get_int('score-box-monitor'));
         const area = this._workArea(this._monitorIndex);
         const geom = this._settings.get_value('score-box').deepUnpack();
@@ -557,10 +562,17 @@ export class ScoreWindow {
             this._saveTimerId = 0;
             if (!this._box)
                 return GLib.SOURCE_REMOVE;
-            const area = this._workArea(this._monitorIndex);
-            const geom = geometryFromBox(this._box, area);
-            this._settings.set_value('score-box', new GLib.Variant('a{sd}', geom));
-            this._settings.set_int('score-box-monitor', this._monitorIndex);
+            const monitorIndex = this._monitorIndex;
+            const storedMonitor = monitorIndex === this._monitors.primaryIndex ? -1 : monitorIndex;
+            const area = this._workArea(monitorIndex);
+            const geom = clampGeometry(geometryFromBox(this._box, area));
+            this._savingGeometry = true;
+            try {
+                this._settings.set_int('score-box-monitor', storedMonitor);
+                this._settings.set_value('score-box', new GLib.Variant('a{sd}', geom));
+            } finally {
+                this._savingGeometry = false;
+            }
             return GLib.SOURCE_REMOVE;
         });
     }
@@ -810,7 +822,7 @@ export class ScoreWindow {
             return;
         }
         if (key === 'score-box' || key === 'score-box-monitor') {
-            if (!this._saveTimerId)
+            if (!this._savingGeometry && !this._saveTimerId)
                 this._restoreStoredGeometry();
             return;
         }

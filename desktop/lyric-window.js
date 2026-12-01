@@ -151,6 +151,7 @@ export class LyricWindow {
 
         this._dragMode = null; // null | 'pending-move' | 'move' | 'pending-resize' | 'resize'
         this._drag = null;
+        this._savingGeometry = false;
         this._snapGuides = {x: [], y: []};
         this._box = null;
         this._renderBox = null;
@@ -353,7 +354,7 @@ export class LyricWindow {
     }
 
     _placeBox() {
-        if (this._dragMode)
+        if (this._dragMode || this._savingGeometry)
             return;
         const monitorIndex = this._monitorIndexSetting();
         const area = this._workArea(monitorIndex);
@@ -984,8 +985,13 @@ export class LyricWindow {
                     this._settings.get_string('pitch-dock'),
                     this._settings.get_boolean('pitch-enabled'),
                 );
-                this._settings.set_int('box-monitor', this._monitorIndex === this._monitors.primaryIndex ? -1 : this._monitorIndex);
-                this._settings.set_value('box', new GLib.Variant('a{sd}', geometry));
+                this._savingGeometry = true;
+                try {
+                    this._settings.set_int('box-monitor', this._monitorIndex === this._monitors.primaryIndex ? -1 : this._monitorIndex);
+                    this._settings.set_value('box', new GLib.Variant('a{sd}', geometry));
+                } finally {
+                    this._savingGeometry = false;
+                }
             }
             this._placeBox();
         }

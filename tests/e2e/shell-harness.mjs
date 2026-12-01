@@ -55,9 +55,13 @@ function startStubLrclib(answers) {
 
 /**
  * @param {{answers: Record<string, object[]>, extraSettings?: object,
- *          xwayland?: boolean, enableExtension?: boolean, enableRaiser?: boolean}} options LRCLIB answers by "artist|title"
+ *          xwayland?: boolean, enableExtension?: boolean, enableRaiser?: boolean,
+ *          monitors?: Array<{width: number, height: number}>}} options LRCLIB answers by "artist|title"
  */
-export async function startHarness({answers, extraSettings = {}, xwayland = false, enableExtension = true, enableRaiser = false}) {
+export async function startHarness({
+    answers, extraSettings = {}, xwayland = false, enableExtension = true, enableRaiser = false,
+    monitors = [MONITOR],
+}) {
     const realDconfBefore = await realDconf(FIRST_WRITTEN);
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'lyrics-overlay-shell-'));
     const env = isolatedEnv(tmp);
@@ -182,7 +186,12 @@ export default class UnsafeForTests extends Extension {
         };
 
         let shellLog = '';
-        const shellArgs = ['--headless', '--wayland', ...(xwayland ? [] : ['--no-x11']), '--virtual-monitor', `${MONITOR.width}x${MONITOR.height}`];
+        const shellArgs = [
+            '--headless',
+            '--wayland',
+            ...(xwayland ? [] : ['--no-x11']),
+            ...monitors.flatMap(m => ['--virtual-monitor', `${m.width}x${m.height}`]),
+        ];
         const shell = spawnTied('gnome-shell', shellArgs,
             {env, stdio: ['ignore', 'pipe', 'pipe']});
         shell.stdout.on('data', data => { shellLog += data; });
