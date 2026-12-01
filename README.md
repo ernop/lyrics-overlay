@@ -89,7 +89,7 @@ local `.lrc` or `.txt` file, or edit and publish to LRCLIB:
 | Action | Result |
 |---|---|
 | Click lyric | Jumps to the song's Firefox tab and raises its window |
-| `Ctrl+drag` lyric | Moves it with center/edge snap (`Shift` bypasses snap, `Esc` cancels); `Ctrl+drag` left/right edges resizes wrap width |
+| `Ctrl+drag` lyric | Moves it with center/edge snap, shrinking unused empty tail when pushed against a monitor edge (`Shift` bypasses snap, `Esc` cancels); `Ctrl+drag` left/right edges resizes wrap width directly |
 | `Ctrl+scroll` lyric | Resizes the text |
 | `Ctrl+drag` pitch panel | Moves, resizes from any edge, or docks against a side of the lyric |
 | Click top-bar note | Toggles the overlay on or off |

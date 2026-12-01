@@ -130,11 +130,19 @@ from scratch when they are not.
     and queues incoming line changes or silent gaps until release so the border
     never pops or aborts mid-drag; magnetic center/edge snap; hold `Shift` to
     bypass snap; `Escape` cancels; `Ctrl+press` without movement does nothing).
+    When pushing into a monitor border collapses unused empty space on the
+    non-anchored side (`squeezedMoveBox`: right edge for `Left`, left edge for
+    `Right`, symmetrically for `Center`), the wrap box shrinks down toward
+    `MIN_BOX_WIDTH` and wraps taller live (restoring width if pulled back
+    before release) instead of letting invisible space block the move.
     The placement frame, snap guides and width readout show only during an
     active `Ctrl+drag` and vanish on release.
-  - `Ctrl+drag` on the left or right edge of the lyric resizes max wrap width
-    live while holding the opposite edge steady (matching left/right width
-    handles on the settings page's Screen map). `Ctrl+scroll` resizes text.
+  - `Ctrl+drag` on the left or right edge of the lyric tracks the pointer
+    directly (`directEdgeResizedBox`: moving 1:1 near the outer border and
+    snapping inner ink-edge grabs cleanly to the pointer) to resize max wrap
+    width live while holding the opposite edge steady (matching left/right
+    width handles on the settings page's Screen map). `Ctrl+scroll` resizes
+    text.
   - A secondary press opens or raises the settings page. Position and wrap
     width persist as fractions of the monitor (scaled proportionally when
     dragged across monitors of different sizes).

@@ -93,6 +93,112 @@ export function movedBox(start, dx, dy, area) {
     return clampBox({...start, x: start.x + dx, y: start.y + dy}, area);
 }
 
+const VALID_ALIGNS = new Set(['left', 'center', 'right']);
+
+/**
+ * Clamps or squeezes a moving lyric box against horizontal work-area borders so
+ * unused transparent space on the non-anchored side collapses instead of
+ * blocking movement toward that monitor edge:
+ * - `left`: pushes past the right border shrink `width` down to `MIN_BOX_WIDTH`;
+ *   past the left border clamps without shrinking.
+ * - `right`: pushes past the left border shrink `width` from the left edge;
+ *   past the right border clamps without shrinking.
+ * - `center`: pushes past either border shrink symmetrically around center.
+ * @param {{x: number, y: number, width: number, height: number}} box
+ * @param {{x: number, y: number, width: number, height: number}} area
+ * @param {'left'|'center'|'right'} [align]
+ */
+export function squeezedMoveBox(box, area, align = 'center') {
+    if (!VALID_ALIGNS.has(align))
+        throw new Error(`lyrics-overlay: unknown text alignment "${align}"`);
+    const minW = Math.min(MIN_BOX_WIDTH, area.width);
+    const baseW = clamp(box.width, minW, area.width);
+    const h = clamp(box.height, 1, area.height);
+    const y = clamp(box.y, area.y, area.y + area.height - h);
+    const areaLeft = area.x;
+    const areaRight = area.x + area.width;
+    const pinnedEdges = {left: false, right: false};
+    let x;
+    let width;
+
+    if (align === 'left') {
+        if (box.x < areaLeft) {
+            x = areaLeft;
+            width = baseW;
+        } else if (box.x + baseW > areaRight) {
+            x = clamp(box.x, areaLeft, areaRight - minW);
+            width = areaRight - x;
+            pinnedEdges.right = true;
+        } else {
+            x = box.x;
+            width = baseW;
+        }
+    } else if (align === 'right') {
+        const rawRight = box.x + baseW;
+        if (rawRight > areaRight) {
+            x = areaRight - baseW;
+            width = baseW;
+        } else if (box.x < areaLeft) {
+            const right = clamp(rawRight, areaLeft + minW, areaRight);
+            x = areaLeft;
+            width = right - areaLeft;
+            pinnedEdges.left = true;
+        } else {
+            x = box.x;
+            width = baseW;
+        }
+    } else {
+        const center = clamp(box.x + baseW / 2, areaLeft + minW / 2, areaRight - minW / 2);
+        const availW = 2 * Math.min(center - areaLeft, areaRight - center);
+        if (availW < baseW) {
+            width = clamp(availW, minW, area.width);
+            x = center - width / 2;
+            pinnedEdges.left = x <= areaLeft + 0.5;
+            pinnedEdges.right = x + width >= areaRight - 0.5;
+        } else {
+            x = clamp(center - baseW / 2, areaLeft, areaRight - baseW);
+            width = baseW;
+        }
+    }
+
+    return {
+        box: {x, y, width, height: h},
+        squeezed: width < baseW - 0.5,
+        pinnedEdges,
+    };
+}
+
+/**
+ * Direct pointer-tracking horizontal edge resize: tracks the dragged border
+ * at `pointerX` (preserving grabs within `maxEdgeOffset` of the box border 1:1
+ * and snapping distant ink-edge grabs cleanly to the pointer) while keeping
+ * the opposite edge anchored within `area` and `MIN_BOX_WIDTH`.
+ * @param {{x: number, y: number, width: number, height: number}} startBox
+ * @param {{left?: boolean, right?: boolean}} edges
+ * @param {number} pressX
+ * @param {number} pointerX
+ * @param {number} maxEdgeOffset
+ * @param {{x: number, y: number, width: number, height: number}} area
+ */
+export function directEdgeResizedBox(startBox, edges, pressX, pointerX, maxEdgeOffset, area) {
+    const minW = Math.min(MIN_BOX_WIDTH, area.width);
+    const pad = Math.max(0, maxEdgeOffset);
+    let {x, width} = startBox;
+    const {y, height} = startBox;
+    if (edges.left) {
+        const right = x + width;
+        const offset = clamp(pressX - x, 0, pad);
+        x = clamp(pointerX - offset, area.x, right - minW);
+        width = right - x;
+    } else if (edges.right) {
+        const startRight = x + width;
+        const offset = clamp(startRight - pressX, 0, pad);
+        const nextRight = clamp(pointerX + offset, x + minW, area.x + area.width);
+        width = nextRight - x;
+    }
+    return {x, y, width, height};
+}
+
 /**
  * Resize by dragging edges or corners: the named edges follow the pointer,
  * the opposite ones stay anchored, within the work area and down to the
@@ -315,32 +421,36 @@ export function boxZoneAt(point, box, edgeZone) {
  * center, and its edges to the work area's edges, when within `threshold` px.
  * Returns the snapped box and guide coordinates in stage pixels.
  */
-export function snapBox(box, area, threshold) {
+export function snapBox(box, area, threshold, {snapX = true, snapY = true} = {}) {
     let {x, y} = box;
     const {width, height} = box;
     const guidesX = [];
     const guidesY = [];
     const centerX = area.x + area.width / 2;
     const centerY = area.y + area.height / 2;
-    if (Math.abs((x + width / 2) - centerX) <= threshold) {
-        x = centerX - width / 2;
-        guidesX.push(centerX);
-    } else if (Math.abs(x - area.x) <= threshold) {
-        x = area.x;
-        guidesX.push(area.x);
-    } else if (Math.abs((x + width) - (area.x + area.width)) <= threshold) {
-        x = area.x + area.width - width;
-        guidesX.push(area.x + area.width);
+    if (snapX) {
+        if (Math.abs((x + width / 2) - centerX) <= threshold) {
+            x = centerX - width / 2;
+            guidesX.push(centerX);
+        } else if (Math.abs(x - area.x) <= threshold) {
+            x = area.x;
+            guidesX.push(area.x);
+        } else if (Math.abs((x + width) - (area.x + area.width)) <= threshold) {
+            x = area.x + area.width - width;
+            guidesX.push(area.x + area.width);
+        }
     }
-    if (Math.abs((y + height / 2) - centerY) <= threshold) {
-        y = centerY - height / 2;
-        guidesY.push(centerY);
-    } else if (Math.abs(y - area.y) <= threshold) {
-        y = area.y;
-        guidesY.push(area.y);
-    } else if (Math.abs((y + height) - (area.y + area.height)) <= threshold) {
-        y = area.y + area.height - height;
-        guidesY.push(area.y + area.height);
+    if (snapY) {
+        if (Math.abs((y + height / 2) - centerY) <= threshold) {
+            y = centerY - height / 2;
+            guidesY.push(centerY);
+        } else if (Math.abs(y - area.y) <= threshold) {
+            y = area.y;
+            guidesY.push(area.y);
+        } else if (Math.abs((y + height) - (area.y + area.height)) <= threshold) {
+            y = area.y + area.height - height;
+            guidesY.push(area.y + area.height);
+        }
     }
     const clampedW = clamp(width, Math.min(MIN_BOX_WIDTH, area.width), area.width);
     const clampedH = clamp(height, 1, area.height);

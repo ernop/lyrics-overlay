@@ -9,9 +9,9 @@ import {
 import {GlitchFilter, PitchDetector, freqToMidi, noteName, voiceMidi} from '../shared/pitch-mpm.js';
 import {
     DOCK_GAP, MIN_BOX_HEIGHT, MIN_BOX_WIDTH, PLACEMENT_PRESETS, backdropMetrics, balancedWrapWidth, borderSpec,
-    boxFromGeometry, boxZoneAt, clampBox, clampGeometry, commitLyricGeometry, dockedPanelBox, edgeResizedBox,
-    expandedRenderBox, geometryFromBox, movedBox, normalizedLyricBox, normalizedSpaceScale, orderMonitors, snapBox,
-    snappedDock, verticalAnchorFor,
+    boxFromGeometry, boxZoneAt, clampBox, clampGeometry, commitLyricGeometry, directEdgeResizedBox, dockedPanelBox,
+    edgeResizedBox, expandedRenderBox, geometryFromBox, movedBox, normalizedLyricBox, normalizedSpaceScale,
+    orderMonitors, snapBox, snappedDock, squeezedMoveBox, verticalAnchorFor,
 } from '../shared/overlay-geometry.js';
 
 test('budget refuses past any window and names when it reopens', () => {
@@ -301,4 +301,82 @@ test('normalizedLyricBox strips stale container height and commitLyricGeometry r
     const snappedSmall = snapBox({x: 200, y: rightMon.height - 38, width: 500, height: 32}, rightMon, 12);
     assert.equal(snappedSmall.box.height, 32);
     assert.equal(snappedSmall.box.y + snappedSmall.box.height, rightMon.height);
+});
+
+test('squeezedMoveBox collapses unused space against monitor edges by alignment and restores when pulled back', () => {
+    // Left-aligned box pushed past the right edge shrinks width while keeping x moving 1:1 down to MIN_BOX_WIDTH.
+    const wideLeft = {x: 1700, y: 800, width: 1400, height: 120};
+    const sqRight = squeezedMoveBox(wideLeft, area, 'left');
+    assert.equal(sqRight.squeezed, true);
+    assert.deepEqual(sqRight.pinnedEdges, {left: false, right: true});
+    assert.deepEqual(sqRight.box, {x: 1700, y: 800, width: 2560 - 1700, height: 120});
+
+    // Pushing far past right edge stops shrinking at MIN_BOX_WIDTH.
+    const sqRightMin = squeezedMoveBox({x: 2500, y: 800, width: 1400, height: 120}, area, 'left');
+    assert.equal(sqRightMin.squeezed, true);
+    assert.deepEqual(sqRightMin.box, {x: 2560 - MIN_BOX_WIDTH, y: 800, width: MIN_BOX_WIDTH, height: 120});
+
+    // Pushing left-aligned box past the left edge clamps at area.x without shrinking.
+    const clampLeft = squeezedMoveBox({x: -120, y: 800, width: 1400, height: 120}, area, 'left');
+    assert.equal(clampLeft.squeezed, false);
+    assert.deepEqual(clampLeft.pinnedEdges, {left: false, right: false});
+    assert.deepEqual(clampLeft.box, {x: 0, y: 800, width: 1400, height: 120});
+
+    // Pulling back inside restores full width cleanly.
+    const restored = squeezedMoveBox({x: 400, y: 800, width: 1400, height: 120}, area, 'left');
+    assert.equal(restored.squeezed, false);
+    assert.deepEqual(restored.box, {x: 400, y: 800, width: 1400, height: 120});
+
+    // Right-aligned box mirrors: pushing past left edge shrinks from left, pushing past right clamps without shrinking.
+    const sqLeft = squeezedMoveBox({x: -600, y: 800, width: 1400, height: 120}, area, 'right');
+    assert.equal(sqLeft.squeezed, true);
+    assert.deepEqual(sqLeft.pinnedEdges, {left: true, right: false});
+    assert.deepEqual(sqLeft.box, {x: 0, y: 800, width: 800, height: 120});
+
+    const clampRight = squeezedMoveBox({x: 1400, y: 800, width: 1400, height: 120}, area, 'right');
+    assert.equal(clampRight.squeezed, false);
+    assert.deepEqual(clampRight.box, {x: 2560 - 1400, y: 800, width: 1400, height: 120});
+
+    // Center-aligned box shrinks symmetrically around center when pushed past either edge.
+    const sqCenterR = squeezedMoveBox({x: 1600, y: 800, width: 1400, height: 120}, area, 'center');
+    // center = 2300, room to right edge = 260 -> width = 520, x = 2040.
+    assert.equal(sqCenterR.squeezed, true);
+    assert.deepEqual(sqCenterR.pinnedEdges, {left: false, right: true});
+    assert.deepEqual(sqCenterR.box, {x: 2040, y: 800, width: 520, height: 120});
+
+    const sqCenterL = squeezedMoveBox({x: -1100, y: 800, width: 1400, height: 120}, area, 'center');
+    // center = -400 -> clamped to 0 + 80 = 80 -> width = 160, x = 0.
+    assert.equal(sqCenterL.squeezed, true);
+    assert.deepEqual(sqCenterL.pinnedEdges, {left: true, right: false});
+    assert.deepEqual(sqCenterL.box, {x: 0, y: 800, width: MIN_BOX_WIDTH, height: 120});
+
+    assert.throws(() => squeezedMoveBox(wideLeft, area, 'justify'), /unknown text alignment/u);
+});
+
+test('snapBox respects snapX/snapY axis disables', () => {
+    const snapped = snapBox({x: 6, y: 974, width: 400, height: 100}, area, 12, {snapX: false});
+    assert.equal(snapped.box.x, 6);
+    assert.equal(snapped.box.y, 980);
+    assert.deepEqual(snapped.guides, {x: [], y: [area.height]});
+});
+
+test('directEdgeResizedBox tracks grabs near box edge 1:1 and snaps distant inner ink grabs cleanly', () => {
+    const start = {x: 200, y: 800, width: 1600, height: 120}; // right = 1800
+    // Grab near the actual right edge (offset 8 <= 20): moves 1:1 with zero jump.
+    const nearEdge = directEdgeResizedBox(start, {right: true}, 1792, 1692, 20, area);
+    assert.deepEqual(nearEdge, {x: 200, y: 800, width: 1500, height: 120});
+
+    // Grabbing a short line's right ink edge at x=700 inside an 1800-px box snaps right border to pointerX + 20.
+    const innerRight = directEdgeResizedBox(start, {right: true}, 700, 620, 20, area);
+    assert.deepEqual(innerRight, {x: 200, y: 800, width: 440, height: 120});
+
+    // Same for left edge on a right-aligned wide box: grabbing ink at x=1200 snaps left border to pointerX - 20.
+    const innerLeft = directEdgeResizedBox(start, {left: true}, 1200, 1300, 20, area);
+    assert.deepEqual(innerLeft, {x: 1280, y: 800, width: 520, height: 120});
+
+    // Respects MIN_BOX_WIDTH and monitor area bounds.
+    const minRight = directEdgeResizedBox(start, {right: true}, 700, 210, 20, area);
+    assert.deepEqual(minRight, {x: 200, y: 800, width: MIN_BOX_WIDTH, height: 120});
+    const maxLeft = directEdgeResizedBox(start, {left: true}, 205, -200, 20, area);
+    assert.deepEqual(maxLeft, {x: 0, y: 800, width: 1800, height: 120});
 });

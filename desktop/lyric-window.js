@@ -11,12 +11,15 @@
 // - Hover: nothing visually, no cursor change; empty space stays click-through.
 // - Plain primary press: fires onClick() immediately on press; never drags.
 // - Secondary press: fires onContextMenu() immediately on press.
-// - Ctrl+drag on the body: moves a frozen, steady frame 1:1 across monitors
-//   with magnetic center/edge snap (Shift bypasses snap; Escape cancels;
-//   Ctrl+press without movement does nothing). Incoming line updates and gaps
-//   queue until release so the frame never pops or cancels mid-drag.
-// - Ctrl+drag on the left or right edge of the lyric: resizes max wrap width
-//   live while holding the opposite edge steady (Escape cancels).
+// - Ctrl+drag on the body: moves a frozen frame 1:1 across monitors with
+//   magnetic center/edge snap, collapsing unused empty space on the
+//   non-anchored side against monitor borders instead of blocking (Shift
+//   bypasses snap; Escape cancels; Ctrl+press without movement does nothing).
+//   Incoming line updates and gaps queue until release so the frame never pops
+//   or cancels mid-drag.
+// - Ctrl+drag on the left or right edge of the lyric: tracks the pointer
+//   directly to resize max wrap width live while holding the opposite edge
+//   steady (Escape cancels).
 // - Ctrl+scroll: resizes font size with debounced commit.
 
 import Cairo from 'cairo';
@@ -28,14 +31,15 @@ import Pango from 'gi://Pango';
 import PangoCairo from 'gi://PangoCairo';
 
 import {
-    MIN_BOX_WIDTH, clampFontSize, commitLyricGeometry, edgeResizedBox,
-    expandedRenderBox, normalizedLyricBox, snapBox, verticalAnchorFor,
+    MIN_BOX_WIDTH, clampFontSize, commitLyricGeometry, directEdgeResizedBox,
+    expandedRenderBox, normalizedLyricBox, snapBox, squeezedMoveBox, verticalAnchorFor,
 } from '../shared/overlay-geometry.js';
 import {fitLyric, paintLyric, singleLineHeight} from '../shared/text-layout.js';
 
 const GRIP_MARGIN = 6;
-const EDGE_ZONE = 14;
-const MIN_EDGE_INK_WIDTH = 96;
+const EDGE_ZONE = 12;
+const MIN_EDGE_INK_WIDTH = 120;
+const RESIZE_EDGE_OFFSET = 20;
 const SNAP_THRESHOLD = 12;
 const SCROLL_STEP_RATIO = 1.06;
 const SCROLL_COMMIT_MS = 500;
@@ -66,6 +70,14 @@ function readGeometry(settings) {
 
 function clamp(value, low, high) {
     return Math.min(high, Math.max(low, value));
+}
+
+function anchoredY(baseY, baseH, nextH, anchor) {
+    if (anchor === 'bottom')
+        return baseY + baseH - nextH;
+    if (anchor === 'center')
+        return baseY + (baseH - nextH) / 2;
+    return baseY;
 }
 
 function roundedRect(cr, x, y, w, h, r) {
@@ -743,7 +755,7 @@ export class LyricWindow {
         const ink = this._fitted.inkBox;
         if (!ink || ink.width < MIN_EDGE_INK_WIDTH)
             return 'move';
-        const zone = Math.min(EDGE_ZONE, Math.floor(ink.width * 0.16));
+        const zone = Math.min(EDGE_ZONE, Math.floor(ink.width * 0.14));
         if (localX <= ink.x + zone)
             return {edges: {left: true}};
         if (localX >= ink.x + ink.width - zone)
@@ -795,6 +807,17 @@ export class LyricWindow {
         return true;
     }
 
+    _fitDragWidth(width, fallbackHeight, area, anchor) {
+        if (!this._text)
+            return Math.min(fallbackHeight, area.height);
+        let fitted = fitLyric(this._measure, this._text, this._textParams(width, 1, {anchor}));
+        const nextH = Math.min(area.height, Math.max(1, Math.round(fitted.requiredHeight)));
+        if (nextH !== Math.round(fitted.surfaceHeight))
+            fitted = fitLyric(this._measure, this._text, this._textParams(width, nextH, {anchor}));
+        this._fitted = fitted;
+        return nextH;
+    }
+
     _onMotion(ev) {
         if (!this._dragMode || !this._drag) {
             const [, state] = ev.get_state();
@@ -831,68 +854,81 @@ export class LyricWindow {
 
         if (this._dragMode === 'resize') {
             const area = this._workArea(drag.monitorIndex);
-            const resized = edgeResizedBox(drag.startBox, drag.zone.edges, dx, 0, area);
+            const resized = directEdgeResizedBox(
+                drag.startBox, drag.zone.edges, drag.press.x, rx, RESIZE_EDGE_OFFSET, area,
+            );
             const nextW = Math.max(1, Math.round(resized.width));
-            let nextH = drag.startBox.height;
-            if (this._text) {
-                const fitted = fitLyric(this._measure, this._text, this._textParams(nextW, 1, {anchor: drag.anchor}));
-                nextH = Math.min(area.height, Math.max(1, Math.round(fitted.requiredHeight)));
-                this._fitted = fitted;
-            }
-            let nextY;
-            if (drag.anchor === 'bottom')
-                nextY = drag.startBox.y + drag.startBox.height - nextH;
-            else if (drag.anchor === 'top')
-                nextY = drag.startBox.y;
-            else
-                nextY = drag.startBox.y + (drag.startBox.height - nextH) / 2;
-            nextY = clamp(nextY, area.y, area.y + area.height - nextH);
+            const nextX = drag.zone.edges.left
+                ? Math.round(drag.startBox.x + drag.startBox.width) - nextW
+                : Math.round(resized.x);
+            const nextH = this._fitDragWidth(nextW, drag.startBox.height, area, drag.anchor);
+            const nextY = clamp(
+                anchoredY(drag.startBox.y, drag.startBox.height, nextH, drag.anchor),
+                area.y,
+                area.y + area.height - nextH,
+            );
             this._snapGuides = {x: [], y: []};
-            this._applyRenderBox({x: resized.x, y: nextY, width: nextW, height: nextH});
+            this._applyRenderBox({x: nextX, y: nextY, width: nextW, height: nextH});
             this._notifyDockBox();
             this._area.queue_draw();
             return true;
         }
 
-        // Active body move: keep drag frame steady (zero refits or resizes on same monitor).
+        // Active body move: keep drag frame steady across free movement, and
+        // collapse unused space against monitor edges when pushed past them.
         const under = this._monitors.indexAtPoint(rx, ry);
         if (under >= 0)
             drag.monitorIndex = under;
         const area = this._workArea(drag.monitorIndex);
+        const align = this._settings.get_string('text-align');
         let rawW;
-        let rawH;
         let rawX;
         let rawY;
         if (drag.monitorIndex === drag.startMonitorIndex) {
             rawW = drag.startBox.width;
-            rawH = Math.min(drag.currentH, area.height);
             rawX = drag.startBox.x + dx;
             rawY = drag.startBox.y + dy;
         } else {
             rawW = clamp(Math.round(drag.startFracW * area.width), Math.min(MIN_BOX_WIDTH, area.width), area.width);
-            rawH = Math.min(drag.currentH, area.height);
             rawX = rx - drag.grabFracX * rawW;
             rawY = ry - drag.grabOffsetY;
         }
-        // Only refit frozen text if crossing onto a monitor with a different width.
-        if (this._text && Math.round(rawW) !== Math.round(this._renderBox.width)) {
-            const fitted = fitLyric(this._measure, this._text, this._textParams(Math.round(rawW), 1, {anchor: drag.anchor}));
-            this._fitted = fitted;
-            drag.currentH = Math.min(area.height, Math.max(1, Math.round(fitted.requiredHeight)));
-            rawH = drag.currentH;
+        const squeezed = squeezedMoveBox({x: rawX, y: rawY, width: rawW, height: drag.currentH}, area, align);
+        const nextW = Math.max(1, Math.round(squeezed.box.width));
+        let nextH = Math.min(drag.currentH, area.height);
+        if (this._text && nextW !== Math.round(this._renderBox.width)) {
+            nextH = this._fitDragWidth(nextW, drag.currentH, area, drag.anchor);
+            drag.currentH = nextH;
         }
-        const clamped = {
-            x: clamp(rawX, area.x, area.x + area.width - rawW),
-            y: clamp(rawY, area.y, area.y + area.height - rawH),
-            width: rawW,
-            height: rawH,
+        const adjY = anchoredY(rawY, drag.startBox.height, nextH, drag.anchor);
+        let candX;
+        if (squeezed.squeezed && squeezed.pinnedEdges.right && !squeezed.pinnedEdges.left)
+            candX = area.x + area.width - nextW;
+        else if (squeezed.squeezed && squeezed.pinnedEdges.left && !squeezed.pinnedEdges.right)
+            candX = area.x;
+        else
+            candX = clamp(squeezed.box.x, area.x, area.x + area.width - nextW);
+        const candidate = {
+            x: candX,
+            y: clamp(adjY, area.y, area.y + area.height - nextH),
+            width: nextW,
+            height: nextH,
         };
         let nextBox;
         if (noSnap) {
             this._snapGuides = {x: [], y: []};
-            nextBox = clamped;
+            nextBox = candidate;
+        } else if (squeezed.squeezed) {
+            const snapped = snapBox(candidate, area, SNAP_THRESHOLD, {snapX: false});
+            const guidesX = [];
+            if (squeezed.pinnedEdges.left)
+                guidesX.push(area.x);
+            if (squeezed.pinnedEdges.right)
+                guidesX.push(area.x + area.width);
+            this._snapGuides = {x: guidesX, y: snapped.guides.y};
+            nextBox = snapped.box;
         } else {
-            const snapped = snapBox(clamped, area, SNAP_THRESHOLD);
+            const snapped = snapBox(candidate, area, SNAP_THRESHOLD);
             this._snapGuides = snapped.guides;
             nextBox = snapped.box;
         }

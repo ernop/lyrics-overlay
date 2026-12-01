@@ -67,8 +67,11 @@ Firefox tab (YouTube)                         Standalone desktop frontend
     painted ink or pill (+6 px margin) so transparent space passes clicks
     through. During `Ctrl+drag` (body move or left/right edge width resize),
     incoming `setLine()` updates queue until release so the drag frame never
-    pops or aborts on gaps, same-monitor moves never call `resize()` or refit
-    text, and cross-monitor moves rescale wrap width proportionally. Because
+    pops or aborts on gaps, unsqueezed same-monitor moves never call `resize()`
+    or refit text, pushing unused non-anchored space past a monitor edge
+    collapses width down toward `MIN_BOX_WIDTH` via `squeezedMoveBox()` and
+    live-wraps taller, `directEdgeResizedBox()` tracks edge-resize grabs directly
+    to the pointer, and cross-monitor moves rescale wrap width proportionally. Because
     `NOTIFICATION` receives focus before `button-press-event`, `Ctrl+drag`
     receives synchronous `CONTROL_MASK`, `Shift`, and `Escape` even when a
     native Wayland window previously held focus. Rapid double clicks ignore
@@ -141,8 +144,8 @@ Firefox tab (YouTube)                         Standalone desktop frontend
   LRC building (`lyric-align.js`), identity derivation and candidate
   ranking, the request budget, overlay geometry (`overlay-geometry.js`:
   clamping, placement presets, edge zones, magnetic snapping,
-  `verticalAnchorFor`, `expandedRenderBox`, `borderSpec`,
-  `backdropMetrics`), Cairo/Pango lyric fitting and multi-layer border/cloud
+  `squeezedMoveBox`, `directEdgeResizedBox`, `verticalAnchorFor`,
+  `expandedRenderBox`, `borderSpec`, `backdropMetrics`), Cairo/Pango lyric fitting and multi-layer border/cloud
   painting (`text-layout.js`: constant font size, font-normalized word
   spaces via `normalizedSpaceScale`, x-height word bridge, stepped solid
   rings, 3-pass separable A8 Gaussian backing cloud, Japanese furigana ruby

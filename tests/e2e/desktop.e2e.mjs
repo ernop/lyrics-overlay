@@ -435,26 +435,58 @@ loop.run();
     assert.ok(atBottom.lyricBox.height - (atBottom.inkBox.y + atBottom.inkBox.height) <= 16,
         `bottom transparent gap must be trimmed tight, got ${JSON.stringify([atBottom.lyricBox, atBottom.inkBox])}`);
 
-    // 6c. Ctrl+drag on the right edge of the painted lyric resizes max wrap width and persists.
+    // 6c. Ctrl+drag on the right edge of the painted lyric tracks the pointer directly and persists.
     const rightInkEdge = [
         atBottom.lyricBox.x + atBottom.inkBox.x + atBottom.inkBox.width - 4,
         atBottom.lyricBox.y + atBottom.inkBox.y + atBottom.inkBox.height / 2,
     ];
     await focusOther();
     await h.evalJs(drag({from: rightInkEdge, by: [-160, 0], modifier: 'KEY_Control_L'}));
+    const expectedResizedW = (rightInkEdge[0] - 160 + 20) - atBottom.lyricBox.x;
     const resized = await h.waitFor(async () => {
         const s = await h.desktopStatus();
-        return near(s.lyricBox.width, atBottom.lyricBox.width - 160, 8) && s;
-    }, 'Ctrl+drag right edge to shrink wrap width');
+        return near(s.lyricBox.width, expectedResizedW, 8) && s;
+    }, 'Ctrl+drag right edge to shrink wrap width directly to pointer');
     assert.ok(near(resized.lyricBox.x, atBottom.lyricBox.x, 4), 'right-edge resize keeps left edge anchored');
     assert.ok(near(resized.lyricBox.y + resized.lyricBox.height, workAreaBottom, 3), 'edge resize keeps bottom flush');
 
-    // Restore moved position for subsequent pitch-panel and restart checks.
+    // 6d. Ctrl+drag move on a wide left-aligned box collapses unused right space against the monitor edge
+    //     and wraps taller instead of blocking against the invisible box wall.
+    const workArea = await h.evalJs('(() => { const r = Main.layoutManager.getWorkAreaForMonitor(Main.layoutManager.primaryIndex); return {x: r.x, y: r.y, width: r.width, height: r.height}; })()');
+    const workAreaRight = workArea.x + workArea.width;
+    await h.gsettings.set('text-align', "'left'");
+    await h.gsettings.set('box', "{'cx': 0.5, 'cy': 0.85, 'width': 0.75, 'height': 0.14}");
+    const wideLeft = await h.waitFor(async () => {
+        const s = await h.desktopStatus();
+        return s.lyricVisible
+            && near(s.lyricBox.width, Math.round(0.75 * workArea.width), 4)
+            && s.inkBox && s.inkBox.x < 40
+            && s;
+    }, 'wide left-aligned box for push-to-shrink test');
+    const dragFrom = inkCenter(wideLeft);
+    const pushDx = Math.min((workAreaRight - 440) - wideLeft.lyricBox.x, workAreaRight - 40 - dragFrom[0]);
+    await focusOther();
+    await h.evalJs(drag({from: dragFrom, by: [pushDx, 0], modifier: 'KEY_Control_L'}));
+    const squeezed = await h.waitFor(async () => {
+        const s = await h.desktopStatus();
+        return s.lyricBox.width < 600 && near(s.lyricBox.x + s.lyricBox.width, workAreaRight, 4) && s;
+    }, 'Ctrl+drag push right to squeeze wide left-aligned box against monitor edge');
+    assert.ok(squeezed.lyricBox.x > workAreaRight - wideLeft.lyricBox.width + 400,
+        `box must cross past old clamp wall: ${JSON.stringify([wideLeft.lyricBox, squeezed.lyricBox])}`);
+    assert.ok(squeezed.lyricBox.height > wideLeft.lyricBox.height + 20,
+        `squeezed lyric must wrap taller: ${JSON.stringify([wideLeft.lyricBox, squeezed.lyricBox])}`);
+
+    // Restore centered alignment and moved position for subsequent pitch-panel and restart checks.
+    await h.gsettings.set('text-align', "'center'");
     await h.gsettings.set('box', storedBox);
     const restoredMoved = await h.waitFor(async () => {
         const s = await h.desktopStatus();
-        return near(s.savedBox.x, moved.savedBox.x, 4) && near(s.savedBox.y, moved.savedBox.y, 4) && s;
-    }, 'restored position after flush-bottom and edge-resize tests');
+        return near(s.savedBox.x, moved.savedBox.x, 4)
+            && near(s.savedBox.y, moved.savedBox.y, 4)
+            && near(s.savedBox.width, moved.savedBox.width, 4)
+            && s.inkBox && s.inkBox.x > 60
+            && s;
+    }, 'restored position after flush-bottom, edge-resize, and squeeze-move tests');
     assert.ok(restoredMoved);
 
     // 7. Right-click on the lyric fires openSettings (consumes the armed ctrlTapGuard)
