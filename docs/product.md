@@ -27,9 +27,7 @@ from scratch when they are not.
   `StatusNotifierWatcher` is present or when Dash to Panel hides the
   panel's `rightBox` (`tray-mode` setting: `auto`, `sni`, `panel-button`,
   or `both`; horizontal position adjustable by middle-dragging the button
-  along the panel, saved in `tray-button-right-offset`). The legacy GNOME
-  Shell extension appends its indicator to the center box (which Dash to
-  Panel shows at bottom right beside the system menu).
+  along the panel, saved in `tray-button-right-offset`).
   The indicator shows
   while a YouTube tab (youtube.com or music.youtube.com) plays sound, and
   disappears after it stops. It never flashes, animates or notifies. What
@@ -570,14 +568,10 @@ from scratch when they are not.
   non-GNOME desktops (or before the helper extension is loaded), the desktop
   frontend falls back to Firefox's MPRIS `Raise()`. A tab switch answered more
   than 3 s after the click is dropped, so a slow browser never pulls a window
-  forward unasked. On 2026-11-20, another GNOME extension disabling caused
-  GNOME Shell 50 to unwind `disable()`/`enable()` twice; the older legacy
-  extension threw inside `disable()` and left `this._client` unstarted
-  while a stale proxy still drew lyrics, breaking every click. Both extensions'
-  `disable()` are idempotent, `enable()` clears stale state and rolls back on
-  error, callbacks verify `this._client === client`, and clicks inside the
-  legacy edge resize zone only start resizing once pointer movement passes the
-  desktop drag threshold.
+  forward unasked. On 2026-11-20, GNOME Shell 50 unwound `disable()`/`enable()`
+  twice when another extension changed state; `lyrics-overlay-raiser@ernop`'s
+  `disable()` is idempotent and `enable()` clears stale state and rolls back
+  on failure.
 - **A paused song stays clickable.** A paused video keeps the extension's
   background page alive for the two minutes its song stays on screen;
   otherwise Firefox stops that page after 30 s and a click on the lyric
@@ -590,8 +584,8 @@ from scratch when they are not.
   next change and at start, never on a timer (architecture.md, "ytarchive
   hand-off").
 - **The settings page lives in the service, at plain localhost
-  (2026-11-10).** The service serves it and holds the settings in the shell
-  extension's GSettings schema, which it compiles from its own checkout,
+  (2026-11-10).** The service serves it and holds the settings in the shared
+  GSettings schema (`shared/schemas`), which it compiles from its own checkout,
   so the page offers exactly the keys it checks; the shell applies each
   change as it lands. Its address is `http://localhost:8792/settings`, not
   under `lyrics.localhost`: Firefox's HTTPS-First mode exempts `localhost`
@@ -683,10 +677,10 @@ from scratch when they are not.
   the HTTP link and its held request, but adds a helper program and is
   untested in Ubuntu's snap Firefox, which reaches helpers only through a
   desktop portal.
-- **Standalone XWayland desktop frontend (owner, 2026-11-20).** The
-  primary desktop frontend is a standalone GJS GTK3/XWayland process
-  (`desktop/`, systemd user unit `lyrics-overlay-desktop.service`),
-  replacing the in-shell GNOME extension as the default install. It
+- **Desktop frontend (`desktop/`, owner, 2026-11-20; legacy Shell
+  extension removed 2026-12-01).** The desktop frontend is a standalone GJS
+  GTK3/XWayland process (`desktop/`, systemd user unit
+  `lyrics-overlay-desktop.service`). It
   restarts in milliseconds with zero logout, is unaffected by GNOME Shell
   version changes or extension-unwind bugs, shares the exact Cairo/Pango
   layout and pitch rendering in `shared/` with zero duplication, and works
@@ -705,10 +699,6 @@ from scratch when they are not.
   session D-Bus so clicks raise the exact Firefox window without hitting
   Wayland focus-stealing prevention (one logout/login to load; zero UI or
   settings, so overlay changes still restart in milliseconds with no logout).
-  The legacy GNOME Shell 50 extension
-  (`gnome-extension/lyrics-overlay@ernop`) stays in the repository for
-  optional use (`scripts/install-gnome-extension.sh`), and `scripts/install.sh`
-  disables it automatically so two overlays never draw at once.
 - **Public, and installable by anyone (owner, 2026-11-10).** The repository
   is public. On any Linux desktop with XWayland or X11, `scripts/install.sh`
   installs the service and standalone desktop frontend, and the signed

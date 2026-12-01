@@ -134,7 +134,7 @@ test('edge drags resize from that edge, keeping the opposite one and the minimum
 
 test('the default lyric box leaves a panel docked below it its whole default height', () => {
     const schema = fs.readFileSync(new URL(
-        '../gnome-extension/lyrics-overlay@ernop/schemas/org.gnome.shell.extensions.lyrics-overlay.gschema.xml', import.meta.url), 'utf8');
+        '../shared/schemas/org.gnome.shell.extensions.lyrics-overlay.gschema.xml', import.meta.url), 'utf8');
     const defaultOf = name => schema.match(new RegExp(`<key name="${name}"[^>]*>[\\s\\S]*?<default>([^<]*)</default>`, 'u'))[1];
     assert.equal(defaultOf('pitch-dock'), "'below'");
     const box = JSON.parse(defaultOf('box').replaceAll("'", '"'));

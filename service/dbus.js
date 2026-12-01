@@ -1,5 +1,5 @@
 // The service's side of the session-bus contract (shared/dbus-interface.js)
-// that the GNOME Shell extension uses.
+// that the desktop frontend uses.
 
 import GLib from 'gi://GLib';
 import Gio from 'gi://Gio';

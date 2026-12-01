@@ -9,7 +9,7 @@ import Pango from 'gi://Pango';
 import PangoCairo from 'gi://PangoCairo';
 import Rsvg from 'gi://Rsvg?version=2.0';
 
-const ICON_DIR = 'gnome-extension/lyrics-overlay@ernop/icons';
+const ICON_DIR = 'desktop/icons';
 const OUTPUT = 'docs/indicator-icons.png';
 // The color the icon files are drawn in; the shell recolors it to the panel's text color.
 const DRAWN_COLOR = '#2e3436';

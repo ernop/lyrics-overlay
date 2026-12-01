@@ -1,4 +1,4 @@
-// A hermetic headless GNOME Shell with the lyrics service and extension.
+// A hermetic headless GNOME Shell with the lyrics service and desktop overlay.
 //
 // Everything runs in an isolated session (tests/isolated-session.mjs): a
 // temporary HOME and XDG dirs, a private session bus and a private stand-in
@@ -17,7 +17,6 @@ import {dconfServiceDir, isolatedEnv, realDconf, spawnTied, startBus} from '../i
 
 const run = promisify(execFile);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-const UUID = 'lyrics-overlay@ernop';
 const RAISER_UUID = 'lyrics-overlay-raiser@ernop';
 const HELPER_UUID = 'unsafe-for-tests@local';
 const SCHEMA = 'org.gnome.shell.extensions.lyrics-overlay';
@@ -55,11 +54,11 @@ function startStubLrclib(answers) {
 
 /**
  * @param {{answers: Record<string, object[]>, extraSettings?: object,
- *          xwayland?: boolean, enableExtension?: boolean, enableRaiser?: boolean,
+ *          xwayland?: boolean, enableRaiser?: boolean,
  *          monitors?: Array<{width: number, height: number}>}} options LRCLIB answers by "artist|title"
  */
 export async function startHarness({
-    answers, extraSettings = {}, xwayland = false, enableExtension = true, enableRaiser = false,
+    answers, extraSettings = {}, xwayland = true, enableRaiser = false,
     monitors = [MONITOR],
 }) {
     const realDconfBefore = await realDconf(FIRST_WRITTEN);
@@ -97,7 +96,6 @@ export async function startHarness({
 
         const gsettings = (...args) => run('gsettings', args, {env});
         const enabledUuids = [
-            ...(enableExtension ? [UUID] : []),
             ...(enableRaiser ? [RAISER_UUID] : []),
             HELPER_UUID,
         ];
@@ -112,16 +110,10 @@ export async function startHarness({
         await gsettings('set', 'org.gnome.desktop.screensaver', 'lock-enabled', 'false');
         await gsettings('set', 'org.gnome.desktop.session', 'idle-delay', '0');
 
-        let schemaDir;
-        if (enableExtension) {
-            await run(path.join(root, 'scripts', 'install-gnome-extension.sh'), ['--data-home', env.XDG_DATA_HOME, '--no-enable'], {env});
-            schemaDir = path.join(env.XDG_DATA_HOME, 'gnome-shell', 'extensions', UUID, 'schemas');
-        } else {
-            schemaDir = path.join(tmp, 'compiled-schemas');
-            fs.mkdirSync(schemaDir, {recursive: true});
-            await run('glib-compile-schemas', ['--strict', `--targetdir=${schemaDir}`,
-                path.join(root, 'gnome-extension', UUID, 'schemas')], {env});
-        }
+        const schemaDir = path.join(tmp, 'compiled-schemas');
+        fs.mkdirSync(schemaDir, {recursive: true});
+        await run('glib-compile-schemas', ['--strict', `--targetdir=${schemaDir}`,
+            path.join(root, 'shared', 'schemas')], {env});
         if (enableRaiser) {
             await run(path.join(root, 'scripts', 'install-window-raiser.sh'),
                 ['--data-home', env.XDG_DATA_HOME, '--no-enable'], {env});
@@ -257,6 +249,27 @@ export default class UnsafeForTests extends Extension {
             `], {env});
             return JSON.parse(json.trim());
         };
+        const pushPitchFrames = async batches => {
+            await run('gjs', ['-c', `
+                const Gio = imports.gi.Gio;
+                const GLib = imports.gi.GLib;
+                for (const frames of ${JSON.stringify(batches)}) {
+                    Gio.DBus.session.call_sync(
+                        'net.fuseki.LyricsOverlayDesktop', '/net/fuseki/LyricsOverlayDesktop',
+                        'net.fuseki.LyricsOverlayDesktop1', 'PushPitchFrames',
+                        new GLib.Variant('(s)', [JSON.stringify(frames)]), null, 0, 2000, null);
+                }
+            `], {env});
+        };
+        const clearPitch = async () => {
+            await run('gjs', ['-c', `
+                const Gio = imports.gi.Gio;
+                Gio.DBus.session.call_sync(
+                    'net.fuseki.LyricsOverlayDesktop', '/net/fuseki/LyricsOverlayDesktop',
+                    'net.fuseki.LyricsOverlayDesktop1', 'ClearPitch',
+                    null, null, 0, 2000, null);
+            `], {env});
+        };
 
         return {
             tmp,
@@ -277,6 +290,8 @@ export default class UnsafeForTests extends Extension {
             startDesktop,
             stopDesktop,
             desktopStatus,
+            pushPitchFrames,
+            clearPitch,
             gsettings: {
                 get: async key => (await run('gsettings', ['--schemadir', schemaDir, 'get', SCHEMA, key], {env})).stdout.trim(),
                 set: (key, value) => run('gsettings', ['--schemadir', schemaDir, 'set', SCHEMA, key, value], {env}),

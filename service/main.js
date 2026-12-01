@@ -58,7 +58,7 @@ log(`pruned ${store.pruneSearches(Date.now())} expired searches`);
 const runtimeDir = GLib.build_filenamev([GLib.get_user_runtime_dir(), 'lyrics-overlay']);
 GLib.mkdir_with_parents(runtimeDir, 0o700);
 const look = new SettingsStore({
-    schemaSourceDir: GLib.build_filenamev([projectDir, 'gnome-extension', 'lyrics-overlay@ernop', 'schemas']),
+    schemaSourceDir: GLib.build_filenamev([projectDir, 'shared', 'schemas']),
     compiledDir: GLib.build_filenamev([runtimeDir, 'schemas']),
 });
 

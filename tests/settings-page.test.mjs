@@ -14,7 +14,7 @@ import {PAGE_COMMAND_OPS} from '../service/core.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SETTINGS_DIR = path.join(ROOT, 'service', 'settings-page');
-const SCHEMA_XML = path.join(ROOT, 'gnome-extension', 'lyrics-overlay@ernop', 'schemas',
+const SCHEMA_XML = path.join(ROOT, 'shared', 'schemas',
     'org.gnome.shell.extensions.lyrics-overlay.gschema.xml');
 
 const BROWSER_GLOBALS = {

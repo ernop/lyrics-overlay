@@ -1,11 +1,11 @@
 // Stages the README's desktop picture in a hermetic headless GNOME Shell: a
 // song's video in a window, with the current lyric line and, docked below
 // it, the pitch panel tracing the tune being sung. The shell, service and
-// extension are the real ones; the recording, the window and the singing
-// are made up, and the words are public domain ("Amazing Grace", John
-// Newton, 1779). The song's key is set rather than heard, since the
-// harness has no sound. Run by scripts/update-readme-pictures.sh; the
-// picture is build/e2e-artifacts/readme-desktop.png.
+// standalone desktop frontend are the real ones; the recording, the window and
+// the singing are made up, and the words are public domain ("Amazing Grace",
+// John Newton, 1779). The song's key is set rather than heard, since the
+// harness has no sound. Run by scripts/update-readme-pictures.sh; the picture is
+// build/e2e-artifacts/readme-desktop.png.
 //
 //   node tests/e2e/readme-desktop.mjs
 import path from 'node:path';
@@ -13,7 +13,6 @@ import {fileURLToPath} from 'node:url';
 import {MONITOR, sleep, startHarness} from './shell-harness.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const EXTENSION = `Main.extensionManager.lookup('lyrics-overlay@ernop')`;
 const VIDEO = 'chapelgrace';
 const TITLE = 'Amazing Grace';
 const ARTIST = 'The Chapel Sessions';
@@ -125,10 +124,11 @@ function frameBatches(samples, nowMs, base) {
     return batches;
 }
 
-const h = await startHarness({answers: ANSWERS});
+const h = await startHarness({answers: ANSWERS, xwayland: true});
 try {
     await h.evalJs('Main.overview.hide(); true');
     await h.waitFor(async () => !(await h.evalJs('Main.overview.visible')), 'the overview to close');
+    await h.startDesktop();
     for (const [key, value] of [['overlay-enabled', 'true'], ['pitch-enabled', 'true'], ['pitch-scale', "'fixed'"],
         ['pitch-scale-root', '7'], ['pitch-scale-type', "'major'"]])
         await h.gsettings.set(key, value);
@@ -139,24 +139,19 @@ try {
     const firstPlay = await h.play({tabId: 4, heartbeatMs: 5000, metadata: METADATA, next: null,
         media: {videoId: VIDEO, currentTime: 9, duration: 222, paused: false, ended: false, stalled: false,
             playbackRate: 1, muted: false, volume: 1, adShowing: false}});
-    await h.waitFor(async () => (await h.evalJs(`(() => {
-        const {_overlay: overlay, _pitchPanel: panel} = ${EXTENSION}.stateObj;
-        return overlay._root.visible && panel._frame.visible && overlay._layers[overlay._current].text;
-    })()`)) === FIRST_LINE, 'the first line with the pitch panel');
+    const firstShown = await h.waitFor(async () => {
+        const s = await h.desktopStatus();
+        return s.lyricVisible && s.pitchVisible && s.lyricBox && s.inkBox && s.inkBox.width > 50 && s;
+    }, 'the first line with the pitch panel');
     await h.evalJs(`(() => {
-        const top = ${EXTENSION}.stateObj._overlay._root.y;
         const window = global.display.list_all_windows().find(window => window.get_title() === ${JSON.stringify(TITLE)});
-        window.move_resize_frame(false, ${(MONITOR.width - WINDOW_WIDTH) / 2}, 56, ${WINDOW_WIDTH}, top - 30 - 56);
+        window.move_resize_frame(false, ${(MONITOR.width - WINDOW_WIDTH) / 2}, 56, ${WINDOW_WIDTH}, ${Math.round(firstShown.lyricBox.y)} - 30 - 56);
         return true;
     })()`);
 
     // Sustaining "sound": the panel's last six seconds hold the line's tune.
     const batches = frameBatches(sungSamples(), 6700, 1_000_000);
-    await h.evalJs(`(() => {
-        for (const frames of ${JSON.stringify(batches)})
-            ${EXTENSION}.stateObj._pitchPanel.pushFrames(frames);
-        return true;
-    })()`);
+    await h.pushPitchFrames(batches);
     // A fixed clock keeps the picture the same from run to run.
     await h.evalJs("Main.panel.statusArea.dateMenu._clockDisplay.text = 'Fri  8:15 PM'; true");
     // The harness drives the shell in unsafe mode, whose banner and padlock
@@ -183,10 +178,17 @@ try {
     // hidden on another workspace), showing a 4-ring yellow/gold border crisp
     // across both bright and dark windows alongside the live pitch meter.
     firstPlay.stop();
+    await h.report({tabId: 4, sampledAt: Date.now(), metadata: METADATA, next: null,
+        media: {videoId: VIDEO, currentTime: 9, duration: 222, paused: false, ended: true, stalled: false,
+            playbackRate: 1, muted: false, volume: 1, adShowing: false}});
+    await h.clearPitch();
+    await h.waitFor(async () => {
+        const s = await h.desktopStatus();
+        return !s.lyricVisible && !s.pitchVisible;
+    }, 'first song overlay to hide');
     await h.evalJs(`(() => {
         const win = global.display.list_all_windows().find(w => w.get_title() === ${JSON.stringify(TITLE)});
         if (win) win.delete(global.get_current_time());
-        ${EXTENSION}.stateObj._pitchPanel._view.clear();
         return true;
     })()`);
     await sleep(250);
@@ -223,19 +225,14 @@ try {
     const secondPlay = await h.play({tabId: 5, heartbeatMs: 5000, metadata: SHENANDOAH_METADATA, next: null,
         media: {videoId: SHENANDOAH_VIDEO, currentTime: 7, duration: 214, paused: false, ended: false, stalled: false,
             playbackRate: 1, muted: false, volume: 1, adShowing: false}});
-    await h.waitFor(async () => (await h.evalJs(`(() => {
-        const {_overlay: overlay, _pitchPanel: panel} = ${EXTENSION}.stateObj;
-        return overlay._root.visible && panel._frame.visible &&
-            overlay._line?.text === ${JSON.stringify(SHENANDOAH_LINE)};
-    })()`)), 'Shenandoah line');
+    await h.waitFor(async () => {
+        const s = await h.desktopStatus();
+        return s.lyricVisible && s.pitchVisible && s.lyricBox && s.inkBox && s.inkBox.width > 50;
+    }, 'Shenandoah line');
 
     const folkBatches = frameBatches(sungSamples(SHENANDOAH_TUNE, SHENANDOAH_BEAT_MS, 19), 5900, 2_000_000);
-    await h.evalJs(`(() => {
-        ${EXTENSION}.stateObj._pitchPanel._view.clear();
-        for (const frames of ${JSON.stringify(folkBatches)})
-            ${EXTENSION}.stateObj._pitchPanel.pushFrames(frames);
-        return true;
-    })()`);
+    await h.clearPitch();
+    await h.pushPitchFrames(folkBatches);
     await h.evalJs("Main.panel.statusArea.dateMenu._clockDisplay.text = 'Fri  8:18 PM'; true");
     await sleep(1000);
     await h.screenshot('readme-workspace');

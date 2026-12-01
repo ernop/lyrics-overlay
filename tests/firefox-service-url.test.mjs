@@ -1,4 +1,4 @@
-// The browser add-on and the desktop extension reach the service at a
+// The browser add-on and the desktop overlay reach the service at a
 // fixed address; it must be on the port the settings start from, and the
 // add-on's host permissions must cover it.
 import test from 'node:test';
@@ -7,7 +7,7 @@ import fs from 'node:fs';
 
 const read = relative => fs.readFileSync(new URL(`../${relative}`, import.meta.url), 'utf8');
 
-test('the add-on and the desktop extension use the service port from settings.example.json', () => {
+test('the add-on and the desktop overlay use the service port from settings.example.json', () => {
     const {port} = JSON.parse(read('settings.example.json'));
     assert.match(read('firefox/background.js'), new RegExp(`^const SERVICE = 'http://lyrics\\.localhost:${port}';$`, 'mu'));
     // The settings page is at plain localhost, which Firefox does not first try over HTTPS.
@@ -23,6 +23,6 @@ test('the add-on and the desktop extension use the service port from settings.ex
         assert.ok(manifest.host_permissions.includes(pattern), `the add-on lacks ${pattern}`);
     assert.deepEqual(manifest.background.scripts, ['settings-access.js', 'background.js']);
     assert.match(read('firefox/grant.html'), /<script src="settings-access\.js"><\/script>\n<script src="grant\.js"><\/script>/u);
-    assert.match(read('gnome-extension/lyrics-overlay@ernop/extension.js'),
+    assert.match(read('desktop/main.js'),
         new RegExp(`^const SETTINGS_URI = 'http://localhost:${port}/settings';$`, 'mu'));
 });

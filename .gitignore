@@ -5,7 +5,7 @@ build/
 dist/
 web-ext-artifacts/
 *.xpi
-gnome-extension/lyrics-overlay@ernop/schemas/gschemas.compiled
+shared/schemas/gschemas.compiled
 .amo-upload-uuid
 __pycache__/
 .venv/

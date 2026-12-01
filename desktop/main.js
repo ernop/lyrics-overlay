@@ -46,13 +46,17 @@ const DESKTOP_IFACE_XML = `
     <method name="GetStatus">
       <arg type="s" name="status" direction="out"/>
     </method>
+    <method name="PushPitchFrames">
+      <arg type="s" name="frames" direction="in"/>
+    </method>
+    <method name="ClearPitch"/>
   </interface>
 </node>`;
 
 const desktopDir = GLib.path_get_dirname(GLib.filename_from_uri(import.meta.url)[0]);
 const projectDir = GLib.path_get_dirname(desktopDir);
-const schemaSourceDir = GLib.build_filenamev([projectDir, 'gnome-extension', 'lyrics-overlay@ernop', 'schemas']);
-const iconsDir = GLib.build_filenamev([projectDir, 'gnome-extension', 'lyrics-overlay@ernop', 'icons']);
+const schemaSourceDir = GLib.build_filenamev([projectDir, 'shared', 'schemas']);
+const iconsDir = GLib.build_filenamev([desktopDir, 'icons']);
 
 function log(message) {
     printerr(`lyrics-overlay-desktop: ${message}`);
@@ -126,6 +130,8 @@ class DesktopApp {
 
         this._exported = Gio.DBusExportedObject.wrapJSObject(DESKTOP_IFACE_XML, {
             GetStatus: () => JSON.stringify(this._statusSnapshot()),
+            PushPitchFrames: frames => this._pitchWindow.pushFrames(JSON.parse(frames)),
+            ClearPitch: () => this._pitchWindow.clear(),
         });
         this._exported.export(Gio.DBus.session, DESKTOP_OBJECT_PATH);
 

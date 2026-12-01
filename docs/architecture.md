@@ -52,8 +52,8 @@ Firefox tab (YouTube)                         Standalone desktop frontend
   settings page, follows the sung pitch and hears the song's key. `core.js`
   is free of GNOME and network code and runs under node in tests.
 - **Standalone desktop frontend** (`desktop/`, gjs + GTK3 on XWayland,
-  systemd user unit `lyrics-overlay-desktop.service`). The primary
-  frontend; forces `Gdk.set_allowed_backends('x11')` before `Gtk.init(null)`
+  systemd user unit `lyrics-overlay-desktop.service`). Forces
+  `Gdk.set_allowed_backends('x11')` before `Gtk.init(null)`
   so every window has a composited 32-bit ARGB visual, exact multi-monitor
   coordinates, and `input_shape_combine_region` per-pixel click-through:
   - `lyric-window.js` (`Gtk.WindowType.TOPLEVEL`,
@@ -105,7 +105,7 @@ Firefox tab (YouTube)                         Standalone desktop frontend
     `org.mpris.MediaPlayer2.firefox*.Raise()` on non-GNOME desktops or when
     the helper is absent; sends failures to `org.freedesktop.Notifications`,
     checks Dash to Panel's `rightBox` visibility, compiles the GSettings
-    schema from the checkout, and provides `QuietMapGuard` so managed XWayland
+    schema from `shared/schemas/`, and provides `QuietMapGuard` so managed XWayland
     windows (`score-window.js`, `score-config-panel.js`) map without stealing
     focus, without triggering GNOME Shell's `"<title>" is ready` notification,
     and without leaving `_NET_WM_STATE_DEMANDS_ATTENTION` set on the taskbar
@@ -116,8 +116,10 @@ Firefox tab (YouTube)                         Standalone desktop frontend
     and `skip_taskbar_hint`).
   - `main.js`: single-instance session D-Bus owner
     (`net.fuseki.LyricsOverlayDesktop`, `/net/fuseki/LyricsOverlayDesktop`,
-    `net.fuseki.LyricsOverlayDesktop1.GetStatus() -> s` returning read-only
-    geometry/visibility/window-raiser metadata with no lyric text).
+    `net.fuseki.LyricsOverlayDesktop1`: `GetStatus() -> s` returning read-only
+    geometry/visibility/window-raiser metadata with no lyric text, plus
+    `PushPitchFrames(s)` and `ClearPitch()` for test harnesses); loads
+    indicator SVGs from `desktop/icons/`.
 - **GNOME Shell window raiser** (`gnome-extension/lyrics-overlay-raiser@ernop`,
   GNOME 50). Minimal zero-UI companion extension (two files: `metadata.json`
   and `extension.js`, no GSettings schema or actors) installed automatically
@@ -131,15 +133,9 @@ Firefox tab (YouTube)                         Standalone desktop frontend
   active matching window when multiple windows share the title); when `title`
   is empty, activates the single or most recently active Firefox window. `enable()` and `disable()` are
   idempotent and reply to any in-flight D-Bus invocation before tearing down.
-- **Legacy GNOME Shell extension** (`gnome-extension/lyrics-overlay@ernop`,
-  GNOME 50). Optional in-shell frontend sharing `shared/text-layout.js`,
-  `shared/service-client.js`, and `shared/pitch-painter.js`; `extension.js`
-  and `overlay.js`/`pitch-panel.js`/`pitch-view.js` wrap those shared
-  modules in Clutter/St actors (`disable()` is idempotent, `enable()` rolls
-  back on error). Display settings live in its GSettings schema
-  (`org.gnome.shell.extensions.lyrics-overlay`), compiled and shared by
-  both frontends and the service.
-- **Shared modules** (`shared/`): lyric parsing and display timing,
+- **Shared modules and schema** (`shared/`): display settings live in
+  `shared/schemas/org.gnome.shell.extensions.lyrics-overlay.gschema.xml`
+  (compiled at runtime by both `service/` and `desktop/`). Modules hold lyric parsing and display timing,
   monotone word-to-lyric alignment and hallucination-filtered transcription
   LRC building (`lyric-align.js`), identity derivation and candidate
   ranking, the request budget, overlay geometry (`overlay-geometry.js`:
@@ -164,9 +160,6 @@ Firefox tab (YouTube)                         Standalone desktop frontend
   settings page imports `lyrics-status.js`, `scales.js`, `text-ink.js`,
   `overlay-geometry.js`, `pitch-layout.js` and `score-layout.js` as the
   service serves them.
-  `scripts/install-gnome-extension.sh` scans `gnome-extension/*.js` and
-  transitive `./*.js` imports inside `shared/` when installing the legacy
-  extension.
 
 ## The report contract
 

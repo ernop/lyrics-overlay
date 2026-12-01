@@ -71,11 +71,6 @@
       <default>'letters'</default>
       <summary>Label shown below each note on the lead sheet: note names (G4), scale degrees (1–7), or off</summary>
     </key>
-    <key name="score-height" type="d">
-      <range min="56" max="160"/>
-      <default>92</default>
-      <summary>Legacy staff height setting kept for schema compatibility</summary>
-    </key>
     <key name="score-background-opacity" type="d">
       <range min="0" max="1"/>
       <default>0.96</default>
@@ -93,11 +88,6 @@
       <range min="0" max="12"/>
       <default>0</default>
       <summary>Measures shown per staff line on the piano lead sheet: 0 auto-reflows to fill window width at the chosen zoom, 1–12 pins a fixed count</summary>
-    </key>
-    <key name="score-rows" type="i">
-      <range min="0" max="6"/>
-      <default>0</default>
-      <summary>Legacy rows-per-page setting kept for schema compatibility; visible rows now always auto-fill window height</summary>
     </key>
     <key name="score-scale" type="d">
       <range min="0.6" max="3.5"/>
@@ -124,16 +114,6 @@
       </choices>
       <default>'page'</default>
       <summary>Page turn behavior on the floating lead sheet: page flips cleanly to the next page when finished, scroll shifts up one row at a time</summary>
-    </key>
-    <key name="score-click-action" type="s">
-      <choices>
-        <choice value="move"/>
-        <choice value="ctrl-move"/>
-        <choice value="focus"/>
-        <choice value="config"/>
-      </choices>
-      <default>'move'</default>
-      <summary>Legacy click-action setting kept for schema compatibility; plain left-click on the standard Lead Sheet window keeps normal OS focus</summary>
     </key>
     <key name="score-show-header" type="b">
       <default>true</default>

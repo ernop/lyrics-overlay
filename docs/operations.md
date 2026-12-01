@@ -11,8 +11,7 @@ overlay, and the testing lessons behind the rules. What it is for:
   requirements (`gjs`, `libglib2.0-bin`, `gir1.2-soup-3.0`,
   `gir1.2-gtk-3.0`, `pipewire`, `pipewire-bin`), copies
   `settings.example.json` to the gitignored `settings.json` if missing,
-  disables the legacy `lyrics-overlay@ernop` GNOME Shell extension if
-  enabled, installs and enables the tiny zero-UI `lyrics-overlay-raiser@ernop`
+  installs and enables the tiny zero-UI `lyrics-overlay-raiser@ernop`
   GNOME Shell window-raiser companion on GNOME desktops
   (`scripts/install-window-raiser.sh`; takes one logout/login the first time
   so GNOME Shell loads it, then never needs logout for overlay edits), renders
@@ -97,12 +96,6 @@ overlay, and the testing lessons behind the rules. What it is for:
   - Service: `systemctl --user restart lyrics-overlay.service`.
   - Desktop frontend: `systemctl --user restart lyrics-overlay-desktop.service`
     (picks up `desktop/` and `shared/` edits in milliseconds, no logout).
-- **Legacy GNOME Shell extension** (optional):
-  `scripts/install-gnome-extension.sh` still installs the in-shell GNOME
-  50 extension into `~/.local/share/gnome-shell/extensions/` (staging
-  updates into `.lyrics-overlay@ernop.pending` for next login via
-  `lyrics-overlay-extension-update.service`). Do not run it alongside
-  `lyrics-overlay-desktop.service`.
 - **Firefox extension**: release Firefox installs only signed extensions;
   see Release below.
 
@@ -130,9 +123,9 @@ overlay, and the testing lessons behind the rules. What it is for:
   `python3 scripts/check-live-desktop.py` queries
   `net.fuseki.LyricsOverlayDesktop1.GetStatus()` (read-only; no lyric text)
   and prints tray button, StatusNotifierItem, window raiser, lyric window,
-  ink hit-box, and pitch panel status (falling back to GNOME Shell's
-  accessibility tree if the legacy extension is active). It exits 1 when
-  the service has a song but no tray indicator is active.
+  ink hit-box, and pitch panel status. It exits 1 when the frontend is
+  unreachable on session D-Bus or the service has a song with no tray
+  indicator active.
 
 ## Tests
 
@@ -151,12 +144,10 @@ overlay, and the testing lessons behind the rules. What it is for:
   pitch panel docking/resizing/detaching with `Ctrl+drag`, quiet generating
   status pill, service stop/restart, and desktop restart persistence.
   Screenshots land in `build/e2e-artifacts/`.
-- `npm run test:shell`: a headless GNOME Shell 50 with the legacy
-  extension and service (~11 s). Screenshots land in `build/e2e-artifacts/`.
-- Both service-level suites run in an isolated session
+- This desktop suite runs in an isolated session
   (`tests/isolated-session.mjs`): a temporary HOME and XDG dirs, and
   private D-Bus daemons started inside them that activate only what the
-  test names. Both run under constant garbage collection (see
+  test names, under constant garbage collection (see
   architecture.md, "GJS lifetime rules").
 - **Real Firefox** (when the extension's page reading or the report
   contract changes): `node scripts/probe-real-firefox.mjs [URL] [SECONDS]`
@@ -302,14 +293,11 @@ asks for every site but holds only the one origin granted by hand.
   cleanup and left a bus, a service and Firefox running.
 - **GNOME Shell 50 can unwind `disable()`/`enable()` twice when another
   extension changes state (2026-11-20).** Disabling another extension
-  triggered duplicate `disable()` and `enable()` calls on the running
-  extension: `disable()` threw on null `this._settings`, then `enable()`
-  threw on a duplicate `Main.panel.statusArea` role before starting its
-  `ServiceClient`, leaving lyrics visible from a stale proxy while every
-  click logged "the lyrics service is not running". `disable()` is now
-  idempotent, `enable()` clears stale state and rolls back on failure,
-  and `tests/e2e/overlay.e2e.mjs` explicitly exercises duplicate
-  `disable()`/`enable()` calls followed by clicking the lyric.
+  triggered duplicate `disable()` and `enable()` calls;
+  `lyrics-overlay-raiser@ernop`'s `disable()` is idempotent, `enable()`
+  clears stale state and rolls back on failure, and
+  `tests/e2e/desktop.e2e.mjs` explicitly exercises duplicate
+  `disable()`/`enable()` cycles on the raiser.
 - **XWayland modifier delivery, double-clicks, and override-redirect
   repaints (2026-11-20).** Four subtle Wayland+XWayland rules verified in
   headless GNOME Shell 50 (`tests/e2e/desktop.e2e.mjs`):

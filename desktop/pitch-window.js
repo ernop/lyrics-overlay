@@ -1,6 +1,5 @@
 // Standalone XWayland pitch panel window.
-// Shares the exact Cairo/Pango rendering from shared/pitch-painter.js and
-// matches gnome-extension/lyrics-overlay@ernop/pitch-panel.js interaction:
+// Uses the Cairo/Pango rendering from shared/pitch-painter.js:
 // - Docks against any side of the lyric box or stands separate on any monitor.
 // - Plain clicks and drags never move or resize it.
 // - Ctrl+drag on an edge resizes (outer edge only when docked, all 8 edges
@@ -169,6 +168,10 @@ export class PitchWindow {
     pushFrames(frames) {
         if (this._shown)
             this._painter.pushFrames(frames);
+    }
+
+    clear() {
+        this._painter.clear();
     }
 
     setStatus(text) {

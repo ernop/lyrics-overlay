@@ -139,7 +139,6 @@ const timer = setInterval(() => {
     const h = await startHarness({
         answers: ANSWERS,
         xwayland: true,
-        enableExtension: false,
         enableRaiser: true,
         extraSettings: {
             lyricsGenerator: {
@@ -586,10 +585,8 @@ loop.run();
     assert.deepEqual(await h.evalJs(readyNotifications), [], 'mapping Lead Sheet must not post an "is ready" notification');
 
     // Re-mapping after explicit click (stale X11 user_time) with always-on-top
-    // enabled also stays quiet and preserves always-on-top + click-to-focus.
-    // Even if legacy score-click-action='focus' sits in dconf, plain left-click
-    // on the main body must focus and keep the Lead Sheet visible (never vanish!).
-    await h.gsettings.set('score-click-action', "'focus'");
+    // enabled also stays quiet and preserves always-on-top + click-to-focus:
+    // plain left-click on the main body must focus and keep the Lead Sheet visible.
     await h.gsettings.set('score-always-on-top', 'true');
     const scoreStatus = await h.desktopStatus();
     const scoreMid = center(scoreStatus.scoreBox);
@@ -597,7 +594,6 @@ loop.run();
     await h.waitFor(async () => ((await h.evalJs(focusedTitle)) ?? '').startsWith('Piano Lead Sheet'),
         'explicit click on Piano Lead Sheet to focus it');
     assert.equal((await h.desktopStatus()).scoreVisible, true, 'clicking main body must keep Lead Sheet visible');
-    await h.gsettings.set('score-click-action', "'move'");
     await focusOther();
     await h.evalJs(inputScript([{move: [120, 120], wait: 30}, {button: 1, down: true, wait: 30}, {button: 1, down: false, wait: 60}]));
     await h.gsettings.set('score-enabled', 'false');
@@ -684,7 +680,6 @@ test('multi-monitor: Piano Lead Sheet, separate pitch panel, and lyric overlay s
     const h = await startHarness({
         answers: ANSWERS,
         xwayland: true,
-        enableExtension: false,
         enableRaiser: false,
         monitors,
     });
