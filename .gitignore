@@ -10,3 +10,6 @@ shared/schemas/gschemas.compiled
 __pycache__/
 .venv/
 .venv-score/
+windows/desktop/bin/
+windows/desktop/obj/
+windows/desktop/publish/

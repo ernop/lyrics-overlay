@@ -96,6 +96,17 @@ overlay, and the testing lessons behind the rules. What it is for:
   - Service: `systemctl --user restart lyrics-overlay.service`.
   - Desktop frontend: `systemctl --user restart lyrics-overlay-desktop.service`
     (picks up `desktop/` and `shared/` edits in milliseconds, no logout).
+- **Windows (Node.js service + .NET WPF overlay)**: `windows/install.ps1`
+  creates `settings.json` if missing, builds `windows/desktop/LyricsOverlayDesktop.csproj`,
+  and registers two interactive `AtLogOn` scheduled tasks:
+  `LyricsOverlayService` (`windows/run-service.ps1` launching
+  `windows/service/main.js`, reusing `service/core.js`, `shared/`, and the
+  canonical GSettings XML schema persisted to `<stateDir>/ui-settings.json`)
+  and `LyricsOverlayDesktop` (transparent per-pixel click-through WPF window
+  with multi-ring borders, `Ctrl+drag` move/resize, `Ctrl+scroll` font sizing,
+  system tray toggle, and Win32 Firefox window raising). Pass `-InstallAddon`
+  to open the signed XPI release URL in Firefox. Remove both tasks with
+  `windows/uninstall.ps1`.
 - **Firefox extension**: release Firefox installs only signed extensions;
   see Release below.
 

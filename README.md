@@ -118,6 +118,18 @@ so clicking a lyric raises the exact Firefox window past Wayland focus-stealing
 prevention; log out and back in once after first install so GNOME Shell loads
 it.
 
+### Windows
+
+Requires Node.js 22+, .NET 10 SDK (Windows), and Firefox 142+.
+
+```powershell
+git clone https://github.com/ernop/lyrics-overlay.git
+cd lyrics-overlay
+powershell -ExecutionPolicy Bypass -File windows\install.ps1 -InstallAddon
+```
+
+`windows\install.ps1` creates `settings.json` if missing, builds the WPF desktop overlay (`windows/desktop/`), and registers two sign-in scheduled tasks (`LyricsOverlayService` running the Node.js service on `127.0.0.1:8792`, and `LyricsOverlayDesktop` showing the transparent click-through overlay and system tray indicator). Remove with `powershell -ExecutionPolicy Bypass -File windows\uninstall.ps1`.
+
 ### Optional extras
 
 - **Local automatic lyric timing & offline Japanese furigana:** run
