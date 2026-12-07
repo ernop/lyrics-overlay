@@ -358,12 +358,13 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
     await sleep(250);
     await capture(OUT_MAP);
 
-    // 3. Pitch preview + lower Pitch & Microphone controls
+    // 3. Pitch preview + expanded Pitch fine-tune drawer (Microphone & readout controls)
     await session.send('script.evaluate', {
         target: {context},
         awaitPromise: true,
         expression: `(async () => {
             [...document.querySelectorAll('#stage .stage-bar button')].find(b => b.textContent.trim() === 'Pitch')?.click();
+            document.querySelector('#pitch details.fine-tune')?.setAttribute('open', '');
             window.scrollTo(0, document.body.scrollHeight);
             await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
             return true;

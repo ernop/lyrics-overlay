@@ -155,35 +155,34 @@ from scratch when they are not.
   addresses; the overlay adds nothing. Next acts where YouTube offers a
   next video. A service-side player that always targets the song tab was
   offered and is not built.
-- **The settings page (owner, 2026-11-10; redesigned 2026-11-19/20/21).**
-  Every setting is on one full-width, dense two-column studio page in Firefox,
-  `http://localhost:8792/settings`: a compact top bar (title, active song
-  and status pill, `Full lyrics`, `Lead sheet`, `Lyrics: On/Off`,
-  `Lead sheet: On/Off`, `Pitch: On/Off`), a
-  sticky left column (~38%) holding the live preview (`Lyrics` over
-  Video/Dark/Light scenes, `Lead sheet` live white-paper engraving preview,
-  `Pitch`, or interactive `Screen map` with exact monitor aspect ratio,
-  resizable-width snug-height lyric placement, natural content-matched floating
-  lead sheet window, and docked/resizable pitch panel, multi-monitor picker,
-  placement presets, and pitch panel docking/resizing) **plus** the pinned active-song
-  deck right underneath (timing offset & nudges, song actions including
-  **Refresh all** — re-checking LRCLIB, re-downloading fresh audio, and
-  rebuilding both score and vocal-isolated fused lyrics — **Generate from
-  scratch**, **Lead sheet**, **Extract melody**, and **Refine (HQ)**, lyric
-  sets list including vocal-isolated fused sets alongside LRCLIB sets, manual
-  LRCLIB search, `.lrc`/`.txt` import, and 1-line Mic/Scale/Melody/Add-on
-  status) so there is no empty left-side void and everyday song controls stay
-  visible while scrolling; beside a compact 2-column right Inspector (~62%)
-  with three top-level sections (`Lyrics`, `Sheet music`, and `Pitch`), no
-  nested subheadings, and half-column notched sliders. Action errors appear
-  in a sticky banner below the top bar with a `Dismiss` button and are never
-  cleared by background status polling. Its idle preview uses a familiar
-  English lyric even when furigana is enabled. A right press on the
-  lyric or pitch panel (or middle press on the indicator) opens it; a right press or `⚙`
-  click on the floating lead sheet toggles its in-sheet live config panel
-  (with a button to open full Settings/Editor). Each change applies live.
-  There is one browser settings tab: opening settings selects the open one and
-  raises its window rather than opening another.
+- **The settings page (owner, 2026-11-10; redesigned 2026-11-19/20/21; refined 2026-12-07).**
+  Every setting is on one centered two-column studio page (`max-width: 1480px`)
+  in Firefox, `http://localhost:8792/settings`: a frosted top bar (title,
+  active song and status pill, `Full lyrics`, `Lead sheet`, `Lyrics: On/Off`,
+  `Lead sheet: On/Off`, `Pitch: On/Off`), a sticky left card holding the
+  live preview (`Lyrics` over Video/Dark/Light scenes, `Lead sheet` live
+  white-paper engraving preview, `Pitch`, or interactive `Screen map` with
+  exact monitor aspect ratio, resizable-width snug-height lyric placement,
+  natural content-matched floating lead sheet window, and docked/resizable
+  pitch panel, multi-monitor picker, placement presets, and pitch panel
+  docking/resizing) **plus** the active-song deck right underneath (timing
+  offset & nudges, primary song actions — **Analyze song**, **Edit & publish**,
+  **Hide wrong**, **Generate** — plus a collapsed **More song tools** drawer,
+  `Lyric sets` list with manual LRCLIB search and `.lrc`/`.txt` import, and
+  1-line Mic/Scale/Melody/Add-on status); beside calm elevated cards
+  for all three output layers (**Lyrics**, **Lead sheet**, and **Pitch**) on
+  the right, each keeping only its core day-to-day controls visible upfront
+  with compact inline sliders (`<= 22 rem`, steppers beside the track) and a
+  collapsible **Fine-tune** drawer (showing a `N custom` badge whenever
+  advanced settings inside differ from schema defaults). Action errors
+  appear in a sticky banner below the top bar with a `Dismiss` button and
+  are never cleared by background status polling. Its idle preview uses a
+  familiar English lyric even when furigana is enabled. A right press on
+  the lyric or pitch panel (or middle press on the indicator) opens it; a
+  right press or `⚙` click on the floating lead sheet toggles its in-sheet
+  live config panel (with a button to open full Settings/Editor). Each
+  change applies live. There is one browser settings tab: opening settings
+  selects the open one and raises its window rather than opening another.
 - **Steady wrap width, tight vertical trim, and frozen drag frame (owner,
   2026-11-25).** Lyrics keep a constant `font-size` and wrap evenly inside the
   user's chosen max wrap width (`lyric-max-lines`: `Auto` (`0`) default;

@@ -1,7 +1,7 @@
 // Lyrics overlay settings page (http://localhost:8792/settings):
-// Dense two-column studio layout: a sticky left stage holding the live
-// preview / screen map plus pinned active-song timing, actions, and lyric
-// sets, beside a compact 2-column Lyrics & Pitch control deck.
+// Centered two-column obsidian studio layout holding the sticky Live Stage +
+// Song Deck beside calm goal-scoped cards (Lyrics, Lead sheet, Pitch) with
+// compact inline sliders and progressive Fine-tune drawers for rare options.
 
 import {LYRICS_STATUS_TEXT} from '/shared/lyrics-status.js';
 import {BORDER_DEFAULTS, PLACEMENT_PRESETS, borderSpec} from '/shared/overlay-geometry.js';
@@ -298,10 +298,53 @@ function view(fn) {
     model.views.push(fn);
 }
 
-function pageSection(id, title, panel) {
-    return el('section', {id, class: 'settings-group'},
-        el('h2', {class: 'settings-group-title'}, title),
-        panel);
+function pageSection(id, title, panel, {headerRight = []} = {}) {
+    const head = el('div', {class: 'section-head'}, el('h2', {}, title));
+    if (headerRight.length)
+        head.append(el('div', {class: 'section-head-actions'}, ...headerRight));
+    return el('section', {id, class: 'settings-group'}, head, panel);
+}
+
+function sameSettingValue(a, b) {
+    if (a === b)
+        return true;
+    if (typeof a === 'object' && a !== null && typeof b === 'object' && b !== null)
+        return JSON.stringify(a) === JSON.stringify(b);
+    return false;
+}
+
+function fineTuneDrawer(id, label, watchedKeys, children, {compact = false} = {}) {
+    const badge = el('span', {class: 'fine-tune-badge', hidden: 'hidden'});
+    const details = el('details', {class: compact ? 'fine-tune compact-tune' : 'fine-tune', 'data-drawer': id},
+        el('summary', {}, el('span', {}, label), badge),
+        el('div', {class: 'fine-tune-body'}, ...children),
+    );
+    details.addEventListener('toggle', () => trackEvent('ui.fine_tune_toggle', {target: id, after: details.open}));
+    if (watchedKeys.length) {
+        view(values => {
+            let customCount = 0;
+            for (const key of watchedKeys) {
+                const entry = model.schema?.[key];
+                if (!entry)
+                    continue;
+                if (!sameSettingValue(values[key], entry.default))
+                    customCount++;
+            }
+            badge.hidden = customCount === 0;
+            badge.textContent = `${customCount} custom`;
+        });
+    }
+    return details;
+}
+
+function sectionSwitchButton(key, prefix = '') {
+    const button = pressButton('', () => set(key, !model.values[key]), {class: 'switch'});
+    view(values => {
+        const on = Boolean(values[key]);
+        button.setAttribute('aria-pressed', String(on));
+        button.textContent = prefix ? `${prefix}: ${on ? 'On' : 'Off'}` : (on ? 'On' : 'Off');
+    });
+    return button;
 }
 
 function cell(label, {span = false} = {}, ...controls) {
@@ -385,9 +428,11 @@ function sliderCell(key, label, {ticks, format, log = false, integer = false, st
     return el('div', {class: span ? 'cell cell-slider span-2' : 'cell cell-slider'},
         el('div', {class: 'slider-head'},
             el('div', {class: 'label'}, label),
-            shown,
-            el('div', {class: 'slider-steppers'}, minus, plus)),
-        el('div', {class: 'track'}, input, tickMarks));
+            shown),
+        el('div', {class: 'slider-bar'},
+            minus,
+            el('div', {class: 'track'}, input, tickMarks),
+            plus));
 }
 
 const unit = (suffix, decimals = 0) => value => `${decimals ? Number(value).toFixed(decimals).replace(/\.0$/u, '') : Math.round(value)} ${suffix}`;
@@ -411,18 +456,9 @@ function buildTopBar() {
         class: 'compact',
         title: 'Open interactive white-paper piano lead sheet & editor (shortcut S)',
     });
-    const overlayBtn = pressButton('', () => set('overlay-enabled', !model.values['overlay-enabled']), {class: 'switch'});
-    const scoreBtn = pressButton('', () => set('score-enabled', !model.values['score-enabled']), {class: 'switch'});
-    const pitchBtn = pressButton('', () => set('pitch-enabled', !model.values['pitch-enabled']), {class: 'switch'});
-
-    view(values => {
-        overlayBtn.setAttribute('aria-pressed', String(values['overlay-enabled']));
-        overlayBtn.textContent = values['overlay-enabled'] ? 'Lyrics: On' : 'Lyrics: Off';
-        scoreBtn.setAttribute('aria-pressed', String(values['score-enabled']));
-        scoreBtn.textContent = values['score-enabled'] ? 'Lead sheet: On' : 'Lead sheet: Off';
-        pitchBtn.setAttribute('aria-pressed', String(values['pitch-enabled']));
-        pitchBtn.textContent = values['pitch-enabled'] ? 'Pitch: On' : 'Pitch: Off';
-    });
+    const overlayBtn = sectionSwitchButton('overlay-enabled', 'Lyrics');
+    const scoreBtn = sectionSwitchButton('score-enabled', 'Lead sheet');
+    const pitchBtn = sectionSwitchButton('pitch-enabled', 'Pitch');
 
     model.stateViews.push(state => {
         const bgGen = state.generation?.background ?? null;
@@ -447,12 +483,14 @@ function buildTopBar() {
 
     const header = document.getElementById('topbar');
     header.replaceChildren(
-        el('div', {class: 'topbar-left'},
-            el('h1', {}, 'Lyrics overlay'),
-            el('span', {class: 'topbar-sep', 'aria-hidden': 'true'}),
-            el('div', {class: 'topbar-song'}, songTitle, statusPill, markMusicBtn),
+        el('div', {class: 'topbar-inner'},
+            el('div', {class: 'topbar-left'},
+                el('h1', {}, 'Lyrics overlay'),
+                el('span', {class: 'topbar-sep', 'aria-hidden': 'true'}),
+                el('div', {class: 'topbar-song'}, songTitle, statusPill, markMusicBtn),
+            ),
+            el('div', {class: 'topbar-actions'}, fullLyricsBtn, leadSheetBtn, overlayBtn, scoreBtn, pitchBtn),
         ),
-        el('div', {class: 'topbar-actions'}, fullLyricsBtn, leadSheetBtn, overlayBtn, scoreBtn, pitchBtn),
     );
 }
 
@@ -673,7 +711,7 @@ function classifyFont(family) {
     return 'sans';
 }
 
-function fontPickerCells() {
+function fontPickerCells({extra = []} = {}) {
     let families = [];
     let category = 'all';
     let expanded = false;
@@ -759,7 +797,7 @@ function fontPickerCells() {
     );
 
     const summaryCell = cell('Font', {},
-        el('div', {class: 'font-summary-row'}, current, toggleBtn, defaultBtn));
+        el('div', {class: 'font-summary-row'}, current, toggleBtn, ...extra, defaultBtn));
     return [summaryCell, browser];
 }
 
@@ -848,10 +886,10 @@ function borderCells() {
     });
     const borderModeCell = segmentedCell('text-border', 'Border',
         {none: 'None', single: 'Single', double: 'Double', triple: 'Triple', quad: 'Quad', glow: 'Glow'},
-        {span: true, extra: [cloudBtn, resetBtn]});
+        {span: true});
 
     const ringChipsWrap = el('div', {class: 'ring-chips'});
-    const chipsCell = cell('Rings', {}, ringChipsWrap);
+    const chipsCell = cell('Rings', {span: true}, ringChipsWrap, cloudBtn, resetBtn);
 
     const widthLabel = el('div', {class: 'label'}, 'Ring 1 width');
     const widthVal = el('span', {class: 'value'});
@@ -894,11 +932,12 @@ function borderCells() {
     widthInput.addEventListener('blur', releaseWidth);
     widthInput.addEventListener('input', () => set(`text-border-${activeIdx + 1}-width`, fromPos(Number(widthInput.value))));
     const widthCell = el('div', {class: 'cell cell-slider'},
-        el('div', {class: 'slider-head'},
-            widthLabel,
-            widthVal,
-            el('div', {class: 'slider-steppers'}, downBtn, upBtn, autoWidthBtn)),
-        el('div', {class: 'track'}, widthInput, widthTicks));
+        el('div', {class: 'slider-head'}, widthLabel, widthVal),
+        el('div', {class: 'slider-bar'},
+            downBtn,
+            el('div', {class: 'track'}, widthInput, widthTicks),
+            upBtn,
+            autoWidthBtn));
 
     const colorLabel = el('div', {class: 'label'}, 'Ring 1 color');
     const autoColorBtn = pressButton('Auto', () => set(`text-border-${activeIdx + 1}-color`, ''), {class: 'compact'});
@@ -997,7 +1036,7 @@ function borderCells() {
     };
 
     view(syncUI);
-    return [borderModeCell, chipsCell, widthCell, colorCell];
+    return {borderModeCell, chipsCell, widthCell, colorCell};
 }
 
 function furiganaCell() {
@@ -1018,22 +1057,29 @@ function furiganaCell() {
 }
 
 function buildLyricsGrid() {
-    const boldBtn = pressButton('Bold', () => set('font-bold', !model.values['font-bold']));
-    const italicBtn = pressButton('Italic', () => set('font-italic', !model.values['font-italic']));
+    const boldBtn = pressButton('Bold', () => set('font-bold', !model.values['font-bold']), {class: 'compact'});
+    const italicBtn = pressButton('Italic', () => set('font-italic', !model.values['font-italic']), {class: 'compact'});
     view(v => {
         boldBtn.setAttribute('aria-pressed', String(v['font-bold']));
         italicBtn.setAttribute('aria-pressed', String(v['font-italic']));
     });
-    const [fontCell, fontBrowser] = fontPickerCells();
+    const [fontCell, fontBrowser] = fontPickerCells({extra: [el('div', {class: 'seg compact'}, boldBtn, italicBtn)]});
+    const {borderModeCell, chipsCell, widthCell, colorCell} = borderCells();
 
-    return el('div', {class: 'grid-2'},
+    const mainGrid = el('div', {class: 'grid-2'},
         fontCell,
         sliderCell('font-size', 'Size', {ticks: [16, 48, 128, 256], format: unit('px'), log: true}),
         fontBrowser,
         textColorCell(),
-        ...borderCells(),
-        cell('Style', {}, el('div', {class: 'seg'}, boldBtn, italicBtn)),
+        borderModeCell,
+        segmentedCell('text-align', 'Alignment', {left: 'Left', center: 'Center', right: 'Right'}),
         furiganaCell(),
+    );
+
+    const fineGrid = el('div', {class: 'grid-2'},
+        chipsCell,
+        widthCell,
+        colorCell,
         (() => {
             const choices = [[0, 'Auto'], [1, '1 line'], [2, '2'], [3, '3'], [4, '4']];
             const buttons = choices.map(([n, text]) => {
@@ -1043,20 +1089,35 @@ function buildLyricsGrid() {
             });
             return cell('Lines', {}, el('div', {class: 'seg'}, ...buttons));
         })(),
-        segmentedCell('text-align', 'Alignment', {left: 'Left', center: 'Center', right: 'Right'}),
         segmentedCell('transition', 'Transition', {'fade-in': 'Fade (0.15 s)', instant: 'Instant'}),
-        segmentedCell('text-backdrop', 'Backdrop', {none: 'None', pill: 'Behind text', box: 'Full bar'}),
+        segmentedCell('text-backdrop', 'Backdrop', {none: 'None', pill: 'Behind text', box: 'Full bar'}, {span: true}),
         whenVisible(sliderCell('text-backdrop-opacity', 'Backdrop opacity', {
             ticks: [0, 0.25, 0.5, 0.75, 1], format: percent, stepBy: 0.05,
         }), v => v['text-backdrop'] !== 'none'),
         backdropColorCell(),
     );
+
+    const drawer = fineTuneDrawer('lyrics', 'Fine-tune borders, wrapping & backdrop', [
+        'text-border-cloud',
+        'text-border-1-color', 'text-border-1-width',
+        'text-border-2-color', 'text-border-2-width',
+        'text-border-3-color', 'text-border-3-width',
+        'text-border-4-color', 'text-border-4-width',
+        'lyric-max-lines',
+        'transition',
+        'text-backdrop',
+        'text-backdrop-opacity',
+        'text-backdrop-color',
+    ], [fineGrid]);
+
+    return el('div', {class: 'section-body'}, mainGrid, drawer);
 }
 
-// ----- Sheet music (floating white-paper Piano Lead Sheet + browser editor)
+// ----- Lead sheet (floating white-paper Piano Lead Sheet + browser editor)
 
 function buildScoreGrid() {
-    const openEditorBtn = pressButton('Open interactive lead sheet (S)', () => model.scoreModal?.open(), {class: 'primary compact'});
+    const scoreSwitch = sectionSwitchButton('score-enabled');
+    const openEditorBtn = pressButton('Open editor (S)', () => model.scoreModal?.open(), {class: 'primary compact'});
     const previewSheetBtn = pressButton('Preview in stage', () => {
         model.stageMode = 'score';
         model.stageSync();
@@ -1078,30 +1139,37 @@ function buildScoreGrid() {
         return b;
     };
 
-    return el('div', {class: 'grid-2'},
-        switchCell('score-enabled', 'Piano lead sheet window'),
-        switchCell('score-always-on-top', 'Always on top'),
+    const mainGrid = el('div', {class: 'grid-2'},
         sliderCell('score-scale', 'Zoom', {
-            ticks: [0.6, 1.0, 1.75, 2.5, 3.5], format: percent, stepBy: 0.05,
-        }),
-        sliderCell('score-bars-per-system', 'Bars per row', {
-            ticks: [0, 2, 4, 6, 8, 12], format: v => (v <= 0 ? 'Auto' : `${Math.round(v)} bars`), integer: true, stepBy: 1,
+            ticks: [0.6, 1.5, 2.5, 3.5], format: percent, stepBy: 0.05,
         }),
         segmentedCell('score-spacing', 'Spacing', {compact: 'Compact', normal: 'Normal', spacious: 'Spacious'}),
         segmentedCell('score-paging', 'Page turns', {page: 'Flip full page', scroll: 'Scroll 1 row'}),
-        segmentedCell('score-scale-snap', 'Scale snap', {soft: 'Soft', strict: 'Strict', off: 'Off'}),
-        segmentedCell('score-voices', 'Vocal voices', {both: 'Both', top: 'Top', bottom: 'Bottom'}),
         segmentedCell('score-note-names', 'Note labels', {letters: 'Letters', degrees: 'Degrees', off: 'Off'}),
-        segmentedCell('score-harmony', 'Harmony 3rds', {off: 'Off', above: 'Above', below: 'Below', both: 'Both'}),
-        cell('Show on sheet', {span: true}, el('div', {class: 'controls'},
-            showToggle('score-show-measure-numbers', 'Bar #'),
+        cell('Show', {span: true}, el('div', {class: 'controls'},
             showToggle('score-show-chords', 'Chords'),
             showToggle('score-show-lyrics', 'Lyrics'),
-            showToggle('score-show-playhead', 'Red playhead'),
-            showToggle('score-show-active-measure', 'Yellow active bar'),
+            showToggle('score-show-playhead', 'Playhead'),
+            showToggle('score-show-measure-numbers', 'Bar #'),
+        )),
+    );
+
+    const fineGrid = el('div', {class: 'grid-2'},
+        switchCell('score-always-on-top', 'Always on top'),
+        sliderCell('score-bars-per-system', 'Bars per row', {
+            ticks: [0, 4, 8, 12], format: v => (v <= 0 ? 'Auto' : `${Math.round(v)} bars`), integer: true, stepBy: 1,
+        }),
+        segmentedCell('score-scale-snap', 'Scale snap', {soft: 'Soft', strict: 'Strict', off: 'Off'}),
+        segmentedCell('score-voices', 'Vocal voices', {both: 'Both', top: 'Top', bottom: 'Bottom'}),
+        segmentedCell('score-harmony', 'Harmony 3rds', {off: 'Off', above: 'Above', below: 'Below', both: 'Both'}),
+        sliderCell('score-background-opacity', 'Paper opacity', {
+            ticks: [0.75, 0.85, 0.95, 1], format: percent, stepBy: 0.05,
+        }),
+        cell('Highlights', {span: true}, el('div', {class: 'controls'},
+            showToggle('score-show-active-measure', 'Active bar'),
             showToggle('score-show-snap-moves', 'Snap arrows'),
         )),
-        cell('Header bar & upper-right info', {span: true}, el('div', {class: 'controls'},
+        cell('Header info', {span: true}, el('div', {class: 'controls'},
             showToggle('score-show-header', 'Show header'),
             showToggle('score-header-title', 'Title'),
             showToggle('score-header-key', 'Key'),
@@ -1111,11 +1179,32 @@ function buildScoreGrid() {
             showToggle('score-header-bars', 'Bars'),
             showToggle('score-header-page', 'Page'),
         )),
-        sliderCell('score-background-opacity', 'Paper opacity', {
-            ticks: [0.75, 0.85, 0.95, 1], format: percent, stepBy: 0.05,
-        }),
-        cell('Lead sheet tools', {span: true}, openEditorBtn, previewSheetBtn, placeOnMapBtn, resetBoxBtn),
+        cell('Window position', {span: true}, previewSheetBtn, placeOnMapBtn, resetBoxBtn),
     );
+
+    const drawer = fineTuneDrawer('score', 'Fine-tune layout, voices & header info', [
+        'score-always-on-top',
+        'score-bars-per-system',
+        'score-scale-snap',
+        'score-voices',
+        'score-harmony',
+        'score-background-opacity',
+        'score-show-active-measure',
+        'score-show-snap-moves',
+        'score-show-header',
+        'score-header-title',
+        'score-header-key',
+        'score-header-time',
+        'score-header-bpm',
+        'score-header-clef',
+        'score-header-bars',
+        'score-header-page',
+    ], [fineGrid]);
+
+    return {
+        headerRight: [scoreSwitch, openEditorBtn],
+        body: el('div', {class: 'section-body'}, mainGrid, drawer),
+    };
 }
 
 // ----- Pitch (compact 2-column inspector)
@@ -1216,6 +1305,7 @@ function microphoneBand() {
 }
 
 function buildPitchGrid() {
+    const pitchSwitch = sectionSwitchButton('pitch-enabled');
     const scaleTypes = Object.fromEntries(Object.entries(SCALES).map(([type, scale]) => [type, scale.name[0].toUpperCase() + scale.name.slice(1)]));
     const centsBtn = pressButton('', () => set('pitch-readout-cents', !model.values['pitch-readout-cents']), {class: 'compact'});
     view(values => {
@@ -1224,8 +1314,8 @@ function buildPitchGrid() {
         centsBtn.textContent = values['pitch-readout-cents'] ? 'Cents: On' : 'Cents: Off';
     });
 
-    return el('div', {class: 'grid-2'},
-        segmentedCell('pitch-dock', 'Dock', {below: 'Below', above: 'Above', left: 'Left', right: 'Right', separate: 'Separate'}),
+    const mainGrid = el('div', {class: 'grid-2'},
+        segmentedCell('pitch-dock', 'Placement', {below: 'Below', above: 'Above', left: 'Left', right: 'Right', separate: 'Separate'}),
         whenVisible(sliderCell('pitch-docked-height', 'Docked height', {
             ticks: [0.03, 0.2, 0.4, 0.6], format: percent, stepBy: 0.02,
         }), v => v['pitch-dock'] === 'below' || v['pitch-dock'] === 'above'),
@@ -1250,18 +1340,20 @@ function buildPitchGrid() {
         whenVisible(noteCell('pitch-range-top', 'Highest'), v => v['pitch-range'] === 'fixed'),
         whenVisible(noteCell('pitch-range-bottom', 'Lowest'), v => v['pitch-range'] === 'fixed'),
 
+        segmentedCell('pitch-scale', 'Scale', {detect: 'Detect', fixed: 'Fixed', none: 'None'}),
         sliderCell('pitch-window-seconds', 'Time across', {ticks: [2, 5, 15, 45, 120], format: unit('s', 1), log: true}),
-        sliderCell('pitch-rate', 'Analyses', {ticks: [10, 40, 70, 100], format: v => `${Math.round(v)}/s`, integer: true, stepBy: 5}),
+        rootCell(),
+        whenVisible(segmentedCell('pitch-scale-type', 'Scale type', scaleTypes, {span: true, compact: true}), v => v['pitch-scale'] === 'fixed'),
+        lineColorCell(),
+    );
 
+    const fineGrid = el('div', {class: 'grid-2'},
         sliderCell('pitch-line-width', 'Line width', {ticks: [0.5, 1.5, 4, 12], format: unit('px', 1), log: true}),
         sliderCell('pitch-background-opacity', 'Background', {ticks: [0, 0.25, 0.5, 0.75, 1], format: percent, stepBy: 0.05}),
-        lineColorCell(),
-
         segmentedCell('pitch-labels', 'Note names', {all: 'All', scale: 'Scale', c: 'C only', none: 'None'}),
         whenVisible(sliderCell('pitch-label-size', 'Name size', {
             ticks: [8, 16, 24, 32], format: unit('px'), stepBy: 1,
         }), v => v['pitch-labels'] !== 'none'),
-
         segmentedCell('pitch-readout', 'Current note', {
             'right': 'Right', 'left': 'Left', 'top-right': 'Top R',
             'top-left': 'Top L', 'bottom-right': 'Bot R', 'bottom-left': 'Bot L', 'off': 'Off',
@@ -1269,23 +1361,37 @@ function buildPitchGrid() {
         whenVisible(sliderCell('pitch-readout-size', 'Readout size', {
             ticks: [0.15, 0.4, 0.7, 1], format: percent, stepBy: 0.05,
         }), v => v['pitch-readout'] !== 'off'),
+        sliderCell('pitch-rate', 'Analyses', {ticks: [10, 40, 70, 100], format: v => `${Math.round(v)}/s`, integer: true, stepBy: 5}),
         switchCell('pitch-time-in-silence', 'Scroll in silence'),
-
-        segmentedCell('pitch-scale', 'Scale', {detect: 'Detect', fixed: 'Fixed', none: 'None'}),
         whenVisible(switchCell('pitch-show-key', 'Name scale'), v => v['pitch-scale'] !== 'none'),
-        rootCell(),
-        whenVisible(segmentedCell('pitch-scale-type', 'Scale type', scaleTypes, {span: true, compact: true}), v => v['pitch-scale'] === 'fixed'),
         microphoneBand(),
     );
+
+    const drawer = fineTuneDrawer('pitch', 'Fine-tune trace, readout & microphone', [
+        'pitch-line-width',
+        'pitch-background-opacity',
+        'pitch-labels',
+        'pitch-label-size',
+        'pitch-readout',
+        'pitch-readout-cents',
+        'pitch-readout-size',
+        'pitch-rate',
+        'pitch-time-in-silence',
+        'pitch-show-key',
+        'pitch-microphone',
+        'pitch-echo-cancel',
+    ], [fineGrid]);
+
+    return {
+        headerRight: [pitchSwitch],
+        body: el('div', {class: 'section-body'}, mainGrid, drawer),
+    };
 }
 
 // ----- Pinned Song & Lyric Sets Deck (lives in sticky left stage)
 
 function buildSongDeck() {
     const timing = el('span', {class: 'value'});
-    const pipelineIngest = el('span', {class: 'pill'}, '1. Ingest: Idle');
-    const pipelineAnalyze = el('span', {class: 'pill'}, '2. Analyze: Idle');
-    const pipelineDisplay = el('span', {class: 'pill'}, '3. Display: Ready');
     const statusNote = el('div', {class: 'song-status-note', hidden: 'hidden'});
     const microphone = el('span', {class: 'foot-stat-value'});
     const heardKey = el('span', {class: 'foot-stat-value'});
@@ -1302,7 +1408,7 @@ function buildSongDeck() {
         class: 'compact',
         title: 'Edit & publish to LRCLIB',
     });
-    const wrong = pressButton('Hide wrong set', () => command({op: 'reject'}), {
+    const wrong = pressButton('Hide wrong', () => command({op: 'reject'}), {
         class: 'compact',
         title: 'Wrong lyrics: hide this set',
     });
@@ -1310,12 +1416,11 @@ function buildSongDeck() {
     const generate = pressButton('Generate timed', () => command({op: 'generate'}), {class: 'compact', hidden: 'hidden'});
     const generateFresh = pressButton('Generate from scratch', () => command({op: 'generateFromScratch'}), {class: 'compact', hidden: 'hidden'});
     const cancelGenerate = pressButton('Cancel timing', () => command({op: 'cancelGenerate'}), {class: 'compact', hidden: 'hidden'});
-    const openLeadSheet = pressButton('Lead sheet', () => model.scoreModal?.open(), {class: 'compact', hidden: 'hidden'});
     const extractScore = pressButton('Extract melody', () => command({op: 'generateScore', force: Boolean(model.state?.score?.status === 'ready'), quality: 'standard'}), {class: 'compact', hidden: 'hidden'});
     const refineScore = pressButton('Refine (HQ)', () => command({op: 'generateScore', force: true, quality: 'high'}), {class: 'compact', hidden: 'hidden'});
-    const refreshAllBtn = pressButton('Analyze song (fresh audio)', () => command({op: 'analyzeSong'}), {
+    const refreshAllBtn = pressButton('Analyze song', () => command({op: 'analyzeSong'}), {
         class: 'primary compact',
-        title: 'Stage 1+2: Re-check LRCLIB, re-download fresh audio, and rebuild vocal-isolated lyrics + multi-voice lead sheet',
+        title: 'Re-check LRCLIB, fetch fresh audio, and rebuild vocal-isolated lyrics + multi-voice lead sheet',
     });
     const cancelScore = pressButton('Cancel melody', () => command({op: 'cancelScore'}), {class: 'compact', hidden: 'hidden'});
     const timingButtons = [
@@ -1425,8 +1530,6 @@ function buildSongDeck() {
 
         const canScore = Boolean(sc?.available);
         const scoreRunning = sc?.status === 'running' || Boolean(bgScore);
-        openLeadSheet.hidden = !state.active;
-        openLeadSheet.disabled = !state.active;
         extractScore.hidden = !canScore;
         extractScore.disabled = !state.active || sc?.status === 'running';
         refineScore.hidden = !canScore || sc?.status !== 'ready';
@@ -1463,29 +1566,6 @@ function buildSongDeck() {
         } else {
             melodyInfo.textContent = state.active ? 'Not extracted' : 'Idle';
         }
-
-        // Update unified 1. Ingest -> 2. Analyze -> 3. Display pipeline badges
-        const ing = state.ingest;
-        const ana = state.analysis;
-        const srcName = {
-            'vocal-fused': 'Vocal fused',
-            'vocal-transcribed': 'Vocal isolated',
-            custom: 'Local file',
-            lrclib: 'LRCLIB',
-            aligned: 'Aligned',
-            transcribed: 'Transcribed',
-            none: state.active ? 'No lyrics' : 'Idle',
-        }[ing?.lyricSource ?? 'none'] ?? ing?.lyricSource ?? 'Idle';
-        pipelineIngest.textContent = `1. Ingest: ${srcName}${ing?.candidateCount ? ` (${ing.candidateCount})` : ''}`;
-        pipelineIngest.className = `pill${ing?.timedCount ? ' pill-good' : ''}`;
-        pipelineAnalyze.textContent = `2. Analyze: ${ana?.label || (state.active ? 'Idle' : 'Idle')}`;
-        pipelineAnalyze.className = `pill${ana?.status === 'ready' ? ' pill-good' : (ana?.status === 'running' ? ' pill-warn' : (ana?.status === 'error' ? ' pill-alert' : ''))}`;
-        const activeDisplays = [];
-        if (model.values?.['score-enabled']) activeDisplays.push('Lead Sheet');
-        if (model.values?.['pitch-enabled']) activeDisplays.push('Pitch');
-        activeDisplays.unshift('Lyrics');
-        pipelineDisplay.textContent = `3. Display: ${activeDisplays.join(' + ')}`;
-        pipelineDisplay.className = 'pill pill-good';
 
         microphone.textContent = state.pitch.error ? `Stopped: ${state.pitch.error}`
             : state.pitch.capturing ? state.pitch.microphone || 'On' : 'Off';
@@ -1525,24 +1605,22 @@ function buildSongDeck() {
         emptySets.hidden = Boolean(state.candidates.length);
     });
 
-    const pipelineRow = el('div', {class: 'deck-offset-row'},
-        el('span', {class: 'deck-label'}, 'Pipeline'),
-        pipelineIngest,
-        pipelineAnalyze,
-        pipelineDisplay);
-
     const offsetRow = el('div', {class: 'deck-offset-row'},
         el('span', {class: 'deck-label'}, 'Offset'),
         timing,
         ...timingButtons);
 
     const actionsBar = el('div', {class: 'deck-actions'},
-        refreshAllBtn, openLeadSheet, markMusic, publishBtn, wrong, again, generate, generateFresh, cancelGenerate, extractScore, refineScore, cancelScore);
+        refreshAllBtn, publishBtn, wrong, generate, markMusic, cancelGenerate, cancelScore);
+
+    const moreTools = fineTuneDrawer('song-tools', 'More song tools', [], [
+        el('div', {class: 'deck-actions'}, again, generateFresh, extractScore, refineScore, loadFileBtn, fileInput),
+    ], {compact: true});
 
     const setsBlock = el('div', {class: 'deck-sets'},
         el('div', {class: 'deck-sets-head'},
-            el('h3', {class: 'deck-sets-title'}, '1. Ingest \u2014 Lyric sources'),
-            el('div', {class: 'section-head-actions'}, setsCount, loadFileBtn, fileInput)),
+            el('h3', {class: 'deck-sets-title'}, 'Lyric sets'),
+            setsCount),
         manualSearchForm,
         emptySets,
         sets);
@@ -1556,10 +1634,10 @@ function buildSongDeck() {
         updateService);
 
     return el('div', {class: 'song-deck', id: 'song'},
-        pipelineRow,
         offsetRow,
         actionsBar,
         statusNote,
+        moreTools,
         setsBlock,
         foot);
 }
@@ -2057,11 +2135,12 @@ function buildLyricsModal() {
 // ----- Combined settings page lifecycle
 
 function buildWorkspace() {
-    const workspace = document.getElementById('workspace');
-    workspace.replaceChildren(
+    const score = buildScoreGrid();
+    const pitch = buildPitchGrid();
+    document.getElementById('workspace').replaceChildren(
         pageSection('lyrics', 'Lyrics', buildLyricsGrid()),
-        pageSection('score', 'Sheet music', buildScoreGrid()),
-        pageSection('pitch', 'Pitch', buildPitchGrid()),
+        pageSection('score', 'Lead sheet', score.body, {headerRight: score.headerRight}),
+        pageSection('pitch', 'Pitch', pitch.body, {headerRight: pitch.headerRight}),
     );
 }
 
