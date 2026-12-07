@@ -1,9 +1,8 @@
 // Desktop integration helpers for the standalone overlay:
-// - raising Firefox through the zero-UI GNOME Shell window-raiser companion
-//   (net.fuseki.LyricsOverlayRaiser1.RaiseWindow), falling back to Firefox's
-//   MPRIS MediaPlayer2.Raise() on non-GNOME desktops or when absent;
+// - raising Firefox and driving the native GNOME Shell panel indicator via
+//   lyrics-overlay-raiser@ernop (falling back to Firefox's MPRIS Raise() and
+//   StatusNotifierItem on non-GNOME desktops);
 // - sending standard desktop notifications on org.freedesktop.Notifications;
-// - checking whether Dash to Panel hides the panel's rightBox (AppIndicators);
 // - converting SVG icons into pixbufs and StatusNotifierItem ARGB32 pixmaps.
 
 import GdkX11 from 'gi://GdkX11?version=3.0';
@@ -17,7 +16,7 @@ export const RAISER_BUS_NAME = 'net.fuseki.LyricsOverlayRaiser';
 export const RAISER_OBJECT_PATH = '/net/fuseki/LyricsOverlayRaiser';
 export const RAISER_IFACE = 'net.fuseki.LyricsOverlayRaiser1';
 
-function raiseViaMpris() {
+function raiseViaMpris(onResult = null) {
     Gio.DBus.session.call(
         'org.freedesktop.DBus',
         '/org/freedesktop/DBus',
@@ -32,12 +31,17 @@ function raiseViaMpris() {
             let names;
             try {
                 [names] = conn.call_finish(res).deepUnpack();
-            } catch {
+            } catch (error) {
+                onResult?.({ok: false, via: 'mpris', reason: error.message});
                 return;
             }
-            for (const name of names) {
-                if (!name.startsWith('org.mpris.MediaPlayer2.firefox'))
-                    continue;
+            const firefoxNames = names.filter(name => name.startsWith('org.mpris.MediaPlayer2.firefox'));
+            if (!firefoxNames.length) {
+                onResult?.({ok: false, via: 'mpris', reason: 'no-mpris'});
+                return;
+            }
+            onResult?.({ok: true, via: 'mpris', reason: null});
+            for (const name of firefoxNames) {
                 Gio.DBus.session.call(
                     name,
                     '/org/mpris/MediaPlayer2',
@@ -68,7 +72,7 @@ function raiseViaMpris() {
  * Firefox windows); falls back to Firefox's MPRIS Raise() when the helper is
  * absent on the session bus.
  */
-export function raiseBrowser(windowTitle = '') {
+export function raiseBrowser(windowTitle = '', onResult = null) {
     const title = typeof windowTitle === 'string' ? windowTitle : '';
     Gio.DBus.session.call(
         RAISER_BUS_NAME,
@@ -86,23 +90,90 @@ export function raiseBrowser(windowTitle = '') {
                 const [json] = conn.call_finish(res).deepUnpack();
                 reply = JSON.parse(json);
             } catch {
-                raiseViaMpris();
+                raiseViaMpris(onResult);
                 return;
             }
-            if (reply.ok)
+            if (reply.ok) {
+                onResult?.({ok: true, via: 'raiser', matched: reply.matched ?? null, reason: null});
                 return;
+            }
             if (reply.reason === 'ambiguous') {
                 printerr('lyrics-overlay-desktop: multiple windows share the reported title; cannot raise with older window raiser');
+                onResult?.({ok: false, via: 'raiser', reason: 'ambiguous'});
                 notify(
                     'Multiple windows match',
                     `More than one window is titled "${title}". Close the duplicate tab, or log out and back in to load the updated window raiser.`,
                 );
                 return;
             }
-            if (reply.reason === 'replaced')
+            if (reply.reason === 'replaced') {
+                onResult?.({ok: false, via: 'raiser', reason: 'replaced'});
                 return;
+            }
             printerr(`lyrics-overlay-desktop: window raiser did not find the browser (${reply.reason ?? 'unknown'}); trying MPRIS`);
-            raiseViaMpris();
+            raiseViaMpris(onResult);
+        },
+    );
+}
+
+/** Updates visibility and icon state of the native GNOME panel indicator. */
+export function setRaiserTrayState(visible, enabled) {
+    return new Promise(resolve => {
+        Gio.DBus.session.call(
+            RAISER_BUS_NAME,
+            RAISER_OBJECT_PATH,
+            RAISER_IFACE,
+            'SetTrayState',
+            new GLib.Variant('(bb)', [Boolean(visible), Boolean(enabled)]),
+            new GLib.VariantType('(s)'),
+            Gio.DBusCallFlags.NO_AUTO_START,
+            1500,
+            null,
+            (conn, res) => {
+                try {
+                    const [json] = conn.call_finish(res).deepUnpack();
+                    resolve({ok: true, state: JSON.parse(json)});
+                } catch (error) {
+                    resolve({ok: false, error: error.message});
+                }
+            },
+        );
+    });
+}
+
+/** Reads the native GNOME panel indicator's current geometry/visibility, or null. */
+export function getRaiserTrayStateSync() {
+    try {
+        const res = Gio.DBus.session.call_sync(
+            RAISER_BUS_NAME,
+            RAISER_OBJECT_PATH,
+            RAISER_IFACE,
+            'GetTrayState',
+            null,
+            new GLib.VariantType('(s)'),
+            Gio.DBusCallFlags.NO_AUTO_START,
+            500,
+            null,
+        );
+        const [json] = res.deepUnpack();
+        return JSON.parse(json);
+    } catch {
+        return null;
+    }
+}
+
+/** Subscribes to clicks emitted by the GNOME panel indicator; returns subscription id. */
+export function subscribeRaiserTrayAction(callback) {
+    return Gio.DBus.session.signal_subscribe(
+        RAISER_BUS_NAME,
+        RAISER_IFACE,
+        'TrayAction',
+        RAISER_OBJECT_PATH,
+        null,
+        Gio.DBusSignalFlags.NONE,
+        (_conn, _sender, _path, _iface, _signal, params) => {
+            const [action] = params.deepUnpack();
+            callback(action);
         },
     );
 }
@@ -136,37 +207,6 @@ export function notify(title, body) {
             }
         },
     );
-}
-
-/**
- * Returns true if Dash to Panel is enabled and its panel-element-positions
- * explicitly hides rightBox (where AppIndicator / StatusNotifierItem icons go).
- */
-export function panelHidesRightBox() {
-    try {
-        const readDconf = path => {
-            const proc = Gio.Subprocess.new(
-                ['dconf', 'read', path],
-                Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE,
-            );
-            const [, stdout] = proc.communicate_utf8(null, null);
-            return proc.get_successful() ? (stdout ?? '').trim() : '';
-        };
-        const enabled = readDconf('/org/gnome/shell/enabled-extensions');
-        if (!enabled.includes('dash-to-panel@jderose9.github.com'))
-            return false;
-        const trimmed = readDconf('/org/gnome/shell/extensions/dash-to-panel/panel-element-positions');
-        if (!trimmed.startsWith("'") || !trimmed.endsWith("'"))
-            return false;
-        const layout = JSON.parse(trimmed.slice(1, -1));
-        const monitors = Object.values(layout);
-        if (!monitors.length)
-            return false;
-        return monitors.every(elements =>
-            Array.isArray(elements) && elements.some(e => e.element === 'rightBox' && e.visible === false));
-    } catch {
-        return false;
-    }
 }
 
 /** Loads an SVG icon at exact pixel size as an RGBA GdkPixbuf. */

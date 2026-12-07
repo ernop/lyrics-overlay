@@ -802,7 +802,7 @@ function renderSystemSvg(leadSheet, sys, {
  * including a collapsible in-sheet Display & Layout config drawer with live
  * view directly onto the white sheet below.
  */
-export function createLeadSheetModal({model, call, command, set, showBanner, view}) {
+export function createLeadSheetModal({model, call, command, set, showBanner, view, trackEvent = null}) {
     let open = false;
     let configOpen = false;
     let payload = null;
@@ -1146,6 +1146,10 @@ export function createLeadSheetModal({model, call, command, set, showBanner, vie
         midiPlaying = true;
         midiPlayBtn.textContent = '\u23f9 Stop MIDI';
         midiPlayBtn.setAttribute('aria-pressed', 'true');
+        trackEvent?.('lead_sheet.audition', {
+            target: payload?.videoId ?? model.state?.videoId ?? undefined,
+            meta: {speed: midiSpeed, fromSongTime: Number.isFinite(fromSongTime)},
+        });
 
         const lookahead = 0.2;
         const pump = () => {
@@ -1208,6 +1212,7 @@ export function createLeadSheetModal({model, call, command, set, showBanner, vie
         a.click();
         a.remove();
         setTimeout(() => URL.revokeObjectURL(url), 1500);
+        trackEvent?.('lead_sheet.export_midi', {target: payload?.videoId ?? model.state?.videoId ?? undefined});
     }
 
     const midiPlayBtn = el('button', {
@@ -1914,6 +1919,7 @@ export function createLeadSheetModal({model, call, command, set, showBanner, vie
         open = true;
         backdrop.hidden = false;
         syncUrl();
+        trackEvent?.('lead_sheet.open', {target: model.state?.videoId ?? undefined});
         refreshScore(true);
         if (!rafId)
             rafId = requestAnimationFrame(tickRaf);
@@ -1926,6 +1932,7 @@ export function createLeadSheetModal({model, call, command, set, showBanner, vie
         closeChordPopup();
         open = false;
         backdrop.hidden = true;
+        trackEvent?.('lead_sheet.close', {target: model.state?.videoId ?? undefined});
         if (rafId) {
             cancelAnimationFrame(rafId);
             rafId = 0;

@@ -18,21 +18,26 @@ while [ $# -gt 0 ]; do
 done
 
 source_dir="$repo/gnome-extension/$uuid"
+icons_dir="$repo/desktop/icons"
 shell_dir="$data_home/gnome-shell"
 installed="$shell_dir/extensions/$uuid"
 mkdir -p "$shell_dir/extensions"
 
 changed=1
 if [ -f "$installed/metadata.json" ] && [ -f "$installed/extension.js" ] \
+    && [ -f "$installed/lyrics-on-symbolic.svg" ] && [ -f "$installed/lyrics-off-symbolic.svg" ] \
     && cmp -s "$source_dir/metadata.json" "$installed/metadata.json" \
-    && cmp -s "$source_dir/extension.js" "$installed/extension.js"; then
+    && cmp -s "$source_dir/extension.js" "$installed/extension.js" \
+    && cmp -s "$icons_dir/lyrics-on-symbolic.svg" "$installed/lyrics-on-symbolic.svg" \
+    && cmp -s "$icons_dir/lyrics-off-symbolic.svg" "$installed/lyrics-off-symbolic.svg"; then
     changed=0
 fi
 
 if [ "$changed" = 1 ]; then
     staging="$(mktemp -d "$shell_dir/.$uuid.XXXXXX")"
     trap 'rm -rf "$staging"' EXIT
-    install -m 0644 "$source_dir/metadata.json" "$source_dir/extension.js" "$staging/"
+    install -m 0644 "$source_dir/metadata.json" "$source_dir/extension.js" \
+        "$icons_dir/lyrics-on-symbolic.svg" "$icons_dir/lyrics-off-symbolic.svg" "$staging/"
     chmod 0755 "$staging"
     # Swap in the new copy; delete the replaced copy in the same step.
     rm -rf "$installed"

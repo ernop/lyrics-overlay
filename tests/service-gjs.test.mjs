@@ -122,7 +122,10 @@ async function startService(t, extraSettings = {}) {
     const gdbus = async (method, ...args) => {
         const {stdout} = await run('gdbus', ['call', '--session', '--dest', 'net.fuseki.LyricsOverlay', '--object-path', '/net/fuseki/LyricsOverlay',
             '--method', `net.fuseki.LyricsOverlay1.${method}`, ...args], {env});
-        return JSON.parse(JSON.parse(`"${stdout.trim().replace(/^\('|',\)$/gu, '').replaceAll('"', '\\"')}"`));
+        const trimmed = stdout.trim();
+        if (trimmed === '()')
+            return undefined;
+        return JSON.parse(JSON.parse(`"${trimmed.replace(/^\('|',\)$/gu, '').replaceAll('"', '\\"')}"`));
     };
     // What the shell reads: the setting as stored in the session's dconf.
     const stored = async key => (await run('gsettings', ['get', 'org.gnome.shell.extensions.lyrics-overlay', key],
@@ -550,4 +553,69 @@ process.stdout.write(JSON.stringify({
     const editBody = JSON.parse(edit.body);
     assert.equal(editBody.ok, true);
     assert.equal(editBody.score.edits.tempoMul, 2);
+});
+
+test('telemetry logs user actions locally with coalescing and stripping, and CycleSong cycles playing tabs', async t => {
+    const {dir, port, gdbus} = await startService(t);
+    const commandRequest = () => request(port, {method: 'POST', urlPath: '/api/commands', body: '{}', headers: EXTENSION_HEADERS});
+    const answer = result => request(port, {method: 'POST', urlPath: '/api/command-result', body: JSON.stringify(result), headers: EXTENSION_HEADERS});
+
+    // Coalesce rapid setting edits into one record in <stateDir>/events/YYYY-MM.jsonl.
+    assert.equal((await pagePost(port, '/api/settings', {changes: {'font-size': 54}})).status, 200);
+    assert.equal((await pagePost(port, '/api/settings', {changes: {'font-size': 62}})).status, 200);
+    assert.equal((await pagePost(port, '/api/telemetry', {
+        events: [{action: 'ui.stage_switch', target: 'pitch', meta: {plainLyrics: 'secret', ok: true}}],
+    })).status, 204);
+    await gdbus('RecordEvent', JSON.stringify({source: 'desktop', action: 'tray.toggle', target: 'overlay-enabled', before: false, after: true}));
+
+    const events = await waitFor(async () => {
+        const list = JSON.parse((await request(port, {urlPath: '/api/telemetry?limit=50'})).body).events;
+        return list.some(e => e.action === 'setting.change' && e.target === 'font-size') && list;
+    }, 'coalesced setting.change event in telemetry');
+
+    const settingEv = events.find(e => e.action === 'setting.change' && e.target === 'font-size');
+    assert.equal(settingEv.before, 48);
+    assert.equal(settingEv.after, 62);
+    assert.equal(settingEv.meta.steps, 2);
+
+    const uiEv = events.find(e => e.action === 'ui.stage_switch');
+    assert.equal(uiEv.source, 'settings');
+    assert.equal(uiEv.meta.plainLyrics, undefined);
+
+    assert.ok(events.some(e => e.source === 'desktop' && e.action === 'tray.toggle'));
+
+    const eventsDir = path.join(dir, 'service-state', 'events');
+    const jsonlFiles = fs.readdirSync(eventsDir).filter(f => f.endsWith('.jsonl'));
+    assert.equal(jsonlFiles.length, 1);
+    assert.equal(fs.statSync(path.join(eventsDir, jsonlFiles[0])).mode & 0o077, 0);
+
+    // Report two active playing tabs and verify CycleSong alternates cleanly across them.
+    const makeMedia = (videoId, currentTime) => ({
+        videoId, currentTime, duration: 180, paused: false, ended: false, stalled: false,
+        playbackRate: 1, muted: false, volume: 1, adShowing: false,
+    });
+    const makeMeta = (videoId, title) => ({
+        host: 'www.youtube.com', videoId, title, author: 'Stub Band - Topic', lengthSeconds: 180,
+        category: 'Music', musicVideoType: '', musicCards: [], mediaSession: null, ytmByline: '',
+        description: `Provided to YouTube by Label\n\n${title} \u00b7 Stub Band\n\nAlbum\n\n\u2117 2024 Label`,
+    });
+    assert.equal((await report(port, {tabId: 10, sampledAt: Date.now(), heartbeatMs: 5000,
+        media: makeMedia('tab10vid001', 1), metadata: makeMeta('tab10vid001', 'First Song'), next: null})).status, 204);
+    await new Promise(resolve => setTimeout(resolve, 30));
+    assert.equal((await report(port, {tabId: 11, sampledAt: Date.now(), heartbeatMs: 5000,
+        media: makeMedia('tab11vid002', 1), metadata: makeMeta('tab11vid002', 'Second Song'), next: null})).status, 204);
+
+    const expectedTabs = [];
+    for (let i = 0; i < 3; i++) {
+        const held = commandRequest();
+        const cyc = gdbus('CycleSong');
+        const cmd = JSON.parse((await held).body);
+        assert.equal(cmd.op, 'focusTab');
+        expectedTabs.push(cmd.tabId);
+        assert.equal((await answer({id: cmd.id, ok: true, windowTitle: `Window ${cmd.tabId}`})).status, 204);
+        const res = await cyc;
+        assert.equal(res.ok, true);
+        assert.equal(res.tabCount, 2);
+    }
+    assert.deepEqual(expectedTabs, [11, 10, 11]);
 });

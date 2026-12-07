@@ -9,9 +9,10 @@
 // Renders:
 // - the timed lyric line and quiet timing status pill (LyricWindow);
 // - the optional sung-pitch trace panel (PitchWindow);
-// - the system tray indicator (TraySni over org.kde.StatusNotifierItem) and,
-//   when configured or when the panel hides AppIndicators, the standalone
-//   panel-strip status button (TrayButton).
+// - the white-paper floating Piano Lead Sheet (ScoreWindow);
+// - the taskbar status indicator via the GNOME Shell companion
+//   (lyrics-overlay-raiser@ernop, inside centerBox) or StatusNotifierItem
+//   (TraySni) on non-GNOME desktops.
 
 import Gdk from 'gi://Gdk?version=3.0';
 import Gio from 'gi://Gio';
@@ -22,13 +23,13 @@ import System from 'system';
 
 import {ServiceClient} from '../shared/service-client.js';
 import {
-    RAISER_BUS_NAME, notify, openCompiledSettings, panelHidesRightBox, raiseBrowser,
+    RAISER_BUS_NAME, getRaiserTrayStateSync, notify, openCompiledSettings,
+    raiseBrowser, setRaiserTrayState, subscribeRaiserTrayAction,
 } from './desktop-actions.js';
 import {LyricWindow} from './lyric-window.js';
 import {MonitorManager} from './monitors.js';
 import {PitchWindow} from './pitch-window.js';
 import {ScoreWindow} from './score-window.js';
-import {TrayButton} from './tray-button.js';
 import {TraySni} from './tray-sni.js';
 
 // Force GTK3 onto the X11 (XWayland) backend before Gtk.init() opens a display.
@@ -69,14 +70,27 @@ class DesktopApp {
         this._monitors = new MonitorManager();
         this._state = null;
         this._micRequested = false;
-        this._hidesRightBox = panelHidesRightBox();
         this._raiserPresent = false;
+        this._raiserTrayReady = false;
+        this._raiserTrayStale = false;
+        this._raiserTrayLoggedStale = false;
+        this._traySyncGen = 0;
+        this._trayActionSubId = subscribeRaiserTrayAction(action => this._onTrayAction(action));
         this._raiserWatchId = Gio.bus_watch_name(
             Gio.BusType.SESSION,
             RAISER_BUS_NAME,
             Gio.BusNameWatcherFlags.NONE,
-            () => { this._raiserPresent = true; },
-            () => { this._raiserPresent = false; },
+            () => {
+                this._raiserPresent = true;
+                this._raiserTrayStale = false;
+                this._syncTray();
+            },
+            () => {
+                this._raiserPresent = false;
+                this._raiserTrayReady = false;
+                this._raiserTrayStale = false;
+                this._syncTray();
+            },
         );
 
         this._pitchWindow = null;
@@ -84,13 +98,15 @@ class DesktopApp {
             settings: this._settings,
             monitors: this._monitors,
             onClick: () => this._focusSong(),
-            onContextMenu: () => this._openSettings(),
+            onContextMenu: () => this._openSettings('lyric'),
             onBoxChanged: (box, monitorIndex) => this._pitchWindow?.setLyricBox(box, monitorIndex),
+            onEvent: event => this._recordEvent(event),
         });
         this._pitchWindow = new PitchWindow({
             settings: this._settings,
             monitors: this._monitors,
-            onContextMenu: () => this._openSettings(),
+            onContextMenu: () => this._openSettings('pitch'),
+            onEvent: event => this._recordEvent(event),
         });
         this._pitchWindow.setLyricBox(this._lyricWindow.box, this._lyricWindow.monitorIndex);
 
@@ -98,20 +114,18 @@ class DesktopApp {
             settings: this._settings,
             monitors: this._monitors,
             onOpenEditor: () => this._openScoreEditor(),
-            onContextMenu: () => this._openSettings(),
+            onContextMenu: () => this._openSettings('score'),
             onEditScore: patch => this._client.command({op: 'editScore', patch}),
+            onEvent: event => this._recordEvent(event),
         });
 
-        this._trayButton = new TrayButton({
-            settings: this._settings,
-            monitors: this._monitors,
-            onOpenSettings: () => this._openSettings(),
-        });
         this._traySni = new TraySni({
             iconsDir,
             settings: this._settings,
-            onOpenSettings: () => this._openSettings(),
-            onWatcherChanged: () => this._syncTrayMode(),
+            onToggle: () => this._toggleOverlay('sni'),
+            onCycleSong: () => this._cycleSongTab('sni'),
+            onOpenSettings: () => this._openSettings('sni'),
+            onWatcherChanged: () => this._syncTray(),
         });
 
         this._client = new ServiceClient({
@@ -122,10 +136,12 @@ class DesktopApp {
         });
 
         this._settingsIds = [
-            this._settings.connect('changed::overlay-enabled', () => this._sync()),
+            this._settings.connect('changed::overlay-enabled', () => {
+                this._sync();
+                this._syncTray();
+            }),
             this._settings.connect('changed::pitch-enabled', () => this._sync()),
             this._settings.connect('changed::score-enabled', () => this._sync()),
-            this._settings.connect('changed::tray-mode', () => this._syncTrayMode()),
         ];
 
         this._exported = Gio.DBusExportedObject.wrapJSObject(DESKTOP_IFACE_XML, {
@@ -147,7 +163,7 @@ class DesktopApp {
             },
         );
 
-        this._syncTrayMode();
+        this._syncTray();
         this._client.start();
         this._sync();
         log(`ready on ${Gdk.Display.get_default().constructor.$gtype.name} (${this._monitors.count} monitor${this._monitors.count === 1 ? '' : 's'})`);
@@ -162,6 +178,12 @@ class DesktopApp {
         for (const id of this._settingsIds)
             this._settings.disconnect(id);
         this._settingsIds = [];
+        if (this._trayActionSubId) {
+            Gio.DBus.session.signal_unsubscribe(this._trayActionSubId);
+            this._trayActionSubId = 0;
+        }
+        if (this._raiserPresent && this._raiserTrayReady)
+            setRaiserTrayState(false, false);
         if (this._raiserWatchId) {
             Gio.bus_unwatch_name(this._raiserWatchId);
             this._raiserWatchId = 0;
@@ -175,13 +197,13 @@ class DesktopApp {
             this._exported = null;
         }
         this._traySni.destroy();
-        this._trayButton.destroy();
         this._scoreWindow.destroy();
         this._pitchWindow.destroy();
         this._lyricWindow.destroy();
     }
 
     _statusSnapshot() {
+        const nativeTray = this._raiserTrayReady ? getRaiserTrayStateSync() : null;
         return {
             active: Boolean(this._state?.active),
             lyrics: this._state?.lyrics ?? 'none',
@@ -191,7 +213,7 @@ class DesktopApp {
             scoreVisible: this._scoreWindow.visible,
             scoreBox: this._scoreWindow.box,
             scoreConfigVisible: this._scoreWindow.configVisible,
-            trayMode: this._settings.get_string('tray-mode'),
+            trayMode: this._raiserTrayReady ? 'gnome-panel' : 'sni',
             lyricVisible: this._lyricWindow.visible,
             lyricBox: this._lyricWindow.renderBox,
             savedBox: this._lyricWindow.box,
@@ -201,20 +223,42 @@ class DesktopApp {
             pitchBox: this._pitchWindow.box,
             traySniWatcher: this._traySni.watcherPresent,
             traySniActive: this._traySni.registered,
-            trayButtonVisible: this._trayButton.visible,
-            trayButtonBox: this._trayButton.box,
+            trayButtonVisible: Boolean(nativeTray?.visible),
+            trayButtonBox: nativeTray?.visible ? nativeTray.box : null,
             windowRaiserActive: this._raiserPresent,
             monitorCount: this._monitors.count,
         };
     }
 
-    _syncTrayMode() {
-        const mode = this._settings.get_string('tray-mode');
-        const wantSni = mode === 'auto' || mode === 'sni' || mode === 'both';
-        const wantButton = mode === 'panel-button' || mode === 'both'
-            || (mode === 'auto' && (!this._traySni.watcherPresent || this._hidesRightBox));
-        this._traySni.setEnabled(wantSni);
-        this._trayButton.setEnabled(wantButton);
+    _syncTray() {
+        const active = Boolean(this._state?.active);
+        const enabled = this._settings.get_boolean('overlay-enabled');
+        if (!this._raiserPresent || this._raiserTrayStale) {
+            this._raiserTrayReady = false;
+            this._traySni.setEnabled(true);
+            return;
+        }
+        const gen = ++this._traySyncGen;
+        setRaiserTrayState(active, enabled).then(res => {
+            if (gen !== this._traySyncGen || !this._raiserPresent)
+                return;
+            if (res.ok) {
+                this._raiserTrayReady = true;
+                this._traySni.setEnabled(false);
+            } else {
+                this._raiserTrayReady = false;
+                this._traySni.setEnabled(true);
+                this._traySyncStaleNote();
+            }
+        });
+    }
+
+    _traySyncStaleNote() {
+        this._raiserTrayStale = true;
+        if (this._raiserTrayLoggedStale)
+            return;
+        this._raiserTrayLoggedStale = true;
+        log('GNOME panel indicator unavailable on running lyrics-overlay-raiser@ernop; log out and back in once to load the updated extension');
     }
 
     _onState(state) {
@@ -223,7 +267,7 @@ class DesktopApp {
             this._micRequested = false;
         const active = Boolean(state?.active);
         this._traySni.setActive(active);
-        this._trayButton.setActive(active);
+        this._syncTray();
         this._pitchWindow.setStatus(state?.pitch?.error ? `Microphone stopped: ${state.pitch.error}` : '');
         this._pitchWindow.setSongKey(state?.key ?? null);
         this._scoreWindow.setSongKey(state?.key ?? null);
@@ -255,6 +299,33 @@ class DesktopApp {
         }
     }
 
+    _recordEvent(event) {
+        if (event && typeof event === 'object')
+            this._client.recordEvent({source: 'desktop', ...event});
+    }
+
+    _onTrayAction(action) {
+        if (action === 'ready') {
+            this._raiserPresent = true;
+            this._raiserTrayStale = false;
+            this._syncTray();
+            return;
+        }
+        if (action === 'toggle')
+            this._toggleOverlay('gnome-panel');
+        else if (action === 'focus-song')
+            this._cycleSongTab('gnome-panel');
+        else if (action === 'open-settings')
+            this._openSettings('gnome-panel');
+    }
+
+    _toggleOverlay(via) {
+        const before = this._settings.get_boolean('overlay-enabled');
+        const after = !before;
+        this._settings.set_boolean('overlay-enabled', after);
+        this._recordEvent({action: 'tray.toggle', target: 'overlay-enabled', before, after, meta: {via}});
+    }
+
     async _focusSong() {
         let result;
         try {
@@ -266,10 +337,43 @@ class DesktopApp {
             log(`could not go to the song: ${result.error}`);
             return;
         }
-        raiseBrowser(result.windowTitle);
+        raiseBrowser(result.windowTitle, raiseRes => this._recordEvent({
+            action: 'window.raise',
+            target: 'song',
+            meta: {via: 'lyric', ...raiseRes},
+        }));
     }
 
-    async _openSettings() {
+    async _cycleSongTab(via) {
+        let result;
+        try {
+            result = await this._client.cycleSong();
+        } catch (error) {
+            result = {ok: false, error: error.message};
+        }
+        this._recordEvent({
+            action: 'tray.cycle_tab',
+            meta: {
+                via,
+                ok: Boolean(result.ok),
+                tabId: result.tabId ?? null,
+                tabCount: result.tabCount ?? null,
+                tabIndex: result.tabIndex ?? null,
+                error: result.error ?? null,
+            },
+        });
+        if (!result.ok) {
+            log(`could not cycle playing tab: ${result.error}`);
+            return;
+        }
+        raiseBrowser(result.windowTitle, raiseRes => this._recordEvent({
+            action: 'window.raise',
+            target: 'cycle',
+            meta: {via, tabId: result.tabId ?? null, ...raiseRes},
+        }));
+    }
+
+    async _openSettings(via = 'desktop') {
         let result;
         try {
             result = await this._client.openSettings();
@@ -277,11 +381,16 @@ class DesktopApp {
             result = {ok: false, error: error.message};
         }
         if (!result.ok) {
+            this._recordEvent({action: 'settings.open_failed', meta: {via, error: result.error}});
             const why = `${result.error[0].toUpperCase()}${result.error.slice(1)}`;
             notify('Lyrics overlay settings did not open', `${why}. The page is ${SETTINGS_URI}`);
             return;
         }
-        raiseBrowser(result.windowTitle);
+        raiseBrowser(result.windowTitle, raiseRes => this._recordEvent({
+            action: 'window.raise',
+            target: 'settings',
+            meta: {via, ...raiseRes},
+        }));
     }
 
     _openScoreEditor() {

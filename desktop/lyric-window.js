@@ -113,14 +113,16 @@ export class LyricWindow {
     /**
      * @param {{settings: Gio.Settings, monitors: import('./monitors.js').MonitorManager,
      *          onClick: () => void, onContextMenu: () => void,
-     *          onBoxChanged: (box: {x: number, y: number, width: number, height: number}, monitorIndex: number) => void}} options
+     *          onBoxChanged: (box: {x: number, y: number, width: number, height: number}, monitorIndex: number) => void,
+     *          onEvent?: (event: object) => void}} options
      */
-    constructor({settings, monitors, onClick, onContextMenu, onBoxChanged}) {
+    constructor({settings, monitors, onClick, onContextMenu, onBoxChanged, onEvent = null}) {
         this._settings = settings;
         this._monitors = monitors;
         this._onClick = onClick;
         this._onContextMenu = onContextMenu;
         this._onBoxChanged = onBoxChanged;
+        this._onEvent = onEvent;
 
         this._measure = PangoCairo.FontMap.get_default().create_context();
         this._interfaceSettings = null;
@@ -319,8 +321,17 @@ export class LyricWindow {
         if (this._fontSizePreview === null)
             return;
         const size = this._fontSizePreview;
+        const prevSize = this._settings.get_double('font-size');
         this._fontSizePreview = null;
         this._settings.set_double('font-size', size);
+        if (Math.abs(size - prevSize) >= 0.05) {
+            this._onEvent?.({
+                action: 'lyric.scroll_size',
+                target: 'font-size',
+                before: Math.round(prevSize * 10) / 10,
+                after: Math.round(size * 10) / 10,
+            });
+        }
     }
 
     // ----- layout
@@ -771,6 +782,7 @@ export class LyricWindow {
         if (this._dragMode)
             return true;
         if (button === 3) {
+            this._onEvent?.({action: 'lyric.open_settings'});
             this._onContextMenu();
             return true;
         }
@@ -780,6 +792,7 @@ export class LyricWindow {
         const [, state] = ev.get_state();
         const ctrl = Boolean(state & Gdk.ModifierType.CONTROL_MASK);
         if (!ctrl) {
+            this._onEvent?.({action: 'lyric.click_focus'});
             this._onClick();
             return true;
         }
@@ -803,6 +816,8 @@ export class LyricWindow {
             grabOffsetY: ry - startBox.y,
             monitorIndex: this._monitorIndex,
             anchor: this._anchorFor(startBox, this._monitorIndex),
+            startedAt: Date.now(),
+            squeezed: false,
         };
         this._snapGuides = {x: [], y: []};
         return true;
@@ -895,6 +910,8 @@ export class LyricWindow {
             rawY = ry - drag.grabOffsetY;
         }
         const squeezed = squeezedMoveBox({x: rawX, y: rawY, width: rawW, height: drag.currentH}, area, align);
+        if (squeezed.squeezed)
+            drag.squeezed = true;
         const nextW = Math.max(1, Math.round(squeezed.box.width));
         let nextH = Math.min(drag.currentH, area.height);
         if (this._text && nextW !== Math.round(this._renderBox.width)) {
@@ -976,7 +993,24 @@ export class LyricWindow {
         if (wasActive && drag && this._renderBox) {
             const changed = this._monitorIndex !== drag.startMonitorIndex
                 || ['x', 'y', 'width', 'height'].some(k => Math.round(this._renderBox[k]) !== Math.round(drag.startBox[k]));
-            if (commit && changed) {
+            const afterBox = {...this._renderBox};
+            const afterMon = this._monitorIndex;
+            const committed = Boolean(commit && changed);
+            const action = !committed ? 'lyric.drag_cancel'
+                : drag.zone === 'move' ? 'lyric.drag_move' : 'lyric.drag_resize';
+            this._onEvent?.({
+                action,
+                before: {box: drag.startBox, monitor: drag.startMonitorIndex},
+                after: {box: afterBox, monitor: afterMon},
+                meta: {
+                    edge: drag.zone?.edges?.left ? 'left' : (drag.zone?.edges?.right ? 'right' : null),
+                    changedMonitor: afterMon !== drag.startMonitorIndex,
+                    squeezed: Boolean(drag.squeezed),
+                    durationMs: Math.max(0, Date.now() - (drag.startedAt ?? Date.now())),
+                    committed,
+                },
+            });
+            if (committed) {
                 const area = this._workArea(this._monitorIndex);
                 const geometry = commitLyricGeometry(
                     this._renderBox,

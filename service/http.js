@@ -20,8 +20,12 @@ import {buildLeadSheet} from '../shared/score-layout.js';
 import {encodeLeadSheetMidi} from '../shared/score-midi.js';
 
 const MAX_BODY_BYTES = 256 * 1024;
+const MAX_TELEMETRY_BATCH = 50;
 const EXTENSION_PATHS = new Set(['/api/report', '/api/gone', '/api/commands', '/api/command-result']);
-const PAGE_PATHS = new Set(['/api/settings', '/api/settings/reset', '/api/command', '/api/pitch/fit', '/api/publish-lrclib', '/api/score/edit']);
+const PAGE_PATHS = new Set([
+    '/api/settings', '/api/settings/reset', '/api/command', '/api/pitch/fit',
+    '/api/publish-lrclib', '/api/score/edit', '/api/telemetry',
+]);
 // The song controls the settings page offers (exported alongside LyricsCore.command).
 const PAGE_COMMANDS = PAGE_COMMAND_OPS;
 // "Fit to my singing" leaves this much room around what was sung.
@@ -135,10 +139,11 @@ function queryParam(message, name) {
  *          settings: import('./settings-store.js').SettingsStore,
  *          pitch: import('./pitch-capture.js').PitchCapture,
  *          furigana?: import('./furigana.js').FuriganaWorker,
+ *          telemetry?: import('./telemetry.js').TelemetryLog,
  *          log: (message: string) => void}} options
  * @returns {Soup.Server}
  */
-export function startHttp({port, hostname, files, core, browser, addon, settings, pitch, furigana, log}) {
+export function startHttp({port, hostname, files, core, browser, addon, settings, pitch, furigana, telemetry = null, log}) {
     // lyrics.localhost:<port> is the browser add-on's address; `hostname` is an extra name, such as a proxy's.
     const allowedHosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`, `lyrics.localhost:${port}`, hostname]);
     const server = new Soup.Server({});
@@ -206,14 +211,46 @@ export function startHttp({port, hostname, files, core, browser, addon, settings
             throw new RequestError(415, 'settings page requests are application/json');
         const json = readJson(message);
         switch (path) {
-        case '/api/settings':
+        case '/api/telemetry': {
+            const batch = Array.isArray(json?.events)
+                ? json.events.slice(0, MAX_TELEMETRY_BATCH)
+                : (json && typeof json === 'object' ? [json] : []);
+            telemetry?.recordBatch(batch, 'settings');
+            respondEmpty(message);
+            return;
+        }
+        case '/api/settings': {
+            const before = settings.values();
             settings.set(json.changes);
-            respondJson(message, 200, {values: settings.values()});
+            const after = settings.values();
+            for (const key of Object.keys(json.changes))
+                telemetry?.recordSettingChange({source: 'settings', key, before: before[key], after: after[key]});
+            respondJson(message, 200, {values: after});
             return;
-        case '/api/settings/reset':
+        }
+        case '/api/settings/reset': {
+            for (const key of json.keys)
+                telemetry?.flushSettingKey('settings', key);
+            const prev = settings.values();
             settings.reset(json.keys);
-            respondJson(message, 200, {values: settings.values()});
+            const next = settings.values();
+            const before = {};
+            const after = {};
+            for (const key of json.keys) {
+                before[key] = prev[key];
+                after[key] = next[key];
+            }
+            telemetry?.record({
+                source: 'settings',
+                action: 'setting.reset',
+                target: json.keys.join(','),
+                before,
+                after,
+                meta: {keys: json.keys},
+            });
+            respondJson(message, 200, {values: next});
             return;
+        }
         case '/api/command': {
             if (!PAGE_COMMANDS.has(json.op))
                 throw new RequestError(400, `the page cannot send ${JSON.stringify(json.op)}`);
@@ -249,15 +286,42 @@ export function startHttp({port, hostname, files, core, browser, addon, settings
                     patch: json.patch,
                     edits: json.edits,
                 };
-            respondJson(message, 200, core.command(cmd));
+            const outcome = core.command(cmd);
+            const meta = {ok: outcome?.ok !== false, error: outcome?.error ?? null};
+            if (cmd.op === 'choose') meta.id = cmd.id;
+            else if (cmd.op === 'generateScore') Object.assign(meta, {quality: cmd.quality, force: cmd.force, freshAudio: cmd.freshAudio});
+            else if (cmd.op === 'analyzeSong' || cmd.op === 'refreshAll') meta.quality = cmd.quality;
+            else if (cmd.op === 'searchQuery') Object.assign(meta, {hasArtist: Boolean(cmd.artist), hasTitle: Boolean(cmd.title)});
+            else if (cmd.op === 'importLyrics') meta.filename = cmd.filename ?? null;
+            else if (cmd.op === 'editScore') meta.editKeys = Object.keys(cmd.patch ?? cmd.edits ?? {});
+            telemetry?.record({
+                source: 'settings',
+                action: `command.${cmd.op}`,
+                target: (cmd.op === 'editScore' ? cmd.videoId : null) ?? core.state().videoId ?? undefined,
+                meta,
+            });
+            respondJson(message, 200, outcome);
             return;
         }
         case '/api/publish-lrclib': {
             message.pause();
             core.publishToLrclib(json).then(outcome => {
-                respondJson(message, outcome.status ?? (outcome.ok ? 201 : 400), outcome);
+                const status = outcome.status ?? (outcome.ok ? 201 : 400);
+                telemetry?.record({
+                    source: 'service',
+                    action: 'lrclib.publish',
+                    target: core.state().videoId ?? undefined,
+                    meta: {ok: Boolean(outcome.ok), status, error: outcome.error ?? null},
+                });
+                respondJson(message, status, outcome);
             }, error => {
                 log(`${path} failed: ${error.message}`);
+                telemetry?.record({
+                    source: 'service',
+                    action: 'lrclib.publish',
+                    target: core.state().videoId ?? undefined,
+                    meta: {ok: false, status: 500, error: error.message},
+                });
                 respondJson(message, 500, {ok: false, error: error.message});
             }).finally(() => message.unpause());
             return;
@@ -268,15 +332,27 @@ export function startHttp({port, hostname, files, core, browser, addon, settings
                 throw new RequestError(409, 'nothing was sung in the last 30 seconds');
             const range = fittedRange(sung, settings.describe()['pitch-range-bottom']);
             settings.set({'pitch-range': 'fixed', 'pitch-range-bottom': range.bottom, 'pitch-range-top': range.top});
+            telemetry?.record({
+                source: 'settings',
+                action: 'pitch.fit_range',
+                meta: {bottom: range.bottom, top: range.top},
+            });
             respondJson(message, 200, {values: settings.values()});
             return;
         }
         case '/api/score/edit': {
             if (!json || typeof json !== 'object' || Array.isArray(json))
                 throw new RequestError(400, 'score edit must be a JSON object');
+            const targetId = typeof json.videoId === 'string' ? json.videoId : null;
             const outcome = core.editScore({
-                videoId: typeof json.videoId === 'string' ? json.videoId : null,
+                videoId: targetId,
                 edits: json.edits ?? {},
+            });
+            telemetry?.record({
+                source: 'settings',
+                action: 'score.edit',
+                target: targetId ?? core.state().videoId ?? undefined,
+                meta: {ok: Boolean(outcome.ok), editKeys: Object.keys(json.edits ?? {}), error: outcome.error ?? null},
             });
             respondJson(message, outcome.ok ? 200 : 400, outcome);
             return;
@@ -338,6 +414,12 @@ export function startHttp({port, hostname, files, core, browser, addon, settings
                     .replace(/[^a-z0-9._-]+/giu, '-')
                     .replace(/^-+|-+$/gu, '')
                     .slice(0, 64) || 'lead-sheet';
+                telemetry?.record({
+                    source: 'settings',
+                    action: 'score.export_midi',
+                    target: payload.videoId ?? undefined,
+                    meta: {noteCount: sheet?.notes?.length ?? 0},
+                });
                 message.set_status(200, null);
                 const headers = message.get_response_headers();
                 headers.append('Cache-Control', 'no-store');
@@ -348,6 +430,11 @@ export function startHttp({port, hostname, files, core, browser, addon, settings
             case '/api/settings':
                 respondJson(message, 200, {schema: settings.describe(), values: settings.values()});
                 return;
+            case '/api/telemetry': {
+                const limit = Number(queryParam(message, 'limit')) || 200;
+                respondJson(message, 200, {events: telemetry?.readRecent(limit) ?? []});
+                return;
+            }
             case '/api/furigana': {
                 const text = queryParam(message, 'text').slice(0, 500);
                 if (!furigana) {
@@ -387,9 +474,12 @@ export function startHttp({port, hostname, files, core, browser, addon, settings
             handle(message, path);
         } catch (error) {
             if (error instanceof RequestError) {
+                log(`${path} (${error.status}): ${error.message}`);
+                telemetry?.record({source: 'service', action: 'http.reject', target: path, meta: {status: error.status, error: error.message}});
                 respondJson(message, error.status, {error: error.message});
             } else if (isReportError(error) || isSettingsError(error)) {
                 log(`refused ${path}: ${error.message}`);
+                telemetry?.record({source: 'service', action: 'http.reject', target: path, meta: {status: 400, error: error.message}});
                 respondJson(message, 400, {error: error.message});
             } else {
                 throw error;

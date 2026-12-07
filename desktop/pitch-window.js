@@ -61,12 +61,13 @@ function cursorFor(zone) {
 export class PitchWindow {
     /**
      * @param {{settings: Gio.Settings, monitors: import('./monitors.js').MonitorManager,
-     *          onContextMenu: () => void}} options
+     *          onContextMenu: () => void, onEvent?: (event: object) => void}} options
      */
-    constructor({settings, monitors, onContextMenu}) {
+    constructor({settings, monitors, onContextMenu, onEvent = null}) {
         this._settings = settings;
         this._monitors = monitors;
         this._onContextMenu = onContextMenu;
+        this._onEvent = onEvent;
         this._lyric = null;
         this._shown = false;
         this._drag = null;
@@ -290,6 +291,7 @@ export class PitchWindow {
             return true;
         const [, button] = ev.get_button();
         if (button === 3) {
+            this._onEvent?.({action: 'pitch.open_settings'});
             this._onContextMenu();
             return true;
         }
@@ -306,9 +308,11 @@ export class PitchWindow {
             press: {x: rx, y: ry},
             start: {...this._box},
             monitorIndex: this._monitorIndex,
+            startMonitorIndex: this._monitorIndex,
             moved: false,
             snap: null,
             dock: this._settings.get_string('pitch-dock'),
+            startedAt: Date.now(),
         };
         return true;
     }
@@ -376,6 +380,29 @@ export class PitchWindow {
         const drag = this._drag;
         this._drag = null;
         this._setCursor(null);
+        if (drag.moved) {
+            const boxSnapshot = this._box ? {...this._box} : null;
+            const targetMon = this._monitorIndex;
+            const action = !commit ? 'pitch.drag_cancel'
+                : drag.zone !== 'move' ? 'pitch.drag_resize'
+                    : drag.snap ? 'pitch.drag_dock' : 'pitch.drag_move';
+            this._onEvent?.({
+                action,
+                before: {box: drag.start, dock: drag.dock, monitor: drag.startMonitorIndex},
+                after: {
+                    box: boxSnapshot,
+                    dock: commit ? (drag.snap ?? (drag.zone === 'move' ? 'separate' : drag.dock)) : drag.dock,
+                    monitor: targetMon,
+                },
+                meta: {
+                    zone: drag.zone === 'move' ? 'move' : Object.keys(drag.zone.edges ?? {}).join('+'),
+                    snap: drag.snap ?? null,
+                    changedMonitor: targetMon !== drag.startMonitorIndex,
+                    durationMs: Math.max(0, Date.now() - (drag.startedAt ?? Date.now())),
+                    committed: Boolean(commit),
+                },
+            });
+        }
         if (!commit || !drag.moved) {
             this._place();
             return;

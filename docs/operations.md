@@ -11,10 +11,10 @@ overlay, and the testing lessons behind the rules. What it is for:
   requirements (`gjs`, `libglib2.0-bin`, `gir1.2-soup-3.0`,
   `gir1.2-gtk-3.0`, `pipewire`, `pipewire-bin`), copies
   `settings.example.json` to the gitignored `settings.json` if missing,
-  installs and enables the tiny zero-UI `lyrics-overlay-raiser@ernop`
-  GNOME Shell window-raiser companion on GNOME desktops
-  (`scripts/install-window-raiser.sh`; takes one logout/login the first time
-  so GNOME Shell loads it, then never needs logout for overlay edits), renders
+  installs and enables the `lyrics-overlay-raiser@ernop`
+  GNOME Shell companion on GNOME desktops (`scripts/install-window-raiser.sh`,
+  for Wayland window raising and the native panel note indicator; takes one
+  logout/login after updates so GNOME Shell loads it), renders
   both `lyrics-overlay.service` and `lyrics-overlay-desktop.service`
   (`PartOf=graphical-session.target`) for this checkout, and enables and
   restarts both immediately. Safe to rerun.
@@ -130,6 +130,10 @@ overlay, and the testing lessons behind the rules. What it is for:
 - With `ytarchiveUrl` set, the service log
   (`journalctl --user -u lyrics-overlay.service`) says "ytarchive: added
   <id>" when a new video sounds and names the lyrics it sent.
+- **Local action telemetry**: interaction logs are written locally under
+  `~/.local/state/lyrics-overlay/events/YYYY-MM.jsonl` (private `0600` JSONL,
+  never containing lyric text). Summarize usage patterns, setting thrashing,
+  drag cancels, and errors with `node scripts/analyze-events.mjs`.
 - **On the live desktop**, with a song playing:
   `python3 scripts/check-live-desktop.py` queries
   `net.fuseki.LyricsOverlayDesktop1.GetStatus()` (read-only; no lyric text)
@@ -151,10 +155,10 @@ overlay, and the testing lessons behind the rules. What it is for:
   match, empty `windowTitle`,
   and duplicate `disable()`/`enable()` cycles on the raiser), `Ctrl+drag` from
   a focused native Wayland window (using real Linux evdev keycodes), `Escape`
-  cancel, right-click settings + `org.freedesktop.Notifications` error notice,
-  pitch panel docking/resizing/detaching with `Ctrl+drag`, quiet generating
-  status pill, service stop/restart, and desktop restart persistence.
-  Screenshots land in `build/e2e-artifacts/`.
+  cancel, middle-click tray settings + `org.freedesktop.Notifications` error
+  notice, right-click tray multi-tab cycling, pitch panel docking/resizing/detaching
+  with `Ctrl+drag`, quiet generating status pill, service stop/restart, and
+  desktop restart persistence. Screenshots land in `build/e2e-artifacts/`.
 - This desktop suite runs in an isolated session
   (`tests/isolated-session.mjs`): a temporary HOME and XDG dirs, and
   private D-Bus daemons started inside them that activate only what the
@@ -309,8 +313,7 @@ asks for every site but holds only the one origin granted by hand.
   clears stale state and rolls back on failure, and
   `tests/e2e/desktop.e2e.mjs` explicitly exercises duplicate
   `disable()`/`enable()` cycles on the raiser.
-- **XWayland modifier delivery, double-clicks, and override-redirect
-  repaints (2026-11-20).** Four subtle Wayland+XWayland rules verified in
+- **XWayland modifier delivery and double-clicks (2026-11-20).** Subtle Wayland+XWayland rules verified in
   headless GNOME Shell 50 (`tests/e2e/desktop.e2e.mjs`):
   - Wayland only sends `wl_keyboard.modifiers` to the keyboard-focused
     client; an unfocused XWayland `POPUP` (`override_redirect`) receives
@@ -326,12 +329,6 @@ asks for every site but holds only the one origin granted by hand.
   - GTK3 emits `Gdk.EventType.TWO_BUTTON_PRESS` in addition to
     `BUTTON_PRESS` on rapid clicks; handlers must filter
     `ev.get_event_type() !== Gdk.EventType.BUTTON_PRESS`.
-  - Override-redirect `POPUP` windows (needed for `TrayButton` to sit
-    above GNOME Shell's `panelBox`, since managed `DOCK` windows sit below
-    it) do not receive `_NET_WM_FRAME_DRAWN` ticks from Mutter, so
-    `queue_draw()` alone can leave pixels stale until pointer motion;
-    calling `invalidate_rect(null, true)`, `process_updates(true)`, and
-    `Gdk.flush()` repaints synchronously every time.
   - On Mutter 50 / XWayland, `set_focus_on_map(false)` (even paired with
     `set_accept_focus(false)`) still marks a newly mapped `NORMAL` or
     `UTILITY` window `demands_attention=true` whenever it overlaps the focused

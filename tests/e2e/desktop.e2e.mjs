@@ -10,21 +10,31 @@ import test from 'node:test';
 import {MONITOR, sleep, startHarness} from './shell-harness.mjs';
 
 const VIDEO = 'abcdefghijk';
+const VIDEO2 = 'zyxwvutsrqp';
 const LRC = [
     '[00:02.00] First line of the song',
     '[00:06.00] Second line arrives here',
     '[00:40.00] A much later line',
 ].join('\n');
 const TOPIC = 'Provided to YouTube by Label\n\nStub Song · Stub Band\n\nStub Album\n\n℗ 2003 Label';
+const TOPIC2 = 'Provided to YouTube by Label\n\nSecond Song · Second Band\n\nSecond Album\n\n℗ 2005 Label';
 const ANSWERS = {
     'Stub Band|Stub Song': [
         {id: 77, trackName: 'Stub Song', artistName: 'Stub Band', albumName: 'Stub Album', duration: 180,
+            instrumental: false, plainLyrics: 'First line of the song', syncedLyrics: LRC},
+    ],
+    'Second Band|Second Song': [
+        {id: 88, trackName: 'Second Song', artistName: 'Second Band', albumName: 'Second Album', duration: 180,
             instrumental: false, plainLyrics: 'First line of the song', syncedLyrics: LRC},
     ],
 };
 const METADATA = {
     host: 'www.youtube.com', videoId: VIDEO, title: 'Stub Song', author: 'Stub Band - Topic', lengthSeconds: 180,
     category: 'Music', musicVideoType: '', description: TOPIC, musicCards: [], mediaSession: null, ytmByline: '',
+};
+const METADATA2 = {
+    host: 'www.youtube.com', videoId: VIDEO2, title: 'Second Song', author: 'Second Band - Topic', lengthSeconds: 180,
+    category: 'Music', musicVideoType: '', description: TOPIC2, musicCards: [], mediaSession: null, ytmByline: '',
 };
 
 function media(currentTime, overrides = {}) {
@@ -172,15 +182,21 @@ async function desktopScenario(h, releaseFile) {
     assert.equal(initial.trayButtonVisible, false, 'no tray button while nothing plays');
     await h.waitFor(async () => (await h.desktopStatus()).windowRaiserActive, 'GNOME Shell window raiser companion on D-Bus');
 
-    // Start playback: tray button appears (no StatusNotifierWatcher in headless shell),
+    // Start playback: native GNOME panel button appears at centerBox index 0,
     // lyric stays hidden until opted in.
     const playing = await h.play({tabId: 4, heartbeatMs: 5000, media: media(0.2), metadata: METADATA, next: null});
     assert.equal(playing.status, 204);
     const activeStatus = await h.waitFor(async () => {
         const s = await h.desktopStatus();
-        return s.active && s.lyrics === 'timed' && s.trayButtonVisible && s;
-    }, 'active timed lyrics and tray button');
+        return s.active && s.lyrics === 'timed' && s.trayMode === 'gnome-panel' && s.trayButtonVisible && s.trayButtonBox && s;
+    }, 'active timed lyrics and native GNOME panel button');
     assert.equal(activeStatus.lyricVisible, false, 'overlay is opt-in');
+    const inCenterZero = await h.evalJs(`(() => {
+        const ind = Main.panel.statusArea['lyrics-overlay-indicator'];
+        const actor = ind?.container ?? ind;
+        return Boolean(actor) && Main.panel._centerBox.get_child_at_index(0) === actor;
+    })()`);
+    assert.equal(inCenterZero, true, 'native note icon sits at index 0 of centerBox (left of resources)');
     await h.screenshot('desktop-tray-button-off');
 
     // Inspect window properties in GNOME Shell: tray button sits in the panel strip.
@@ -337,7 +353,10 @@ loop.run();
         ext.stateObj.enable();
         return true;
     })()`);
-    await h.waitFor(async () => (await h.desktopStatus()).windowRaiserActive, 'raiser re-acquired after duplicate enable');
+    await h.waitFor(async () => {
+        const s = await h.desktopStatus();
+        return s.windowRaiserActive && s.trayMode === 'gnome-panel' && s.trayButtonVisible;
+    }, 'raiser and native panel button re-acquired after duplicate enable');
     await focusOther();
     const afterUnwind = h.answerNextCommand(() => ({ok: true, windowTitle: songWindow}));
     await h.evalJs(inputScript([{move: inkCenter(line2), wait: 40}, {button: 1, down: true, wait: 40}, {button: 1, down: false, wait: 60}]));
@@ -497,8 +516,45 @@ loop.run();
     await h.waitFor(async () => (await h.evalJs(focusedTitle)) === settingsWindow,
         'right-clicking the lyric to raise the settings browser window');
 
-    // 8. Right-click on tray button with no browser listening triggers desktop notification.
-    await h.evalJs(inputScript([{move: center(afterEsc.trayButtonBox), wait: 40}, {button: 3, down: true, wait: 40}, {button: 3, down: false, wait: 80}]));
+    // 8a. Right-click on the tray button focuses the active song tab and cycles
+    //     between multiple playing tabs cleanly.
+    const secondSongWindow = 'Second Song - YouTube — Mozilla Firefox';
+    await h.openWindow(secondSongWindow);
+    const playing2 = await h.play({
+        tabId: 5,
+        heartbeatMs: 5000,
+        media: media(0.2, {videoId: VIDEO2}),
+        metadata: METADATA2,
+        next: null,
+    });
+    assert.equal(playing2.status, 204);
+    const trayStatus = await h.waitFor(async () => {
+        const s = await h.desktopStatus();
+        return s.trayButtonVisible && s.trayButtonBox && s.lyrics === 'timed' && s;
+    }, 'native tray button box before multi-tab cycling');
+
+    const seenTabs = [];
+    for (const expectedWin of [secondSongWindow, songWindow, secondSongWindow]) {
+        await focusOther();
+        const cmdPromise = h.answerNextCommand(cmd => {
+            assert.equal(cmd.op, 'focusTab');
+            seenTabs.push(cmd.tabId);
+            return {ok: true, windowTitle: cmd.tabId === 5 ? secondSongWindow : songWindow};
+        });
+        await h.evalJs(inputScript([{move: center(trayStatus.trayButtonBox), wait: 40}, {button: 3, down: true, wait: 40}, {button: 3, down: false, wait: 80}]));
+        await cmdPromise;
+        await h.waitFor(async () => (await h.evalJs(focusedTitle)) === expectedWin,
+            `tray right-click to raise ${expectedWin}`);
+    }
+    assert.deepEqual(seenTabs, [5, 4, 5]);
+    playing2.stop();
+    await h.report({
+        tabId: 5, sampledAt: Date.now(), heartbeatMs: 5000,
+        media: media(0.2, {videoId: VIDEO2, ended: true}), metadata: METADATA2, next: null,
+    });
+
+    // 8b. Middle-click on tray button with no browser listening triggers desktop notification.
+    await h.evalJs(inputScript([{move: center(trayStatus.trayButtonBox), wait: 40}, {button: 2, down: true, wait: 40}, {button: 2, down: false, wait: 80}]));
     const notice = await h.waitFor(async () => (await h.evalJs(notifications))
         .find(n => n.title === 'Lyrics overlay settings did not open'), 'settings failure notification');
     assert.equal(notice.body, 'The browser extension is not listening. The page is http://localhost:8792/settings');
@@ -671,6 +727,21 @@ loop.run();
     }, 'desktop to reconnect cleanly after restart');
     assert.ok(near(afterRestart.savedBox.x, moved.savedBox.x) && near(afterRestart.savedBox.y, moved.savedBox.y),
         JSON.stringify([moved.savedBox, afterRestart.savedBox]));
+
+    // 13. Confirm local action telemetry recorded tray and drag events under stateDir/events/.
+    const eventsDir = path.join(h.tmp, 'state', 'lyrics', 'events');
+    const telemetryEvents = await h.waitFor(async () => {
+        if (!fs.existsSync(eventsDir))
+            return null;
+        const files = fs.readdirSync(eventsDir).filter(f => f.endsWith('.jsonl'));
+        if (!files.length)
+            return null;
+        const list = files.flatMap(f => fs.readFileSync(path.join(eventsDir, f), 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)));
+        const actions = new Set(list.map(e => e.action));
+        return actions.has('tray.toggle') && actions.has('tray.cycle_tab')
+            && actions.has('lyric.drag_move') && actions.has('lyric.drag_cancel') ? list : null;
+    }, 'local action telemetry JSONL events');
+    assert.ok(telemetryEvents.every(e => !JSON.stringify(e).includes('First line of the song')));
 
     assert.doesNotMatch(h.desktopLog, /JS ERROR|TypeError|ReferenceError|SyntaxError/u, h.desktopLog);
 }

@@ -98,9 +98,40 @@ function syncBanner() {
     banner.replaceChildren(el('span', {}, text), ...dismiss);
 }
 
+let telemetryQueue = [];
+let telemetryTimer = 0;
+
+function flushTelemetry(keepalive = false) {
+    if (telemetryTimer) {
+        clearTimeout(telemetryTimer);
+        telemetryTimer = 0;
+    }
+    if (!telemetryQueue.length)
+        return;
+    const events = telemetryQueue.splice(0, 50);
+    fetch('/api/telemetry', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({events}),
+        keepalive,
+    }).catch(() => {});
+}
+
+function trackEvent(action, detail = {}, {immediate = false} = {}) {
+    telemetryQueue.push({action, ms: Date.now(), ...detail});
+    if (immediate || telemetryQueue.length >= 25) {
+        flushTelemetry(immediate);
+        return;
+    }
+    if (!telemetryTimer)
+        telemetryTimer = setTimeout(() => flushTelemetry(false), 600);
+}
+
 function showBanner(text) {
     model.actionError = text;
     syncBanner();
+    if (text)
+        trackEvent('ui.banner_error', {meta: {error: text}});
 }
 
 function showConnectionBanner(text) {
@@ -459,6 +490,7 @@ function buildStage() {
             model.previewScene = id;
             for (const [sid, b] of Object.entries(sceneButtons))
                 b.setAttribute('aria-pressed', String(sid === id));
+            trackEvent('ui.preview_scene', {target: id});
             render();
         });
         btn.setAttribute('aria-pressed', String(id === model.previewScene));
@@ -582,7 +614,10 @@ function buildStage() {
 
     const snapBar = el('div', {class: 'controls'},
         el('div', {class: 'seg compact'}, ...PLACEMENT_PRESETS.map(preset =>
-            pressButton(preset.label, () => set('box', {...preset.box})))),
+            pressButton(preset.label, () => {
+                trackEvent('ui.placement_preset', {target: preset.label});
+                set('box', {...preset.box});
+            }))),
         pressButton('Reset', () => post('/api/settings/reset', {keys: ['box', 'box-monitor']}), {class: 'compact'}),
     );
 
@@ -593,7 +628,11 @@ function buildStage() {
         snapBar,
     );
 
+    let lastTrackedStage = null;
     model.stageSync = () => {
+        if (lastTrackedStage !== null && model.stageMode !== lastTrackedStage)
+            trackEvent('ui.stage_switch', {target: model.stageMode});
+        lastTrackedStage = model.stageMode;
         const isMap = model.stageMode === 'map';
         const isPitch = model.stageMode === 'pitch';
         const isScore = model.stageMode === 'score';
@@ -645,6 +684,7 @@ function fontPickerCells() {
         browser.hidden = !expanded;
         toggleBtn.setAttribute('aria-pressed', String(expanded));
         toggleBtn.textContent = expanded ? 'Close' : 'Choose';
+        trackEvent('ui.font_browser_toggle', {after: expanded});
         if (expanded)
             search.focus();
     }, {class: 'compact', 'aria-label': 'Choose font'});
@@ -660,6 +700,7 @@ function fontPickerCells() {
     ].map(([id, label]) => {
         const btn = pressButton(label, () => {
             category = id;
+            trackEvent('ui.font_category', {target: id});
             for (const [cid, b] of Object.entries(catButtons))
                 b.setAttribute('aria-pressed', String(cid === id));
             buildList();
@@ -924,6 +965,7 @@ function borderCells() {
             const hex = hexColor(palette[idx]);
             const chip = pressButton('', () => {
                 activeIdx = idx;
+                trackEvent('ui.ring_select', {target: ringName(border, idx)});
                 syncUI(model.values);
             }, {class: 'ring-chip compact'});
             chip.setAttribute('aria-pressed', String(idx === activeIdx));
@@ -1932,7 +1974,10 @@ function buildLyricsModal() {
     };
 
     const setMode = next => {
-        mode = next === 'edit' ? 'edit' : 'read';
+        const resolved = next === 'edit' ? 'edit' : 'read';
+        if (resolved !== mode)
+            trackEvent('ui.modal_mode', {target: `lyrics-${resolved}`});
+        mode = resolved;
         readTabBtn.setAttribute('aria-pressed', String(mode === 'read'));
         editTabBtn.setAttribute('aria-pressed', String(mode === 'edit'));
         readToolbar.hidden = mode !== 'read';
@@ -1952,6 +1997,7 @@ function buildLyricsModal() {
         backdrop.hidden = false;
         setStatus('', '');
         setMode(initialMode);
+        trackEvent('ui.modal_open', {target: `lyrics-${mode}`});
         refreshLyrics(true);
     };
 
@@ -1960,6 +2006,7 @@ function buildLyricsModal() {
             return;
         open = false;
         backdrop.hidden = true;
+        trackEvent('ui.modal_close', {target: 'lyrics'});
         syncUrl();
     };
 
@@ -2018,6 +2065,8 @@ function buildWorkspace() {
     );
 }
 
+const pageOpenedAtMs = Date.now();
+
 async function start() {
     const answer = await call('GET', '/api/settings');
     model.schema = answer.schema;
@@ -2025,9 +2074,18 @@ async function start() {
     buildTopBar();
     buildStage();
     buildLyricsModal();
-    createLeadSheetModal({model, call, command, set, showBanner, view});
+    createLeadSheetModal({model, call, command, set, showBanner, view, trackEvent});
     buildWorkspace();
     render();
+    trackEvent('ui.page_open', {
+        meta: {
+            viewport: [window.innerWidth, window.innerHeight],
+            dpr: window.devicePixelRatio || 1,
+        },
+    });
+    window.addEventListener('pagehide', () => {
+        trackEvent('ui.page_close', {meta: {durationMs: Math.max(0, Date.now() - pageOpenedAtMs)}}, {immediate: true});
+    });
     pollState();
     setInterval(() => {
         pollSettings();

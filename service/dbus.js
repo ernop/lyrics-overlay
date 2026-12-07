@@ -14,9 +14,10 @@ function reply(invocation, result) {
  * @param {{core: import('./core.js').LyricsCore,
  *          pitch: import('./pitch-capture.js').PitchCapture,
  *          browser: import('./browser-commands.js').BrowserCommands,
+ *          telemetry?: import('./telemetry.js').TelemetryLog,
  *          onNameLost: (busClosed: boolean) => void, log: (message: string) => void}} options
  */
-export function exportService({core, pitch, browser, onNameLost, log}) {
+export function exportService({core, pitch, browser, telemetry = null, onNameLost, log}) {
     let connection = null;
     // The mic follows the one shell client that asked for it: when that
     // client leaves the bus (shell disabled on lock, logout), capture stops.
@@ -76,16 +77,62 @@ export function exportService({core, pitch, browser, onNameLost, log}) {
         FocusSongAsync(_parameters, invocation) {
             const tabId = core.activeTabId();
             if (tabId === null) {
+                telemetry?.record({source: 'service', action: 'song.focus', meta: {ok: false, error: 'no song is playing'}});
                 reply(invocation, {ok: false, error: 'no song is playing'});
                 return;
             }
-            browser.send({op: 'focusTab', tabId}).then(result => reply(invocation, result));
+            core.noteFocusedTab(tabId);
+            browser.send({op: 'focusTab', tabId}).then(result => {
+                telemetry?.record({
+                    source: 'service',
+                    action: 'song.focus',
+                    meta: {tabId, ok: result.ok, error: result.error ?? null},
+                });
+                reply(invocation, result);
+            });
+        },
+        // Right-click tray shortcut: opens the playing tab or cycles across multiple active tabs.
+        CycleSongAsync(_parameters, invocation) {
+            const pick = core.nextCycleTab();
+            if (!pick) {
+                telemetry?.record({source: 'service', action: 'song.cycle_tab', meta: {ok: false, error: 'no song is playing'}});
+                reply(invocation, {ok: false, error: 'no song is playing'});
+                return;
+            }
+            browser.send({op: 'focusTab', tabId: pick.tabId}).then(result => {
+                telemetry?.record({
+                    source: 'service',
+                    action: 'song.cycle_tab',
+                    meta: {
+                        tabId: pick.tabId,
+                        tabCount: pick.tabCount,
+                        tabIndex: pick.tabIndex,
+                        ok: result.ok,
+                        error: result.error ?? null,
+                    },
+                });
+                reply(invocation, {...result, tabId: pick.tabId, tabCount: pick.tabCount, tabIndex: pick.tabIndex});
+            });
         },
         // Answered when the browser shows its one settings tab (with the
         // title its window then shows), or when it cannot. The extension
         // opens only its own fixed address for the page, so none is sent.
         OpenSettingsAsync(_parameters, invocation) {
-            browser.send({op: 'openSettings'}).then(result => reply(invocation, result));
+            browser.send({op: 'openSettings'}).then(result => {
+                telemetry?.record({
+                    source: 'service',
+                    action: 'settings.open',
+                    meta: {ok: result.ok, error: result.error ?? null},
+                });
+                reply(invocation, result);
+            });
+        },
+        RecordEvent(json) {
+            try {
+                telemetry?.record(JSON.parse(json));
+            } catch (error) {
+                log(`ignored malformed telemetry event: ${error.message}`);
+            }
         },
     };
 

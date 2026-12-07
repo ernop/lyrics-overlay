@@ -64,9 +64,9 @@ optional offline Japanese furigana above kanji.
 
 ## Live settings and layout
 
-Right-click the lyric, pitch panel, or top-bar note to open the single settings
-page (`http://localhost:8792/settings`). Every change updates the live overlay
-immediately.
+Right-click the lyric or pitch panel (or middle-click the top-bar note) to open
+the single settings page (`http://localhost:8792/settings`). Every change
+updates the live overlay immediately.
 
 ![Settings page — live preview, pinned active song & lyric sets, and Lyrics/Pitch controls](docs/settings.png)
 
@@ -93,7 +93,9 @@ local `.lrc` or `.txt` file, or edit and publish to LRCLIB:
 | `Ctrl+scroll` lyric | Resizes the text |
 | `Ctrl+drag` pitch panel | Moves, resizes from any edge, or docks against a side of the lyric |
 | Click top-bar note | Toggles the overlay on or off |
-| Right-click lyric, pitch panel, or note | Opens or raises the settings page |
+| Right-click top-bar note | Focuses the playing YouTube tab (cycles between multiple playing tabs) |
+| Middle-click top-bar note | Opens or raises the settings page |
+| Right-click lyric or pitch panel | Opens or raises the settings page |
 | **Full lyrics** button (or `L`) | Opens the live full-song lyrics view and **Edit & publish** editor |
 
 ---
@@ -113,10 +115,10 @@ Then download
 [lyrics-overlay.xpi](https://github.com/ernop/lyrics-overlay/releases/latest/download/lyrics-overlay.xpi),
 drag it onto a Firefox window, and click **Add**. (From 1.3.0 onward, Firefox
 keeps the add-on updated automatically.) On GNOME Wayland, `scripts/install.sh`
-also installs a tiny zero-UI GNOME Shell helper (`lyrics-overlay-raiser@ernop`)
+also installs a tiny GNOME Shell companion (`lyrics-overlay-raiser@ernop`)
 so clicking a lyric raises the exact Firefox window past Wayland focus-stealing
-prevention; log out and back in once after first install so GNOME Shell loads
-it.
+prevention and places the top-bar note inside the panel layout; log out and
+back in once after first install so GNOME Shell loads it.
 
 ### Windows
 

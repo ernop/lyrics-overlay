@@ -20,6 +20,7 @@ import {createScoreGenerator, validateScoreGeneratorConfig} from './score-genera
 import {SettingsStore} from './settings-store.js';
 import {SongKey} from './song-key.js';
 import {JsonStore} from './store.js';
+import {TelemetryLog} from './telemetry.js';
 import {createYtarchiveClient} from './ytarchive.js';
 
 const serviceDir = GLib.path_get_dirname(GLib.filename_from_uri(import.meta.url)[0]);
@@ -70,6 +71,7 @@ const timers = {
     clear: id => GLib.source_remove(id),
     now: () => GLib.get_monotonic_time() / 1000,
 };
+const telemetry = new TelemetryLog({stateDir: store.root, timers, log});
 
 let bus = null;
 let archive = null;
@@ -158,6 +160,7 @@ bus = exportService({
     core,
     pitch,
     browser,
+    telemetry,
     onNameLost: busClosed => {
         if (busClosed) {
             log('the session bus closed (logout); stopping');
@@ -170,7 +173,7 @@ bus = exportService({
     log,
 });
 const http = startHttp({port: settings.port, hostname: settings.hostname, files: loadStaticFiles(projectDir),
-    core, browser, addon, settings: look, pitch, furigana, log});
+    core, browser, addon, settings: look, pitch, furigana, telemetry, log});
 
 for (const signal of [2, 15]) {
     GLibUnix.signal_add(GLib.PRIORITY_DEFAULT, signal, () => {
@@ -180,6 +183,7 @@ for (const signal of [2, 15]) {
 }
 
 loop.run();
+telemetry.flush();
 http.disconnect();
 archive?.shutdown();
 core.shutdown();

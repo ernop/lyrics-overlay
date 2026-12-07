@@ -140,15 +140,17 @@ export class ScoreWindow {
      *   onOpenEditor: () => void,
      *   onContextMenu: () => void,
      *   onEditScore: (patch: object) => void,
+     *   onEvent?: (event: object) => void,
      * }} opts
      */
-    constructor({settings, monitors, onOpenEditor, onContextMenu, onEditScore}) {
+    constructor({settings, monitors, onOpenEditor, onContextMenu, onEditScore, onEvent = null}) {
         ensureToolbarCss();
         this._settings = settings;
         this._monitors = monitors;
         this._onOpenEditor = onOpenEditor;
         this._onContextMenu = onContextMenu;
         this._onEditScore = onEditScore;
+        this._onEvent = onEvent;
 
         this._shown = false;
         this._payload = null;
@@ -304,7 +306,11 @@ export class ScoreWindow {
     }
 
     toggleConfigPanel() {
+        const wasOpen = this._configPanel.visible;
         this._configPanel.toggleNear(this._box, this._workArea(this._monitorIndex));
+        const isOpen = this._configPanel.visible;
+        if (isOpen !== wasOpen)
+            this._onEvent?.({action: isOpen ? 'score.open_config' : 'score.close_config'});
         this._syncToolbar();
     }
 
@@ -413,7 +419,10 @@ export class ScoreWindow {
 
         const edBtn = new Gtk.Button({label: 'Editor & MIDI'});
         edBtn.get_style_context().add_class('score-tb-btn');
-        edBtn.connect('clicked', () => this._onOpenEditor?.());
+        edBtn.connect('clicked', () => {
+            this._onEvent?.({action: 'score.open_editor'});
+            this._onOpenEditor?.();
+        });
         bar.pack_end(edBtn, false, false, 0);
 
         return bar;
@@ -573,6 +582,11 @@ export class ScoreWindow {
             } finally {
                 this._savingGeometry = false;
             }
+            this._onEvent?.({
+                action: 'score.geometry_save',
+                after: {box: {...this._box}, monitor: monitorIndex},
+                meta: {storedMonitor},
+            });
             return GLib.SOURCE_REMOVE;
         });
     }
@@ -801,9 +815,18 @@ export class ScoreWindow {
                 this._scaleCommitId = 0;
                 if (this._scalePreview !== null) {
                     const v = this._scalePreview;
+                    const prevScale = this._settings.get_double('score-scale');
                     this._scalePreview = null;
                     this._releasePinnedBarsIfNeeded(v);
                     this._settings.set_double('score-scale', v);
+                    if (Math.abs(v - prevScale) >= 0.01) {
+                        this._onEvent?.({
+                            action: 'score.scroll',
+                            target: 'score-scale',
+                            before: prevScale,
+                            after: v,
+                        });
+                    }
                 }
                 return GLib.SOURCE_REMOVE;
             });
@@ -812,6 +835,7 @@ export class ScoreWindow {
 
         // Plain wheel flips pages/rows.
         this._flipPage(delta);
+        this._onEvent?.({action: 'score.scroll', meta: {delta}});
         return true;
     }
 

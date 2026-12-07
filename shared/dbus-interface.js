@@ -16,7 +16,9 @@ export const INTERFACE_XML = `<node>
       <arg type="s" direction="out" name="result"/>
     </method>
     <method name="FocusSong"><arg type="s" direction="out" name="result"/></method>
+    <method name="CycleSong"><arg type="s" direction="out" name="result"/></method>
     <method name="OpenSettings"><arg type="s" direction="out" name="result"/></method>
+    <method name="RecordEvent"><arg type="s" direction="in" name="event"/></method>
     <signal name="StateChanged"><arg type="s" name="state"/></signal>
     <signal name="LineChanged"><arg type="s" name="line"/></signal>
     <signal name="ScoreChanged"><arg type="s" name="score"/></signal>

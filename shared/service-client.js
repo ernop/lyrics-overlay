@@ -66,6 +66,17 @@ export class ServiceClient {
     }
 
     /**
+     * Asks the browser, through the service, to bring the active or next tracked tab forward.
+     * @returns {Promise<{ok: true, windowTitle: string, tabId?: number, tabCount?: number, tabIndex?: number}|{ok: false, error: string}>}
+     */
+    async cycleSong() {
+        if (!this._proxy)
+            return {ok: false, error: 'the lyrics service is not running'};
+        const [json] = await this._proxy.CycleSongAsync();
+        return JSON.parse(json);
+    }
+
+    /**
      * Asks the browser, through the service, to show its one settings tab.
      * @returns {Promise<{ok: true, windowTitle: string}|{ok: false, error: string}>}
      */
@@ -74,6 +85,16 @@ export class ServiceClient {
             return {ok: false, error: 'the lyrics service is not running'};
         const [json] = await this._proxy.OpenSettingsAsync();
         return JSON.parse(json);
+    }
+
+    /** Sends one local interaction telemetry event to the service (no-op when disconnected). */
+    recordEvent(event) {
+        if (!this._proxy || !event || typeof event !== 'object')
+            return;
+        this._proxy.RecordEventAsync(JSON.stringify(event)).catch(error => {
+            if (!isCancelled(error))
+                console.error(`lyrics-overlay: RecordEvent failed: ${error.message}`);
+        });
     }
 
     _connect() {

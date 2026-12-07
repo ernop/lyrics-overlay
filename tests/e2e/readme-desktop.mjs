@@ -124,7 +124,7 @@ function frameBatches(samples, nowMs, base) {
     return batches;
 }
 
-const h = await startHarness({answers: ANSWERS, xwayland: true});
+const h = await startHarness({answers: ANSWERS, xwayland: true, enableRaiser: true});
 try {
     await h.evalJs('Main.overview.hide(); true');
     await h.waitFor(async () => !(await h.evalJs('Main.overview.visible')), 'the overview to close');

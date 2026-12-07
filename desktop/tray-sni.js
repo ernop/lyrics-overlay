@@ -1,10 +1,11 @@
 // Standard org.kde.StatusNotifierItem tray indicator over session D-Bus.
-// Works out of the box on KDE Plasma, Hyprland/Waybar, Sway, XFCE, and
-// stock GNOME with AppIndicator support.
+// Fallback indicator on non-GNOME desktops when the native GNOME Shell panel
+// companion is absent or cannot host the indicator.
 //
-// Shows only while a YouTube song is active; left-click (Activate) toggles
-// overlay-enabled; right-click (SecondaryActivate / ContextMenu) opens the
-// settings page.
+// Shows only while a YouTube song is active:
+// - left-click (Activate): toggles overlay-enabled;
+// - right-click (ContextMenu): focuses/cycles the playing browser tab;
+// - middle-click (SecondaryActivate): opens the settings page.
 
 import GLib from 'gi://GLib';
 import Gio from 'gi://Gio';
@@ -63,12 +64,15 @@ const SNI_XML = `
 
 export class TraySni {
     /**
-     * @param {{iconsDir: string, settings: Gio.Settings, onOpenSettings: () => void,
+     * @param {{iconsDir: string, settings: Gio.Settings,
+     *          onToggle?: () => void, onCycleSong: () => void, onOpenSettings: () => void,
      *          onWatcherChanged?: (present: boolean) => void}} options
      */
-    constructor({iconsDir, settings, onOpenSettings, onWatcherChanged = () => {}}) {
+    constructor({iconsDir, settings, onToggle = null, onCycleSong, onOpenSettings, onWatcherChanged = () => {}}) {
         this._iconsDir = iconsDir;
         this._settings = settings;
+        this._onToggle = onToggle ?? (() => this._settings.set_boolean('overlay-enabled', !this._isOn()));
+        this._onCycleSong = onCycleSong;
         this._onOpenSettings = onOpenSettings;
         this._onWatcherChanged = onWatcherChanged;
         this._enabled = true;
@@ -193,7 +197,9 @@ export class TraySni {
                 return [];
             },
             get ToolTip() {
-                return ['', [], 'Lyrics overlay', self._isOn() ? 'On (click to hide, right-click for settings)' : 'Off (click to show, right-click for settings)'];
+                return ['', [], 'Lyrics overlay', self._isOn()
+                    ? 'On (left-click: hide, right-click: playing tab, middle-click: settings)'
+                    : 'Off (left-click: show, right-click: playing tab, middle-click: settings)'];
             },
             get ItemIsMenu() {
                 return false;
@@ -202,13 +208,13 @@ export class TraySni {
                 return '/NO_DBUSMENU';
             },
             Activate(_x, _y) {
-                self._settings.set_boolean('overlay-enabled', !self._isOn());
+                self._onToggle();
             },
             SecondaryActivate(_x, _y) {
                 self._onOpenSettings();
             },
             ContextMenu(_x, _y) {
-                self._onOpenSettings();
+                self._onCycleSong();
             },
             Scroll(_delta, _orientation) {},
         };

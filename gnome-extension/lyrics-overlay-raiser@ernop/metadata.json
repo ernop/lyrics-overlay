@@ -1,7 +1,7 @@
 {
   "uuid": "lyrics-overlay-raiser@ernop",
   "name": "Lyrics Overlay Window Raiser",
-  "description": "Zero-UI GNOME Shell helper that raises the Firefox window owning the song or settings tab when requested by lyrics-overlay-desktop.",
+  "description": "GNOME Shell companion for lyrics-overlay-desktop: raises the matching Firefox window on Wayland and hosts the native top/panel status indicator.",
   "shell-version": [
     "50"
   ],

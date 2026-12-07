@@ -12,7 +12,7 @@ Firefox tab (YouTube)                         Standalone desktop frontend
   firefox/content.js                            desktop/ (gjs GTK3/XWayland,
     reads the player, page data        D-Bus      lyrics-overlay-desktop.service)
   firefox/background.js            <---------->   lyric-window, pitch-window,
-    POST http://lyrics.localhost:8792  net.fuseki.  tray-sni, tray-button
+    POST http://lyrics.localhost:8792  net.fuseki.  score-window, tray-sni, panel icon
           |                          LyricsOverlay      ^          ^
           v                                             |          | GSettings
   service/ (gjs, systemd user unit lyrics-overlay.service)         | (look, pitch panel)
@@ -83,28 +83,20 @@ Firefox tab (YouTube)                         Standalone desktop frontend
     of the lyric or stands separate, and supports `Ctrl+drag` edge resize,
     move, dock, detach, and `Escape` cancel.
   - `tray-sni.js`: exports `org.kde.StatusNotifierItem` over session D-Bus
-    (SVG icon name, ARGB32 `IconPixmap`, and `Menu: "/NO_DBUSMENU"` so
-    `ubuntu-appindicators` does not fail property discovery), registering
-    whenever `org.kde.StatusNotifierWatcher` is present.
-  - `tray-button.js`: standalone `Gtk.WindowType.POPUP` (`override_redirect`)
-    rendered directly inside the primary monitor's panel strip (above
-    `Main.panel`), activated automatically when `tray-mode` is `panel-button`
-    or `both`, or in `auto` mode when `StatusNotifierWatcher` is absent or
-    Dash to Panel hides `rightBox`. Uses synchronous repaint
-    (`invalidate_rect` + `process_updates` + `Gdk.flush`) because
-    `override_redirect` windows do not receive `_NET_WM_FRAME_DRAWN` ticks.
-    Primary press toggles `overlay-enabled`; secondary press opens settings;
-    middle-drag slides horizontally along the panel and persists
-    `tray-button-right-offset`.
-  - `desktop-actions.js`: raises the target Firefox window after `FocusSong`
-    or `OpenSettings` by calling the zero-UI GNOME Shell companion extension
+    (SVG icon name, ARGB32 `IconPixmap`, and `Menu: "/NO_DBUSMENU"`) as a
+    fallback on non-GNOME desktops when the native GNOME Shell panel indicator
+    is absent; left-click toggles `overlay-enabled`, right-click focuses or
+    cycles playing tabs, middle-click opens settings.
+  - `desktop-actions.js`: raises the target Firefox window after `FocusSong`,
+    `CycleSong`, or `OpenSettings` by calling the GNOME Shell companion extension
     `net.fuseki.LyricsOverlayRaiser1.RaiseWindow(windowTitle)` first (passing
     the exact title reported by Firefox, bypassing Wayland focus-stealing
     prevention and selecting the right window when several Firefox windows are
     open), falling back to Firefox's MPRIS
     `org.mpris.MediaPlayer2.firefox*.Raise()` on non-GNOME desktops or when
-    the helper is absent; sends failures to `org.freedesktop.Notifications`,
-    checks Dash to Panel's `rightBox` visibility, compiles the GSettings
+    the helper is absent; syncs visibility/state and receives clicks for the
+    native panel button (`SetTrayState`, `GetTrayState`, `TrayAction` signal);
+    sends failures to `org.freedesktop.Notifications`, compiles the GSettings
     schema from `shared/schemas/`, and provides `QuietMapGuard` so managed XWayland
     windows (`score-window.js`, `score-config-panel.js`) map without stealing
     focus, without triggering GNOME Shell's `"<title>" is ready` notification,
@@ -117,15 +109,20 @@ Firefox tab (YouTube)                         Standalone desktop frontend
   - `main.js`: single-instance session D-Bus owner
     (`net.fuseki.LyricsOverlayDesktop`, `/net/fuseki/LyricsOverlayDesktop`,
     `net.fuseki.LyricsOverlayDesktop1`: `GetStatus() -> s` returning read-only
-    geometry/visibility/window-raiser metadata with no lyric text, plus
+    geometry/visibility/panel metadata with no lyric text, plus
     `PushPitchFrames(s)` and `ClearPitch()` for test harnesses); loads
-    indicator SVGs from `desktop/icons/`.
-- **GNOME Shell window raiser** (`gnome-extension/lyrics-overlay-raiser@ernop`,
-  GNOME 50). Minimal zero-UI companion extension (two files: `metadata.json`
-  and `extension.js`, no GSettings schema or actors) installed automatically
+    indicator SVGs from `desktop/icons/` and forwards UI interaction events to
+    the service's local telemetry log (`RecordEvent`).
+- **GNOME Shell companion** (`gnome-extension/lyrics-overlay-raiser@ernop`,
+  GNOME 50). Minimal companion extension (`metadata.json`, `extension.js`, and
+  the symbolic indicator SVGs, no GSettings schema) installed automatically
   by `scripts/install.sh` on GNOME desktops (`scripts/install-window-raiser.sh`).
-  Owns `net.fuseki.LyricsOverlayRaiser` on the session bus and exports
-  `net.fuseki.LyricsOverlayRaiser1.RaiseWindow(s title) -> s`: activates the
+  Hosts the native `PanelMenu.Button` status indicator at index `0` of
+  `Main.panel._centerBox` (avoiding floating popup overlap with panel readouts
+  and hiding automatically if `lyrics-overlay-desktop` exits) and owns
+  `net.fuseki.LyricsOverlayRaiser` on the session bus (`RaiseWindow(s title) -> s`,
+  `SetTrayState(b visible, b enabled) -> s`, `GetTrayState() -> s`, and
+  `TrayAction(s action)`): `RaiseWindow` activates the
   normal window matching `title` (preferring Firefox windows when exact
   matches include non-Firefox windows, matching stripped
   ` — Mozilla Firefox` suffixes against Firefox windows, waiting up to 1 s
@@ -552,6 +549,14 @@ Active when `scoreGenerator` is configured in `settings.json` and either
   white-paper SVG viewer & editor (`?score=1`) with a matching collapsible
   live `⚙ Sheet options` drawer.
 
+  - Local action telemetry (`service/telemetry.js`, `shared/telemetry-core.js`):
+    records sanitized setting edits (coalescing slider drags over 600 ms via
+    `SettingCoalescer`), desktop drags/resizes/cancels/scrolls/tray actions,
+    HTTP/setting errors, and settings-page UI interactions (`POST /api/telemetry`,
+    `GET /api/telemetry`, D-Bus `RecordEvent`) to private (`0600`) monthly JSONL
+    files under `~/.local/state/lyrics-overlay/events/YYYY-MM.jsonl` without ever
+    storing lyric text; summarized locally via `scripts/analyze-events.mjs`.
+
 ## D-Bus interface
 
 Name `net.fuseki.LyricsOverlay`, path `/net/fuseki/LyricsOverlay`,
@@ -560,8 +565,9 @@ interface `net.fuseki.LyricsOverlay1` (`shared/dbus-interface.js`):
 (JSON ops: tooFast, tooSlow, resetOffset, choose, reject, searchAgain, lookUp,
 searchQuery, importLyrics, saveEditedLyrics, generate, generateFromScratch,
 cancelGenerate, generateScore, cancelScore, refreshAll, pitch),
-`FocusSong() -> s`, `OpenSettings() -> s`, signals `StateChanged`,
-`LineChanged`, `ScoreChanged`, `PitchFrames`. All payloads are JSON strings. `state` includes
+`FocusSong() -> s`, `CycleSong() -> s`, `OpenSettings() -> s`, `RecordEvent(s)`,
+signals `StateChanged`, `LineChanged`, `ScoreChanged`, `PitchFrames`. All
+payloads are JSON strings. `state` includes
 `generation: {available, status, mode, stage, message}` and
 `score: {available, status, quality, stage, message, bpm, meter, key, noteCount, chordCount, edited}`
 (each with optional `background` when a manual forced run continues while

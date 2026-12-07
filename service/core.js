@@ -38,6 +38,16 @@ export const SEARCH_CACHE_MS = 7 * 24 * 3600 * 1000;
 export const MISS_RECHECK_MS = 7 * 24 * 3600 * 1000;
 export const ERROR_RECHECK_MS = 10 * 60 * 1000;
 export const GENERATE_ERROR_RECHECK_MS = 10 * 60 * 1000;
+
+function compareSessionRankDesc(a, b) {
+    if (a.tier !== b.tier)
+        return b.tier - a.tier;
+    if (a.time !== b.time)
+        return b.time - a.time;
+    if (a.sounding !== b.sounding)
+        return b.sounding - a.sounding;
+    return b.tabId - a.tabId;
+}
 export const SCORE_ERROR_RECHECK_MS = 10 * 60 * 1000;
 export const DEFAULT_MAX_GENERATE_DURATION_SECONDS = 900;
 // Above MIN_ACCEPT_SCORE (0.58) so an auto-timed set wins over untimed LRCLIB
@@ -455,6 +465,7 @@ export class LyricsCore {
         this._pitch = {capturing: false, error: '', microphone: ''};
         /** @type {{videoId: string, root: number, type: 'major'|'minor'}|null} */
         this._songKey = null;
+        this._lastFocusedTabId = null;
     }
 
     /** Stops any active lyric or score generation subprocess cleanly on service shutdown. */
@@ -522,6 +533,8 @@ export class LyricsCore {
     }
 
     tabGone(tabId) {
+        if (this._lastFocusedTabId === tabId)
+            this._lastFocusedTabId = null;
         if (this._sessions.delete(tabId))
             this._refresh();
     }
@@ -1068,6 +1081,42 @@ export class LyricsCore {
         return this._activeSession()?.tabId ?? null;
     }
 
+    /** Records the tab most recently raised by a lyric click so tray cycling steps onward. */
+    noteFocusedTab(tabId) {
+        this._lastFocusedTabId = tabId;
+    }
+
+    /** Kept sessions ordered highest priority first (active song at index 0). */
+    rankedSessions() {
+        this._pruneSessions(this._deps.clock.now());
+        return [...this._sessions.values()]
+            .map(session => ({session, rank: this._sessionRank(session)}))
+            .sort((a, b) => compareSessionRankDesc(a.rank, b.rank))
+            .map(entry => entry.session);
+    }
+
+    /** Tab IDs eligible for right-click tray focus/cycling: sounding tabs first, else kept paused tabs. */
+    cycleTabIds() {
+        const ranked = this.rankedSessions();
+        const sounding = ranked.filter(session => this._sounding(session));
+        return (sounding.length ? sounding : ranked).map(session => session.tabId);
+    }
+
+    /** Selects the active tab on first call, then cycles through tracked tabs. */
+    nextCycleTab() {
+        const tabs = this.cycleTabIds();
+        if (!tabs.length)
+            return null;
+        if (tabs.length === 1) {
+            this._lastFocusedTabId = tabs[0];
+            return {tabId: tabs[0], tabCount: 1, tabIndex: 0};
+        }
+        const idx = tabs.indexOf(this._lastFocusedTabId);
+        const nextIdx = idx >= 0 ? (idx + 1) % tabs.length : 0;
+        this._lastFocusedTabId = tabs[nextIdx];
+        return {tabId: tabs[nextIdx], tabCount: tabs.length, tabIndex: nextIdx};
+    }
+
     /** The stored lyrics candidate the overlay uses for a video, or null. */
     lyricsFor(videoId) {
         return this._effective(this._video(videoId));
@@ -1128,15 +1177,7 @@ export class LyricsCore {
         let bestRank = null;
         for (const session of this._sessions.values()) {
             const rank = this._sessionRank(session);
-            if (!bestRank ||
-                rank.tier > bestRank.tier ||
-                (rank.tier === bestRank.tier && (
-                    rank.time > bestRank.time ||
-                    (rank.time === bestRank.time && (
-                        rank.sounding > bestRank.sounding ||
-                        (rank.sounding === bestRank.sounding && rank.tabId > bestRank.tabId)
-                    ))
-                ))) {
+            if (!bestRank || compareSessionRankDesc(rank, bestRank) < 0) {
                 best = session;
                 bestRank = rank;
             }

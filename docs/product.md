@@ -20,20 +20,22 @@ from scratch when they are not.
 
 ## Requirements (owner, 2026-11-09; extended 2026-11-10)
 
-- **Tray indicator.** A small indicator sits in the lower-right tray.
-  The standalone desktop frontend exports a standard
-  `org.kde.StatusNotifierItem` indicator (`TraySni`) and automatically
-  shows a standalone panel-strip button (`TrayButton`) when no
-  `StatusNotifierWatcher` is present or when Dash to Panel hides the
-  panel's `rightBox` (`tray-mode` setting: `auto`, `sni`, `panel-button`,
-  or `both`; horizontal position adjustable by middle-dragging the button
-  along the panel, saved in `tray-button-right-offset`).
+- **Tray indicator.** A small indicator sits in the panel beside system metrics.
+  On GNOME, `lyrics-overlay-raiser@ernop`
+  hosts a native `PanelMenu.Button` at index `0` of `Main.panel._centerBox`
+  (immediately left of resource monitors so it never overlaps them and
+  recolors automatically with panel themes), synced over session D-Bus by
+  `desktop/` (and hidden automatically if `lyrics-overlay-desktop` exits). On
+  non-GNOME desktops when the helper is absent, `desktop/` exports a
+  standard `org.kde.StatusNotifierItem` indicator (`TraySni`).
   The indicator shows
   while a YouTube tab (youtube.com or music.youtube.com) plays sound, and
   disappears after it stops. It never flashes, animates or notifies. What
   it looks like: [indicator-icons.png](indicator-icons.png).
-- **One press to toggle.** A primary-button press on the indicator turns the
-  overlay on or off; the choice persists. A secondary press shows the
+- **Tray & overlay presses.** A primary-button press on the indicator turns the
+  overlay on or off; the choice persists. A right press focuses the playing
+  YouTube tab (and cycles across multiple playing tabs). A middle press on the
+  indicator (or secondary press on the lyric or pitch panel) shows the
   settings page.
 - **The overlay** is a single line of lyrics above all normal windows, not
   above fullscreen ones. It shows the line about to be sung, slightly
@@ -177,10 +179,10 @@ from scratch when they are not.
   in a sticky banner below the top bar with a `Dismiss` button and are never
   cleared by background status polling. Its idle preview uses a familiar
   English lyric even when furigana is enabled. A right press on the
-  indicator, the lyric, or the pitch panel opens it; a right press or `⚙`
+  lyric or pitch panel (or middle press on the indicator) opens it; a right press or `⚙`
   click on the floating lead sheet toggles its in-sheet live config panel
   (with a button to open full Settings/Editor). Each change applies live.
-  There is one browser settings tab: a right press selects the open one and
+  There is one browser settings tab: opening settings selects the open one and
   raises its window rather than opening another.
 - **Steady wrap width, tight vertical trim, and frozen drag frame (owner,
   2026-11-25).** Lyrics keep a constant `font-size` and wrap evenly inside the
@@ -554,8 +556,8 @@ from scratch when they are not.
   instead of raising the window; MPRIS also ignores `windowTitle` across
   multiple Firefox windows and does nothing when playback is paused or has no
   MPRIS controller. On GNOME Wayland, the standalone desktop frontend calls a
-  tiny zero-UI GNOME Shell companion extension (`lyrics-overlay-raiser@ernop`,
-  no rendering or settings) over session D-Bus to raise the window whose
+  companion extension (`lyrics-overlay-raiser@ernop`, which also hosts the
+  native panel note indicator) over session D-Bus to raise the window whose
   title matches the one the extension reports (preferring Firefox windows on
   exact matches, waiting up to 1 s for the browser to retitle it, and raising
   the most recently active matching window when multiple windows share that
@@ -677,6 +679,13 @@ from scratch when they are not.
   the HTTP link and its held request, but adds a helper program and is
   untested in Ubuntu's snap Firefox, which reaches helpers only through a
   desktop portal.
+- **Local action telemetry (owner, 2026-12-07).** All service, desktop, and
+  settings-page user interactions (coalesced setting changes, overlay
+  drags/resizes/cancels/scrolls, tray toggles/tab-cycles, commands, and UI
+  modal/stage switches, never lyric text) append to private (`0600`) monthly
+  JSONL files under `~/.local/state/lyrics-overlay/events/YYYY-MM.jsonl` so
+  tuning friction and errors can be analyzed locally with
+  `scripts/analyze-events.mjs`.
 - **Desktop frontend (`desktop/`, owner, 2026-11-20; legacy Shell
   extension removed 2026-12-01).** The desktop frontend is a standalone GJS
   GTK3/XWayland process (`desktop/`, systemd user unit

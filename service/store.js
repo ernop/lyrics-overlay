@@ -28,6 +28,10 @@ export class JsonStore {
         }
     }
 
+    get root() {
+        return this._root;
+    }
+
     _path(...parts) {
         return GLib.build_filenamev([this._root, ...parts]);
     }
