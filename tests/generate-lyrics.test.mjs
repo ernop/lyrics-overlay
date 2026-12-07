@@ -671,3 +671,161 @@ loop.run();
         fs.rmSync(tmp, {recursive: true, force: true});
     }
 });
+
+test('_transcribe_audio forwards language detection/temperature options and emits confidence metadata while createLyricGenerator/createScoreGenerator prompt only on real plainLyrics', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'lyrics-confidence-test-'));
+    try {
+        const wavPath = path.join(tmp, 'tone.wav');
+        const pcmSamples = 16000 * 2;
+        const header = Buffer.alloc(44);
+        header.write('RIFF', 0);
+        header.writeUInt32LE(36 + pcmSamples * 2, 4);
+        header.write('WAVEfmt ', 8);
+        header.writeUInt32LE(16, 16);
+        header.writeUInt16LE(1, 20);
+        header.writeUInt16LE(1, 22);
+        header.writeUInt32LE(16000, 24);
+        header.writeUInt32LE(32000, 28);
+        header.writeUInt16LE(2, 32);
+        header.writeUInt16LE(16, 34);
+        header.write('data', 36);
+        header.writeUInt32LE(pcmSamples * 2, 40);
+        fs.writeFileSync(wavPath, Buffer.concat([header, Buffer.alloc(pcmSamples * 2)]));
+
+        const pyCode = `
+import json, sys, types, importlib.util
+from pathlib import Path
+
+fake_np = types.ModuleType("numpy")
+fake_np.float32 = "f32"
+class _Arr:
+    def __init__(self, raw):
+        self.size = len(raw) // 4
+fake_np.frombuffer = lambda raw, dtype=None: _Arr(raw)
+sys.modules["numpy"] = fake_np
+
+fake_ct2 = types.ModuleType("ctranslate2")
+fake_ct2.get_cuda_device_count = lambda: 0
+sys.modules["ctranslate2"] = fake_ct2
+
+seen_kwargs = []
+class _Word:
+    def __init__(self, s, e, w, p):
+        self.start, self.end, self.word, self.probability = s, e, w, p
+class _RichSeg:
+    def __init__(self):
+        self.start, self.end = 0.2, 1.5
+        self.text = "Hello world"
+        self.no_speech_prob = 0.04
+        self.avg_logprob = -0.32
+        self.compression_ratio = 1.15
+        self.temperature = 0.0
+        self.words = [_Word(0.2, 0.8, "Hello", 0.94), _Word(0.9, 1.5, "world", 0.92)]
+class _BareSeg:
+    def __init__(self):
+        self.start, self.end = 0.2, 1.5
+        self.text = "Stub line"
+        self.no_speech_prob = 0.02
+        self.words = [_Word(0.2, 0.8, "Stub", 0.9)]
+class _Info:
+    def __init__(self, lang="en", lp=0.91):
+        self.language = lang
+        self.duration = 2.0
+        if lp is not None:
+            self.language_probability = lp
+class _FakeModel:
+    mode = "rich"
+    def __init__(self, *a, **kw): pass
+    def transcribe(self, samples, **kw):
+        seen_kwargs.append(kw)
+        if _FakeModel.mode == "rich":
+            return [_RichSeg()], _Info("en", 0.91)
+        return [_BareSeg()], _Info("en", None)
+
+fake_fw = types.ModuleType("faster_whisper")
+fake_fw.WhisperModel = _FakeModel
+sys.modules["faster_whisper"] = fake_fw
+fake_hf = types.ModuleType("huggingface_hub.errors")
+class _LocalErr(Exception): pass
+fake_hf.LocalEntryNotFoundError = _LocalErr
+sys.modules["huggingface_hub"] = types.ModuleType("huggingface_hub")
+sys.modules["huggingface_hub.errors"] = fake_hf
+
+spec = importlib.util.spec_from_file_location("gl", ${JSON.stringify(scriptPath)})
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+env = m._augmented_env()
+
+rich = m._transcribe_audio(Path(${JSON.stringify(wavPath)}), model_name="tiny", device="cpu", compute_type="int8", prompt="", env=env, total_duration=2.0)
+prompted = m._transcribe_audio(Path(${JSON.stringify(wavPath)}), model_name="tiny", device="cpu", compute_type="int8", prompt="Real lyric prompt", env=env, total_duration=2.0)
+_FakeModel.mode = "bare"
+bare = m._transcribe_audio(Path(${JSON.stringify(wavPath)}), model_name="tiny", device="cpu", compute_type="int8", prompt="", env=env, total_duration=2.0)
+print(json.dumps({"kwargs": seen_kwargs[0], "promptKwargs": seen_kwargs[1], "rich": rich, "bare": bare}))
+`;
+        const {stdout: pyOut} = await execFileAsync('python3', ['-c', pyCode], {timeout: 8000});
+        const pyData = JSON.parse(pyOut);
+        assert.equal(pyData.kwargs.vad_filter, false);
+        assert.equal(pyData.kwargs.language_detection_segments, 4);
+        assert.equal(pyData.kwargs.temperature, 0.0);
+        assert.equal(pyData.kwargs.max_new_tokens, 200);
+        assert.equal(pyData.promptKwargs.initial_prompt, 'Real lyric prompt');
+        assert.equal('max_new_tokens' in pyData.promptKwargs, false);
+        assert.equal(pyData.rich.language_probability, 0.91);
+        assert.equal(pyData.rich.segments[0].avg_logprob, -0.32);
+        assert.equal(pyData.rich.segments[0].compression_ratio, 1.15);
+        assert.equal(pyData.rich.segments[0].temperature, 0.0);
+        assert.equal('language_probability' in pyData.bare, false);
+        assert.equal('avg_logprob' in pyData.bare.segments[0], false);
+
+        // Verify GJS generators omit --prompt-file when plainLyrics is empty and pass it when provided.
+        const argvLog = path.join(tmp, 'argv-calls.jsonl');
+        const fakeCmd = path.join(tmp, 'fake-gen.py');
+        fs.writeFileSync(fakeCmd, `#!/usr/bin/env python3
+import json, pathlib, sys
+args = sys.argv[1:]
+with open(${JSON.stringify(argvLog)}, "a", encoding="utf-8") as fh:
+    fh.write(json.dumps(args) + "\\n")
+if "--whisper-model" in args:
+    print(json.dumps({"ok": True, "videoId": "v1", "quality": "standard", "duration": 10.0, "bpm": 120.0, "meter": [4, 4], "beats": [0], "downbeats": [0], "key": {"root": 0, "type": "major"}, "notes": [{"id": "n1", "start": 0.5, "end": 1.0, "midi": 60, "conf": 0.9, "voice": 0}], "chords": []}))
+else:
+    print(json.dumps({"ok": True, "language": "en", "language_probability": 0.25, "duration": 10.0, "device": "cpu", "segments": [
+        {"start": 1.0, "end": 2.0, "text": "Phantom phrase", "no_speech_prob": 0.65, "avg_logprob": -0.95, "words": [{"start": 1.0, "end": 2.0, "word": "Phantom", "probability": 0.4}]},
+    ]}))
+`, {mode: 0o755});
+        const driver = path.join(tmp, 'prompt-driver.js');
+        fs.writeFileSync(driver, `
+import GLib from 'gi://GLib';
+import {createLyricGenerator, validateGeneratorConfig} from ${JSON.stringify(`file://${path.join(root, 'service', 'lyric-generator.js')}`)};
+import {createScoreGenerator, validateScoreGeneratorConfig} from ${JSON.stringify(`file://${path.join(root, 'service', 'score-generator.js')}`)};
+
+const loop = new GLib.MainLoop(null, false);
+const lCfg = validateGeneratorConfig({command: [${JSON.stringify(fakeCmd)}]}, 's.json');
+const sCfg = validateScoreGeneratorConfig({command: [${JSON.stringify(fakeCmd)}]}, 's.json');
+const lGen = createLyricGenerator({config: lCfg, projectDir: ${JSON.stringify(root)}, runtimeDir: ${JSON.stringify(tmp)}, ytarchiveUrl: null, log: () => {}});
+const sGen = createScoreGenerator({config: sCfg, projectDir: ${JSON.stringify(root)}, runtimeDir: ${JSON.stringify(tmp)}, ytarchiveUrl: null, log: () => {}});
+const ident = {artist: 'Acoustic Duo', title: 'Quiet Guitar Piece', durationSeconds: 10};
+Promise.all([
+    lGen({videoId: 'v1', identity: ident, plainLyrics: '', force: true}).promise,
+    sGen({videoId: 'v1', identity: ident, plainLyrics: '', force: true}).promise,
+    lGen({videoId: 'v2', identity: ident, plainLyrics: 'Real line one\\nReal line two', force: true}).promise,
+    sGen({videoId: 'v2', identity: ident, plainLyrics: 'Real line one', force: true}).promise,
+]).then(results => {
+    print(JSON.stringify(results));
+    loop.quit();
+});
+loop.run();
+`);
+        const {stdout: gjsOut} = await execFileAsync('gjs', ['-m', driver], {timeout: 10_000});
+        const gjsRes = JSON.parse(gjsOut);
+        assert.equal(gjsRes[0].ok, false);
+        assert.equal(gjsRes[0].skip, true);
+        const calls = fs.readFileSync(argvLog, 'utf8').trim().split('\n').map(l => JSON.parse(l));
+        assert.equal(calls.length, 4);
+        assert.equal(calls[0].includes('--prompt-file'), false, 'lyric generator omits prompt without plainLyrics');
+        assert.equal(calls[1].includes('--prompt-file'), false, 'score generator omits prompt without plainLyrics');
+        assert.equal(calls[2].includes('--prompt-file'), true, 'lyric generator includes prompt with plainLyrics');
+        assert.equal(calls[3].includes('--prompt-file'), true, 'score generator includes prompt with plainLyrics');
+    } finally {
+        fs.rmSync(tmp, {recursive: true, force: true});
+    }
+});

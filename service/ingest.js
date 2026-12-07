@@ -50,6 +50,7 @@ export function buildVocalFusedCandidate({
     refCandidate = null,
     identity = null,
     duration = 0,
+    languageProbability = null,
     now,
     seq,
     generatedCandidateScore = 1000,
@@ -63,6 +64,7 @@ export function buildVocalFusedCandidate({
         duration: Number(duration) || Number(identity?.durationSeconds) || 0,
         plainLyrics: refPlain,
         referenceSyncedLyrics: refSynced,
+        languageProbability,
     });
     if (!built.ok || !built.lrc)
         return null;

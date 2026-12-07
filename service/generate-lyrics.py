@@ -392,19 +392,49 @@ def _emit_progress(done_sec: float, total_duration: float) -> None:
         _emit_stage(f"transcribe:{done}/{total}")
 
 
-def _emit_partial(segments: list[dict], range_start: float, range_end: float, total_duration: float) -> None:
-    print(
-        json.dumps(
-            {
-                "partial": True,
-                "range": [round(range_start, 3), round(range_end, 3)],
-                "duration": round(total_duration, 3),
-                "segments": segments,
-            },
-            ensure_ascii=False,
-        ),
-        flush=True,
+def _round_opt(value, digits: int = 4) -> float | None:
+    return round(float(value), digits) if value is not None else None
+
+
+def _info_language(info) -> tuple[str, float | None]:
+    return (
+        str(getattr(info, "language", "") or ""),
+        _round_opt(getattr(info, "language_probability", None)),
     )
+
+
+def _update_language_best(
+    cur_lang: str,
+    cur_lp: float | None,
+    cand_lang: str,
+    cand_lp: float | None,
+) -> tuple[str, float | None]:
+    norm_lp = _round_opt(cand_lp)
+    if not cur_lang or (norm_lp is not None and (cur_lp is None or norm_lp > cur_lp)):
+        return (cand_lang or cur_lang), (norm_lp if norm_lp is not None else cur_lp)
+    return cur_lang, cur_lp
+
+
+def _emit_partial(
+    segments: list[dict],
+    range_start: float,
+    range_end: float,
+    total_duration: float,
+    *,
+    language: str = "",
+    language_probability: float | None = None,
+) -> None:
+    payload: dict = {
+        "partial": True,
+        "range": [round(range_start, 3), round(range_end, 3)],
+        "duration": round(total_duration, 3),
+        "segments": segments,
+    }
+    if language:
+        payload["language"] = language
+    if language_probability is not None:
+        payload["language_probability"] = language_probability
+    print(json.dumps(payload, ensure_ascii=False), flush=True)
 
 
 def _plan_slices(total_duration: float, slice_seconds: float, start_at: float = 0.0) -> list[tuple[float, float]]:
@@ -442,6 +472,8 @@ def _collect_segments(
     stream_partials: bool = False,
     partial_first_step: float = _FIRST_PARTIAL_SECONDS,
     partial_step: float = _FIRST_SLICE_PARTIAL_STEP,
+    language: str = "",
+    language_probability: float | None = None,
 ) -> tuple[list[dict], float]:
     segments: list[dict] = []
     pending: list[dict] = []
@@ -462,19 +494,30 @@ def _collect_segments(
             )
         rel_end = float(seg.end or 0)
         end_sec = offset + rel_end
-        item = {
+        item: dict = {
             "start": round(offset + float(seg.start or 0), 3),
             "end": round(end_sec, 3),
             "text": str(seg.text or ""),
             "no_speech_prob": round(float(getattr(seg, "no_speech_prob", 0) or 0), 4),
             "words": words,
         }
+        for field in ("avg_logprob", "compression_ratio", "temperature"):
+            rounded = _round_opt(getattr(seg, field, None))
+            if rounded is not None:
+                item[field] = rounded
         segments.append(item)
         if stream_partials:
             pending.append(item)
             threshold = partial_first_step if not emitted_any else partial_step
             if end_sec - batch_start >= threshold and pending:
-                _emit_partial(pending, batch_start, end_sec, total_duration)
+                _emit_partial(
+                    pending,
+                    batch_start,
+                    end_sec,
+                    total_duration,
+                    language=language,
+                    language_probability=language_probability,
+                )
                 pending = []
                 batch_start = end_sec
                 emitted_any = True
@@ -483,7 +526,14 @@ def _collect_segments(
             last_progress = done_sec
             _emit_progress(done_sec, total_duration)
     if stream_partials and (pending or slice_end > batch_start + 0.1):
-        _emit_partial(pending, batch_start, max(slice_end, batch_start), total_duration)
+        _emit_partial(
+            pending,
+            batch_start,
+            max(slice_end, batch_start),
+            total_duration,
+            language=language,
+            language_probability=language_probability,
+        )
     return segments, last_progress
 
 
@@ -558,15 +608,19 @@ def _transcribe_audio(
         "vad_filter": False,
         "word_timestamps": True,
         "condition_on_previous_text": False,
+        "language_detection_segments": 4,
+        "temperature": 0.0,
     }
     if prompt:
         kwargs["initial_prompt"] = prompt[:700]
+    else:
+        kwargs["max_new_tokens"] = 200
 
     if not use_slices:
         samples = _decode_audio_16k(audio_path, env)
         raw_segments, info = model.transcribe(samples, **kwargs)
         duration = round(float(getattr(info, "duration", 0) or effective_total or 0), 3)
-        language = str(getattr(info, "language", "") or "")
+        language, language_probability = _info_language(info)
         segments, _last = _collect_segments(
             raw_segments,
             offset=0.0,
@@ -577,18 +631,24 @@ def _transcribe_audio(
             stream_partials=stream_partials and duration >= _PROGRESS_MIN_DURATION,
             partial_first_step=_FIRST_PARTIAL_SECONDS,
             partial_step=_FIRST_SLICE_PARTIAL_STEP,
+            language=language,
+            language_probability=language_probability,
         )
         del raw_segments, samples, model
-        return {
+        result: dict = {
             "ok": True,
             "language": language,
             "duration": duration,
             "device": chosen_device,
             "segments": segments,
         }
+        if language_probability is not None:
+            result["language_probability"] = language_probability
+        return result
 
     all_segments: list[dict] = []
     language = ""
+    best_lang_prob: float | None = None
     yielded = False
     last_progress = completed_before
     next_slice_idx = start_idx
@@ -608,8 +668,8 @@ def _transcribe_audio(
                 continue
             actual_slice_dur = samples.size / 16000.0
             raw_segments, info = model.transcribe(samples, **kwargs)
-            if not language:
-                language = str(getattr(info, "language", "") or "")
+            slice_lang, slice_lp = _info_language(info)
+            language, best_lang_prob = _update_language_best(language, best_lang_prob, slice_lang, slice_lp)
             is_playhead_slice = idx == 0
             chunk_segments, last_progress = _collect_segments(
                 raw_segments,
@@ -621,6 +681,8 @@ def _transcribe_audio(
                 stream_partials=stream_partials,
                 partial_first_step=_FIRST_PARTIAL_SECONDS if is_playhead_slice else s_dur,
                 partial_step=_FIRST_SLICE_PARTIAL_STEP if is_playhead_slice else s_dur,
+                language=slice_lang,
+                language_probability=slice_lp,
             )
             all_segments.extend(chunk_segments)
             del raw_segments, samples
@@ -642,8 +704,8 @@ def _transcribe_audio(
                 break
             actual_slice_dur = samples.size / 16000.0
             raw_segments, info = model.transcribe(samples, **kwargs)
-            if not language:
-                language = str(getattr(info, "language", "") or "")
+            slice_lang, slice_lp = _info_language(info)
+            language, best_lang_prob = _update_language_best(language, best_lang_prob, slice_lang, slice_lp)
             chunk_segments, last_progress = _collect_segments(
                 raw_segments,
                 offset=offset,
@@ -652,6 +714,8 @@ def _transcribe_audio(
                 total_duration=effective_total,
                 last_progress=last_progress,
                 stream_partials=stream_partials,
+                language=slice_lang,
+                language_probability=slice_lp,
             )
             all_segments.extend(chunk_segments)
             del raw_segments, samples
@@ -668,7 +732,7 @@ def _transcribe_audio(
         all_segments.sort(key=lambda seg: (seg.get("start", 0.0), seg.get("end", 0.0)))
 
     del model
-    return {
+    result = {
         "ok": True,
         "yielded": yielded,
         "nextSliceIndex": next_slice_idx,
@@ -679,6 +743,9 @@ def _transcribe_audio(
         "device": chosen_device,
         "segments": all_segments,
     }
+    if best_lang_prob is not None:
+        result["language_probability"] = best_lang_prob
+    return result
 
 
 def _run_with_gpu_gate(
@@ -705,6 +772,7 @@ def _run_with_gpu_gate(
     completed_sec = 0.0
     all_segments: list[dict] = []
     language = ""
+    language_probability: float | None = None
     device = ""
     final_duration = duration
 
@@ -835,8 +903,12 @@ def _run_with_gpu_gate(
         if not chunk.get("ok"):
             return chunk
         all_segments.extend(chunk.get("segments") or [])
-        if not language and chunk.get("language"):
-            language = str(chunk["language"])
+        language, language_probability = _update_language_best(
+            language,
+            language_probability,
+            str(chunk.get("language") or ""),
+            chunk.get("language_probability"),
+        )
         if not device and chunk.get("device"):
             device = str(chunk["device"])
         if chunk.get("duration"):
@@ -858,13 +930,16 @@ def _run_with_gpu_gate(
         break
 
     all_segments.sort(key=lambda seg: (seg.get("start", 0.0), seg.get("end", 0.0)))
-    return {
+    result: dict = {
         "ok": True,
         "language": language,
         "duration": round(final_duration, 3),
         "device": device,
         "segments": all_segments,
     }
+    if language_probability is not None:
+        result["language_probability"] = language_probability
+    return result
 
 
 def _read_prompt(path: str | None) -> str:

@@ -1218,4 +1218,45 @@ test('preloaded next videos re-rank from cache once exact playback duration arri
     assert.equal(h.logs.length, logsBefore);
 });
 
+test('skipping re-generation on no-vocals removes stale generated candidate and clears chosenId', async () => {
+    let finish;
+    const h = harness({
+        answers: {'Band|Song One': []},
+        generate: () => ({
+            promise: new Promise(resolve => { finish = resolve; }),
+            cancel: () => {},
+        }),
+    });
+
+    h.report(7, {sampledAt: h.now, media: media('v10'), metadata: metadata('v10')});
+    await h.flush();
+    assert.equal(h.lastState().lyrics, 'generating');
+
+    finish({
+        ok: true,
+        mode: 'transcribed',
+        lrc: '[00:02.00] Stale phantom line\n[00:06.00] Second line\n',
+        plainText: 'Stale phantom line\nSecond line',
+        duration: 200,
+        lineCount: 2,
+    });
+    await h.flush();
+    assert.equal(h.lastState().lyrics, 'timed');
+    assert.ok(h.lastState().candidates.some(c => c.generated));
+
+    // Re-running generation and skipping as no-vocals strips the stale generated candidate.
+    assert.deepEqual(h.core.command({op: 'generateFromScratch'}), {ok: true});
+    const updatedBefore = h.updatedVideos.length;
+    finish({ok: false, skip: true, error: 'No sung vocals found in audio'});
+    await h.flush();
+
+    const savedRec = h.saved.videos.get('v10');
+    assert.equal(savedRec.candidates.some(c => c.generated), false);
+    assert.equal(savedRec.chosenId, null);
+    assert.equal(savedRec.generated.status, 'skipped');
+    assert.equal(h.lastState().lyrics, 'none');
+    assert.equal(h.lastLine().text, '');
+    assert.ok(h.updatedVideos.length > updatedBefore);
+});
+
 

@@ -34,16 +34,86 @@ const HALLUCINATION_EXACT = new Set([
     'like share and subscribe', 'dont forget to subscribe',
     'see you in the next video', 'see you next time', 'bye', 'goodbye',
     'music', 'instrumental', 'applause', 'laughter', 'singing',
+    'music and lyrics by', 'lyrics by', 'closed captions by',
+    'norsk tekst', 'takk for at du sa', 'takk for at du sa med',
+    'merci d avoir regarde', 'merci davoir regarde', 'gracias por ver',
+    'vielen dank furs zuschauen', 'grazie per la visione', 'bedankt voor het kijken',
+    'obrigado por assistir', 'tack for att du tittade', 'izlediginiz icin tesekkurler',
     'amara org', 'subtitles by the amara org community',
     'captioned by', 'transcribed by', 'subtitled by',
     'mbc', 'sbs', 'kbs',
 ]);
 
-const HALLUCINATION_PREFIX = /^(?:subtitles? by|captions? by|transcribed by|translated by|synced by|corrected by|www\.|https?:)/iu;
+const HALLUCINATION_PREFIX = /^(?:subtitles? by|captions? by|closed captions? by|transcribed by|translated by|synced by|corrected by|www\.|https?:)/iu;
+const HALLUCINATION_NORM_LATIN_PREFIX = /^(?:subtitles? by|captions? by|closed captions? by|transcribed by|translated by|synced by|corrected by|music and lyrics by|lyrics by|sous titr(?:age|es?)|teksting av|norsk tekst|takk for at du sa|undertekster av|textning av|tack for att du tittade|merci d ?avoir regarde|gracias por ver|vielen dank furs zuschauen|sottotitoli creati|grazie per la visione|ondertiteling door|bedankt voor het kijken|obrigado por assistir|napisy stworzone przez|izlediginiz icin tesekkurler|subtitulos por|untertitel von|legendas por)\b/iu;
+const HALLUCINATION_CYRILLIC_PREFIX = /^(?:субтитры (?:создавал|сделал|подготовил)|редактор субтитров|спасибо за просмотр)(?=$|\s)/iu;
+const HALLUCINATION_CJK_PREFIX = /^(?:ご視聴ありがとう|チャンネル登録|字幕提供|谢谢观看|感谢观看|字幕由|구독과 좋아요|시청해\s*주셔서\s*감사합니다)/u;
+const HALLUCINATION_NORM_CONTAINS = /\b(?:amara org|societe radio canada|dimatorzok|sous titrage st)\b/iu;
 
 // CJK ideographs, Hiragana, Katakana, Hangul syllables: split individually
 // because ASR and published lyrics often place spaces differently.
 const CJK_CHAR = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+
+// CJK (Han + Kana) counts as one family because real Japanese mixes all three;
+// Latin is omitted so bilingual tokens like "Tシャツ" stay valid.
+const NON_LATIN_SCRIPT_FAMILIES = [
+    /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u,
+    /\p{Script=Hangul}/u,
+    /\p{Script=Cyrillic}/u,
+    /\p{Script=Greek}/u,
+    /\p{Script=Arabic}/u,
+    /\p{Script=Hebrew}/u,
+    /\p{Script=Devanagari}/u,
+    /\p{Script=Bengali}/u,
+    /\p{Script=Gurmukhi}/u,
+    /\p{Script=Gujarati}/u,
+    /\p{Script=Oriya}/u,
+    /\p{Script=Tamil}/u,
+    /\p{Script=Telugu}/u,
+    /\p{Script=Kannada}/u,
+    /\p{Script=Malayalam}/u,
+    /\p{Script=Sinhala}/u,
+    /\p{Script=Thai}/u,
+    /\p{Script=Lao}/u,
+    /\p{Script=Tibetan}/u,
+    /\p{Script=Myanmar}/u,
+    /\p{Script=Khmer}/u,
+    /\p{Script=Georgian}/u,
+    /\p{Script=Armenian}/u,
+    /\p{Script=Ethiopic}/u,
+];
+
+function median(nums) {
+    if (!nums.length)
+        return null;
+    const sorted = [...nums].sort((a, b) => a - b);
+    const mid = Math.floor(sorted.length / 2);
+    return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+function hasMojibakeOrBrokenScript(text) {
+    if (/[\uFFFD\p{Co}\p{Cn}]/u.test(text))
+        return true;
+    for (const token of text.split(/\s+/u)) {
+        if (!token)
+            continue;
+        const chars = [...token];
+        if (chars.length >= 8) {
+            const combiningCount = chars.reduce((n, c) => n + (/\p{M}/u.test(c) ? 1 : 0), 0);
+            if (combiningCount / chars.length > 0.55)
+                return true;
+        }
+        let nonLatinFamilies = 0;
+        for (const family of NON_LATIN_SCRIPT_FAMILIES) {
+            if (family.test(token)) {
+                nonLatinFamilies++;
+                if (nonLatinFamilies >= 2)
+                    return true;
+            }
+        }
+    }
+    return false;
+}
 
 export function formatLrcTimestamp(seconds) {
     const clamped = Math.max(0, Number.isFinite(seconds) ? seconds : 0);
@@ -99,19 +169,41 @@ function cleanDisplayText(text) {
 }
 
 function isHallucinationSegment(segment, cleanText) {
-    if (!cleanText)
+    if (!cleanText || hasMojibakeOrBrokenScript(cleanText))
         return true;
     const norm = normalizedPhrase(cleanText);
     if (!norm)
         return true;
-    if (HALLUCINATION_EXACT.has(norm) || HALLUCINATION_PREFIX.test(cleanText))
+    if (HALLUCINATION_EXACT.has(norm)
+        || HALLUCINATION_PREFIX.test(cleanText)
+        || HALLUCINATION_NORM_LATIN_PREFIX.test(norm)
+        || HALLUCINATION_CYRILLIC_PREFIX.test(norm)
+        || HALLUCINATION_NORM_CONTAINS.test(norm)
+        || HALLUCINATION_CJK_PREFIX.test(cleanText)) {
         return true;
+    }
     const noSpeech = Number(segment.no_speech_prob ?? 0);
+    const avgLogprob = typeof segment.avg_logprob === 'number' && Number.isFinite(segment.avg_logprob)
+        ? segment.avg_logprob
+        : null;
+    const compressionRatio = typeof segment.compression_ratio === 'number' && Number.isFinite(segment.compression_ratio)
+        ? segment.compression_ratio
+        : null;
     const words = Array.isArray(segment.words) ? segment.words : [];
     const avgProb = words.length
         ? words.reduce((sum, w) => sum + Number(w.probability ?? 0.5), 0) / words.length
         : 0.5;
+    if (compressionRatio !== null && compressionRatio >= 2.4)
+        return true;
+    if (avgLogprob !== null && avgLogprob <= -1.0)
+        return true;
+    if (avgLogprob !== null && avgLogprob <= -0.80 && avgProb < 0.65)
+        return true;
     if (noSpeech >= 0.85 && avgProb < 0.4)
+        return true;
+    if (noSpeech >= 0.70 && avgProb < 0.60)
+        return true;
+    if (words.length >= 2 && avgProb < 0.42)
         return true;
     // Whisper frequently hallucinates bare "you" on quiet instrumentals.
     if (norm === 'you' && (noSpeech >= 0.45 || avgProb < 0.55))
@@ -171,6 +263,7 @@ export function extractTimedWords(segments) {
         }
 
         const segWords = [];
+        const explicitWordProbs = [];
         const rawWords = Array.isArray(seg.words) && seg.words.length ? seg.words : null;
         if (rawWords) {
             for (const rw of rawWords) {
@@ -182,7 +275,10 @@ export function extractTimedWords(segments) {
                     continue;
                 const wStart = Math.max(0, Number.isFinite(Number(rw.start)) ? Number(rw.start) : start);
                 const wEnd = Math.max(wStart, Number.isFinite(Number(rw.end)) ? Number(rw.end) : wStart);
-                const prob = Number.isFinite(Number(rw.probability)) ? Number(rw.probability) : 0.6;
+                const hasRawProb = rw.probability !== null && rw.probability !== undefined && Number.isFinite(Number(rw.probability));
+                const prob = hasRawProb ? Number(rw.probability) : 0.6;
+                if (hasRawProb)
+                    explicitWordProbs.push(prob);
                 const step = tokens.length > 1 ? (wEnd - wStart) / tokens.length : 0;
                 for (let k = 0; k < tokens.length; k++) {
                     const entry = {
@@ -217,8 +313,12 @@ export function extractTimedWords(segments) {
                 });
             });
         }
-        if (segWords.length)
-            cleanSegments.push({start, end, text, words: segWords});
+        if (segWords.length) {
+            const avgLogprob = typeof seg.avg_logprob === 'number' && Number.isFinite(seg.avg_logprob)
+                ? seg.avg_logprob
+                : null;
+            cleanSegments.push({start, end, text, words: segWords, avgLogprob, explicitWordProbs});
+        }
     }
 
     // Enforce monotonic timestamps across all extracted words.
@@ -791,9 +891,24 @@ function splitChunkIntoLines(wordGroup) {
  * @returns {{ok: true, mode: 'transcribed', lrc: string, plainText: string, lineCount: number}
  *          |{ok: false, reason: string}}
  */
-export function buildTranscribedLyrics(segments, durationSeconds = 0) {
+export function buildTranscribedLyrics(segments, durationSeconds = 0, options = {}) {
     const {segments: cleanSegments} = extractTimedWords(segments);
     if (!cleanSegments.length)
+        return {ok: false, reason: 'no-vocals'};
+
+    const languageProbability = typeof options?.languageProbability === 'number' && Number.isFinite(options.languageProbability)
+        ? options.languageProbability
+        : null;
+    const medianLogProb = median(cleanSegments.map(s => s.avgLogprob).filter(v => v !== null));
+    const medianWordProb = median(cleanSegments.flatMap(s => s.explicitWordProbs ?? []));
+    if (languageProbability !== null && languageProbability < 0.45) {
+        const strongLaterVocals = cleanSegments.length >= 3
+            && (medianLogProb === null || medianLogProb >= -0.72)
+            && (medianWordProb === null || medianWordProb >= 0.72);
+        if (!strongLaterVocals)
+            return {ok: false, reason: 'no-vocals'};
+    }
+    if (medianLogProb !== null && medianLogProb <= -0.85 && (medianWordProb === null || medianWordProb < 0.65))
         return {ok: false, reason: 'no-vocals'};
 
     const rawLines = [];
@@ -855,7 +970,13 @@ export function buildTranscribedLyrics(segments, durationSeconds = 0) {
  * Top-level entry point: aligns plain or synced reference lyrics when available
  * and well-matched, otherwise builds singable timed lines directly from Whisper.
  */
-export function generateLrcFromTranscript({segments, duration = 0, plainLyrics = '', referenceSyncedLyrics = ''}) {
+export function generateLrcFromTranscript({
+    segments,
+    duration = 0,
+    plainLyrics = '',
+    referenceSyncedLyrics = '',
+    languageProbability = null,
+}) {
     const trimmedSynced = String(referenceSyncedLyrics ?? '').trim();
     const trimmedPlain = String(plainLyrics ?? '').trim();
     if (trimmedSynced || trimmedPlain) {
@@ -863,5 +984,5 @@ export function generateLrcFromTranscript({segments, duration = 0, plainLyrics =
         if (aligned.ok)
             return aligned;
     }
-    return buildTranscribedLyrics(segments, duration);
+    return buildTranscribedLyrics(segments, duration, {languageProbability});
 }

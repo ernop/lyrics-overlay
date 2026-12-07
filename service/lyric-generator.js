@@ -146,8 +146,7 @@ export function createLyricGenerator({config, projectDir, runtimeDir, ytarchiveU
         if (config.gpuGate)
             argv.push('--gpu-gate-json', JSON.stringify(config.gpuGate));
 
-        const promptText = String(plainLyrics ?? '').trim() ||
-            [identity?.artist, identity?.title || identity?.videoTitle].filter(Boolean).join(' - ');
+        const promptText = String(plainLyrics ?? '').trim();
         if (promptText) {
             promptPath = GLib.build_filenamev([runtimeDir, `prompt-${videoId}-${++runSeq}.txt`]);
             GLib.file_set_contents_full(
@@ -174,6 +173,7 @@ export function createLyricGenerator({config, projectDir, runtimeDir, ytarchiveU
                 const stderrReader = new Gio.DataInputStream({base_stream: stderrPipe});
                 const stderrErrors = [];
                 const partialSegments = [];
+                let bestPartialLangProb = null;
                 let coveredRanges = [];
                 let payload = null;
                 let badStdout = false;
@@ -217,6 +217,11 @@ export function createLyricGenerator({config, projectDir, runtimeDir, ytarchiveU
                         if (parsed?.partial) {
                             if (cancelled || !onPartial)
                                 continue;
+                            if (typeof parsed.language_probability === 'number' && Number.isFinite(parsed.language_probability)) {
+                                bestPartialLangProb = bestPartialLangProb === null
+                                    ? parsed.language_probability
+                                    : Math.max(bestPartialLangProb, parsed.language_probability);
+                            }
                             if (Array.isArray(parsed.segments) && parsed.segments.length)
                                 partialSegments.push(...parsed.segments);
                             if (Array.isArray(parsed.range) && parsed.range.length === 2)
@@ -224,7 +229,7 @@ export function createLyricGenerator({config, projectDir, runtimeDir, ytarchiveU
                             if (partialSegments.length) {
                                 const ordered = [...partialSegments].sort((a, b) => (a.start - b.start) || (a.end - b.end));
                                 const totalDuration = Number(parsed.duration) || identity?.durationSeconds || 0;
-                                const built = buildTranscribedLyrics(ordered, totalDuration);
+                                const built = buildTranscribedLyrics(ordered, totalDuration, {languageProbability: bestPartialLangProb});
                                 if (built.ok) {
                                     onPartial({
                                         lrc: built.lrc,
@@ -268,6 +273,7 @@ export function createLyricGenerator({config, projectDir, runtimeDir, ytarchiveU
                     segments: payload.segments,
                     duration: Number(payload.duration) || identity?.durationSeconds || 0,
                     plainLyrics: plainLyrics ?? '',
+                    languageProbability: payload.language_probability ?? null,
                 });
                 if (!built.ok) {
                     return {

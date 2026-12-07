@@ -688,16 +688,16 @@ def _transcribe_lead_words(
     whisper_model: str,
     device: str,
     initial_prompt: str = "",
-) -> tuple[list[dict], list[dict], str]:
+) -> tuple[list[dict], list[dict], str, float | None]:
     from faster_whisper import WhisperModel
     from huggingface_hub.errors import LocalEntryNotFoundError
 
     _activate_cuda_libraries()
     samples = _decode_mono_float32(lead_wav, env, 16000)
     if samples.size == 0:
-        return [], [], ""
+        return [], [], "", None
 
-    def _run_whisper(dev: str, ctype: str) -> tuple[list[dict], list[dict], str]:
+    def _run_whisper(dev: str, ctype: str) -> tuple[list[dict], list[dict], str, float | None]:
         try:
             model = WhisperModel(whisper_model, device=dev, compute_type=ctype, local_files_only=True)
         except LocalEntryNotFoundError:
@@ -708,9 +708,13 @@ def _transcribe_lead_words(
                 "vad_filter": True,
                 "beam_size": 5,
                 "condition_on_previous_text": False,
+                "language_detection_segments": 4,
+                "temperature": 0.0,
             }
             if initial_prompt:
                 kwargs["initial_prompt"] = initial_prompt
+            else:
+                kwargs["max_new_tokens"] = 200
             segments_iter, info = model.transcribe(samples, **kwargs)
             flat_words: list[dict] = []
             rich_segments: list[dict] = []
@@ -727,16 +731,21 @@ def _transcribe_lead_words(
                     seg_words.append({"start": w_start, "end": w_end, "word": text, "probability": prob})
                 seg_text = str(getattr(seg, "text", "") or "").strip()
                 if seg_text or seg_words:
-                    rich_segments.append(
-                        {
-                            "start": round(float(seg.start or 0.0), 3),
-                            "end": round(float(seg.end or seg.start or 0.0), 3),
-                            "text": seg_text,
-                            "no_speech_prob": round(float(getattr(seg, "no_speech_prob", 0.0) or 0.0), 3),
-                            "words": seg_words,
-                        }
-                    )
-            return flat_words, rich_segments, str(getattr(info, "language", "") or "")
+                    seg_item: dict = {
+                        "start": round(float(seg.start or 0.0), 3),
+                        "end": round(float(seg.end or seg.start or 0.0), 3),
+                        "text": seg_text,
+                        "no_speech_prob": round(float(getattr(seg, "no_speech_prob", 0.0) or 0.0), 3),
+                        "words": seg_words,
+                    }
+                    for field in ("avg_logprob", "compression_ratio", "temperature"):
+                        val = getattr(seg, field, None)
+                        if val is not None:
+                            seg_item[field] = round(float(val), 4)
+                    rich_segments.append(seg_item)
+            raw_lp = getattr(info, "language_probability", None)
+            lang_prob = round(float(raw_lp), 4) if raw_lp is not None else None
+            return flat_words, rich_segments, str(getattr(info, "language", "") or ""), lang_prob
         finally:
             del model
             _release_gpu()
@@ -1517,7 +1526,7 @@ def _analyze_audio(
         # 3. Clean word timestamps + full transcript segments + language detection on isolated lead vocal
         _emit_stage("words")
         ts = time.monotonic()
-        words, segments, language = _transcribe_lead_words(
+        words, segments, language, language_prob = _transcribe_lead_words(
             lead_wav,
             env,
             whisper_model=whisper_model,
@@ -1588,6 +1597,7 @@ def _analyze_audio(
         "medianMidi": median_midi,
         "voiceCount": voice_count,
         "language": language,
+        **({"language_probability": language_prob} if language_prob is not None else {}),
         "beats": beats,
         "downbeats": downbeats,
         "chords": chords,

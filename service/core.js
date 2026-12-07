@@ -1627,8 +1627,21 @@ export class LyricsCore {
         if (!result?.ok || !result.lrc) {
             const status = result?.skip ? 'skipped' : 'error';
             const error = String(result?.error || 'Could not generate timed lyrics');
+            let removedStale = false;
+            if (result?.skip) {
+                const staleIds = new Set(record.candidates.filter(c => c.generated).map(c => c.id));
+                if (staleIds.size) {
+                    removedStale = true;
+                    record.candidates = record.candidates.filter(c => !staleIds.has(c.id));
+                    record.rejectedIds = (record.rejectedIds ?? []).filter(id => !staleIds.has(id));
+                    if (staleIds.has(record.chosenId))
+                        record.chosenId = null;
+                }
+            }
             record.generated = {version: GENERATE_VERSION, status, mode: null, at: now, error, candidateId: null};
             store.saveVideo(record);
+            if (removedStale)
+                this._deps.emit.videoUpdated?.(videoId);
             log(`generate ${videoId}: ${status} (${error}), ${elapsedMs} ms`);
             this._refresh();
             return;
@@ -1860,6 +1873,7 @@ export class LyricsCore {
                 refCandidate,
                 identity,
                 duration: record.duration,
+                languageProbability: result.language_probability ?? null,
                 now,
                 seq: ++this._generateSeq,
                 generatedCandidateScore: GENERATED_CANDIDATE_SCORE,

@@ -460,11 +460,21 @@ Active only when `lyricsGenerator` is configured in `settings.json`
   `plainLyrics` onto Whisper's word timestamps with monotone semi-global
   DP (`mode: 'aligned'`, falling back to hallucination-filtered
   `mode: 'transcribed'` when no plain lyrics exist or coverage < 0.18),
-  adding blank LRC markers for instrumental gaps >= 4.5 s. The resulting
-  candidate (`id: 'gen:<mode>:<seq>'`, `generatedMode: 'aligned' |
-  'transcribed'`) is persisted in `videos/<id>.json`, immediately replaces
-  the status pill on screen, and is handed to ytarchive by `ArchiveSync`
-  through the same `lyricsKey` flow as LRCLIB lyrics.
+  adding blank LRC markers for instrumental gaps >= 4.5 s. Both
+  `service/generate-lyrics.py` (`vad_filter=False`, so Silero VAD never
+  clips real singing over instruments) and `service/generate-score.py`
+  use `language_detection_segments=4`, `temperature=0.0` (with
+  `max_new_tokens=200` when unprompted), prompt Whisper only when real
+  `plainLyrics` exist (never raw `Artist - Title`), and emit `language_probability`, `avg_logprob`,
+  `compression_ratio`, and `temperature` so `shared/lyric-align.js` can
+  filter low-confidence segments, multilingual subtitle credits, and
+  mixed-script/unassigned BPE mojibake, and return `no-vocals` on
+  vocal-free instrumentals (which also clears any stale `generated`
+  candidate). The resulting candidate (`id: 'gen:<mode>:<seq>'`,
+  `generatedMode: 'aligned' | 'transcribed'`) is persisted in
+  `videos/<id>.json`, immediately replaces the status pill on screen, and
+  is handed to ytarchive by `ArchiveSync` through the same `lyricsKey`
+  flow as LRCLIB lyrics.
 - **Full lyrics endpoint and anonymous LRCLIB publishing**: `GET /api/lyrics`
   returns the active song's full structured lyric set (`lines` with
   effective offset-adjusted times and cached furigana segments,

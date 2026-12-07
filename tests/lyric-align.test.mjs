@@ -249,3 +249,161 @@ test('buildTranscribedLyrics splits long single unspaced CJK and Latin tokens wi
     assert.ok(rejoined.includes(longJapanese), 'full Japanese phrase preserved across split lines');
     assert.ok(rejoined.includes(longLatin), 'full Latin token preserved across split lines');
 });
+
+test('buildTranscribedLyrics rejects low-confidence instrumental hallucinations via language_probability, avg_logprob, compression_ratio, mojibake, and multilingual credits', () => {
+    // Low language_probability + low avg_logprob/word probabilities (instrumental guitar hallucination pattern).
+    const instrumentalResult = generateLrcFromTranscript({
+        duration: 180,
+        languageProbability: 0.32,
+        segments: [
+            {
+                start: 3.0,
+                end: 9.0,
+                text: 'Synthetic low-confidence phrase one',
+                no_speech_prob: 0.67,
+                avg_logprob: -0.96,
+                compression_ratio: 1.4,
+                words: [
+                    {start: 3.0, end: 5.0, word: 'Synthetic', probability: 0.51},
+                    {start: 5.2, end: 7.0, word: 'phrase', probability: 0.53},
+                    {start: 7.2, end: 9.0, word: 'one', probability: 0.54},
+                ],
+            },
+            {
+                start: 15.0,
+                end: 21.0,
+                text: 'Another doubtful phantom line',
+                no_speech_prob: 0.68,
+                avg_logprob: -0.95,
+                compression_ratio: 1.5,
+                words: [
+                    {start: 15.0, end: 17.0, word: 'Another', probability: 0.52},
+                    {start: 17.2, end: 21.0, word: 'line', probability: 0.50},
+                ],
+            },
+        ],
+    });
+    assert.equal(instrumentalResult.ok, false);
+    assert.equal(instrumentalResult.reason, 'no-vocals');
+
+    // Individual hallucinated segments are filtered while real lines (including bilingual "Tシャツ") survive.
+    const mixed = buildTranscribedLyrics([
+        {start: 1.0, end: 3.0, text: 'Sous -titrage Société Radio -Canada', no_speech_prob: 0.1},
+        {start: 4.0, end: 6.0, text: 'Субтитры создавал TestEditor', no_speech_prob: 0.1},
+        {start: 7.0, end: 9.0, text: 'Music and lyrics by', no_speech_prob: 0.1},
+        {start: 9.2, end: 9.4, text: 'Teksting av TestName', no_speech_prob: 0.1},
+        {start: 9.5, end: 9.7, text: 'Norsk tekst', no_speech_prob: 0.1},
+        {start: 9.8, end: 9.9, text: 'Takk for at du så med.', no_speech_prob: 0.1},
+        {start: 10.0, end: 12.0, text: 'Broken \u0ef5 symbol', no_speech_prob: 0.05},
+        {start: 13.0, end: 15.0, text: 'ത്ത്ത്തുൾൽງൽງൽຂ', no_speech_prob: 0.05},
+        {start: 16.0, end: 18.0, text: 'High compression phrase', no_speech_prob: 0.05, compression_ratio: 2.5},
+        {start: 19.0, end: 21.0, text: 'Deep noise guess', no_speech_prob: 0.1, avg_logprob: -1.05},
+        {
+            start: 24.0,
+            end: 26.2,
+            text: 'Wear your white Tシャツ tonight',
+            no_speech_prob: 0.04,
+            avg_logprob: -0.35,
+            words: [
+                {start: 24.0, end: 24.3, word: 'Wear', probability: 0.94},
+                {start: 24.35, end: 24.65, word: 'your', probability: 0.95},
+                {start: 24.7, end: 25.0, word: 'white', probability: 0.96},
+                {start: 25.05, end: 25.45, word: 'Tシャツ', probability: 0.91},
+                {start: 25.5, end: 26.2, word: 'tonight', probability: 0.95},
+            ],
+        },
+        {
+            start: 30.0,
+            end: 32.5,
+            text: 'Hello 世界 from the stage',
+            no_speech_prob: 0.05,
+            avg_logprob: -0.32,
+            words: [
+                {start: 30.0, end: 30.35, word: 'Hello', probability: 0.96},
+                {start: 30.4, end: 30.75, word: '世界', probability: 0.93},
+                {start: 30.8, end: 31.15, word: 'from', probability: 0.94},
+                {start: 31.2, end: 31.5, word: 'the', probability: 0.95},
+                {start: 31.55, end: 32.5, word: 'stage', probability: 0.95},
+            ],
+        },
+    ], 45, {languageProbability: 0.85});
+    assert.equal(mixed.ok, true);
+    const survived = parseSyncedLyrics(mixed.lrc).filter(l => l.text).map(l => l.text);
+    assert.deepEqual(survived, [
+        'Wear your white Tシャツ tonight',
+        'Hello 世界 from the stage',
+    ]);
+});
+
+test('buildTranscribedLyrics preserves real singing after long intro and reverberant choir singing', () => {
+    const delayedVocals = buildTranscribedLyrics([
+        {
+            start: 65.0,
+            end: 69.0,
+            text: 'Cold wind blows across the hill',
+            no_speech_prob: 0.25,
+            avg_logprob: -0.45,
+            words: [
+                {start: 65.0, end: 66.0, word: 'Cold', probability: 0.88},
+                {start: 66.1, end: 67.0, word: 'wind', probability: 0.90},
+                {start: 67.1, end: 68.0, word: 'across', probability: 0.87},
+                {start: 68.1, end: 69.0, word: 'hill', probability: 0.89},
+            ],
+        },
+        {
+            start: 71.0,
+            end: 75.0,
+            text: ' Lanterns glow along the bay',
+            no_speech_prob: 0.22,
+            avg_logprob: -0.42,
+            words: [
+                {start: 71.0, end: 72.0, word: 'Lanterns', probability: 0.91},
+                {start: 72.1, end: 73.0, word: 'glow', probability: 0.89},
+                {start: 73.1, end: 75.0, word: 'bay', probability: 0.88},
+            ],
+        },
+        {
+            start: 77.0,
+            end: 81.0,
+            text: 'Waves are calling us to stay',
+            no_speech_prob: 0.20,
+            avg_logprob: -0.40,
+            words: [
+                {start: 77.0, end: 78.0, word: 'Waves', probability: 0.92},
+                {start: 78.1, end: 79.5, word: 'calling', probability: 0.90},
+                {start: 79.6, end: 81.0, word: 'stay', probability: 0.91},
+            ],
+        },
+    ], 120, {languageProbability: 0.35});
+    assert.equal(delayedVocals.ok, true);
+    assert.equal(parseSyncedLyrics(delayedVocals.lrc).filter(l => l.text).length, 3);
+
+    const choir = buildTranscribedLyrics([
+        {
+            start: 5.0,
+            end: 10.0,
+            text: 'Voices rise in evening prayer',
+            no_speech_prob: 0.68,
+            avg_logprob: -0.64,
+            words: [
+                {start: 5.0, end: 6.5, word: 'Voices', probability: 0.82},
+                {start: 6.6, end: 8.0, word: 'rise', probability: 0.84},
+                {start: 8.1, end: 10.0, word: 'prayer', probability: 0.80},
+            ],
+        },
+        {
+            start: 12.0,
+            end: 17.0,
+            text: 'Echoes fill the vaulted hall',
+            no_speech_prob: 0.66,
+            avg_logprob: -0.61,
+            words: [
+                {start: 12.0, end: 13.5, word: 'Echoes', probability: 0.83},
+                {start: 13.6, end: 15.0, word: 'fill', probability: 0.81},
+                {start: 15.1, end: 17.0, word: 'hall', probability: 0.85},
+            ],
+        },
+    ], 90, {languageProbability: 0.75});
+    assert.equal(choir.ok, true);
+    assert.equal(parseSyncedLyrics(choir.lrc).filter(l => l.text).length, 2);
+});

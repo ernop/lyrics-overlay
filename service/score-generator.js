@@ -127,8 +127,7 @@ export function createScoreGenerator({config, projectDir, runtimeDir = null, yta
             argv.push('--gpu-gate-json', JSON.stringify(gate));
         }
 
-        const promptText = String(plainLyrics ?? '').trim()
-            || [identity?.artist, identity?.title || identity?.videoTitle].filter(Boolean).join(' - ');
+        const promptText = String(plainLyrics ?? '').trim();
         if (promptText) {
             GLib.mkdir_with_parents(promptDir, 0o700);
             promptPath = GLib.build_filenamev([promptDir, `score-prompt-${videoId}-${++runSeq}.txt`]);
