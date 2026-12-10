@@ -14,7 +14,7 @@ import {buildLeadSheet, sampleLeadSheetForPreview} from '/shared/lead-sheet-engr
 import {CHORD_OVERRIDE_KEY, isProducerError} from '/shared/lead-sheet-producer.js';
 import {
     MIDDLE_STAFF_STEP, STAFF_BOTTOM_STEP, STAFF_TOP_STEP,
-    applyScoreEdits, findActiveLeadSheetPosition, layoutSystemLyrics, tupletMarkPositions,
+    applyScoreEdits, findActiveLeadSheetPosition, layoutSystemLyrics,
 } from '/shared/score-layout.js';
 import {buildMidiPlaybackPlan, encodeLeadSheetMidi} from '/shared/score-midi.js';
 
@@ -187,15 +187,12 @@ function renderSystemSvg(leadSheet, sys, {
     // Inspect system note pitch range so chords, bar #, note labels & lyrics NEVER collide!
     let sysMinStep = STAFF_BOTTOM_STEP;
     let sysMaxStep = STAFF_TOP_STEP;
-    let upTupletTopStep = -Infinity;
     for (const m of sys.measures) {
         for (const it of m.items) {
             if (it.kind !== 'note')
                 continue;
             sysMinStep = Math.min(sysMinStep, it.writtenStep);
             sysMaxStep = Math.max(sysMaxStep, it.writtenStep);
-            if (it.tuplet && it.stemDir > 0)
-                upTupletTopStep = Math.max(upTupletTopStep, it.writtenStep);
             for (const h of (it.harmonies ?? [])) {
                 sysMinStep = Math.min(sysMinStep, h.writtenStep);
                 sysMaxStep = Math.max(sysMaxStep, h.writtenStep);
@@ -205,12 +202,7 @@ function renderSystemSvg(leadSheet, sys, {
 
     const extraAbove = Math.max(0, sysMaxStep - STAFF_TOP_STEP) * (sp * 0.5);
     const chordReserve = showChords ? 24 : 8;
-    // A triplet's "3" sits beyond the stem tips (tupletMarkPositions), above
-    // the staff when stems point up: keep the bar-number and chord rows clear of it.
-    const tupletAbove = Number.isFinite(upTupletTopStep)
-        ? (upTupletTopStep - STAFF_TOP_STEP) * (sp * 0.5) + sp * 3.15 + sp * 2.3
-        : 0;
-    const staffTopY = Math.round(Math.max(chordReserve + 18 + extraAbove, chordReserve + 12 + tupletAbove));
+    const staffTopY = Math.round(chordReserve + 18 + extraAbove);
     const staffBottomY = staffTopY + staffH;
     const yForStep = step => staffBottomY - (step - STAFF_BOTTOM_STEP) * (sp * 0.5);
 
@@ -374,12 +366,7 @@ function renderSystemSvg(leadSheet, sys, {
                 lowestInkY = Math.max(lowestInkY, hy + sp * 0.5);
             }
         }
-        const tupletMarks = tupletMarkPositions(placed, beamTipY, {yForStep, stemLen, sp});
-        for (const mark of tupletMarks) {
-            highestInkY = Math.min(highestInkY, mark.y - sp * 0.8);
-            lowestInkY = Math.max(lowestInkY, mark.y + sp * 0.8);
-        }
-        measurePlans.push({m, mx0, mx1, mw, innerL, innerR, innerW, placed, beamTipY, tupletMarks});
+        measurePlans.push({m, mx0, mx1, mw, innerL, innerR, innerW, placed, beamTipY});
     }
 
     const showNoteLabels = noteNames !== 'off' || showSnapMoves;
@@ -468,11 +455,11 @@ function renderSystemSvg(leadSheet, sys, {
     }
     if (isFirst && timeSigX !== null) {
         staffLayer.append(svgEl('text', {
-            x: timeSigX, y: staffTopY + sp * 1.75, fill: '#000000',
+            x: timeSigX, y: staffTopY + sp * 1.75, fill: '#000000', class: 'ls-time-sig',
             'font-size': Math.round(sp * 2.2), 'font-weight': '800', 'text-anchor': 'middle',
         }, String(leadSheet.meter?.[0] ?? 4)));
         staffLayer.append(svgEl('text', {
-            x: timeSigX, y: staffTopY + sp * 3.75, fill: '#000000',
+            x: timeSigX, y: staffTopY + sp * 3.75, fill: '#000000', class: 'ls-time-sig',
             'font-size': Math.round(sp * 2.2), 'font-weight': '800', 'text-anchor': 'middle',
         }, String(leadSheet.meter?.[1] ?? 4)));
     }
@@ -489,7 +476,7 @@ function renderSystemSvg(leadSheet, sys, {
     const allPlacedNotes = [];
     const measureMeta = [];
     for (let mi = 0; mi < mCount; mi++) {
-        const {m, mx0, mx1, innerL, innerW, placed, beamTipY, tupletMarks} = measurePlans[mi];
+        const {m, mx0, mx1, innerL, innerW, placed, beamTipY} = measurePlans[mi];
         measureMeta.push({barNumber: m.barNumber, innerL, innerW});
 
         // Measure number (pure black; click to audition MIDI from this bar).
@@ -763,25 +750,6 @@ function renderSystemSvg(leadSheet, sys, {
             }
         }
 
-        // Eighth-triplet groups.
-        for (const mark of tupletMarks) {
-            const label = svgEl('text', {
-                x: mark.x, y: mark.y, 'text-anchor': 'middle', 'dominant-baseline': 'central',
-                'font-size': Math.max(10, sp * 1.25).toFixed(1), 'font-weight': '700', 'font-style': 'italic',
-                fill: (leadSheet.hasMultipleVoices && mark.voice === 2) ? '#1e3a8a' : '#000000',
-                class: 'ls-tuplet',
-            });
-            label.textContent = '3';
-            notesLayer.append(label);
-            if (mark.bracket) {
-                const gap = sp * 0.7;
-                const {x, y, x0, x1, hook} = mark;
-                notesLayer.append(svgEl('path', {
-                    d: `M${x0},${y + hook} L${x0},${y} L${x - gap},${y} M${x + gap},${y} L${x1},${y} L${x1},${y + hook}`,
-                    fill: 'none', stroke: label.getAttribute('fill'), 'stroke-width': '1.1',
-                }));
-            }
-        }
     }
 
     // Multi-tier / shrink-to-fit system lyrics (ZERO truncation, ZERO overlap!).

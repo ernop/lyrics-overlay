@@ -6,7 +6,8 @@
 // made-up microphones (a stand-in pw-dump), so nothing of this computer's
 // devices or listening shows. Every temporary file is deleted at the end.
 // It then opens the lead-sheet editor on a second made-up song with a seeded
-// score (triplets, two voices, chords) and fails if the sheet is not drawn;
+// score (eighth triplets, so 12/8; two voices; chords) and fails if the
+// sheet is not drawn so;
 // that picture (build/e2e-artifacts/lead-sheet-editor.png) is a check, not
 // a README picture. Run by scripts/update-readme-pictures.sh:
 //
@@ -25,8 +26,9 @@ const ARTIFACTS = path.join(root, 'build', 'e2e-artifacts');
 const OUT_LYRICS = path.join(ARTIFACTS, 'readme-settings.png');
 const OUT_MAP = path.join(ARTIFACTS, 'readme-settings-map.png');
 const OUT_SONG = path.join(ARTIFACTS, 'readme-settings-song.png');
-// Not a README picture: proves the sheet editor draws a made-up score with
-// triplets, two voices and chords (no test renders its SVG otherwise).
+// Not a README picture: proves the sheet editor draws a made-up score in
+// eighth triplets as 12/8, with two voices and chords (no test renders its
+// SVG otherwise).
 const OUT_LEAD_SHEET = path.join(ARTIFACTS, 'lead-sheet-editor.png');
 const OUT_FULL = path.join(ARTIFACTS, 'readme-full-lyrics.png');
 
@@ -406,12 +408,13 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
             for (let i = 0; i < 80 && !document.getElementById('topbar')?.textContent.includes('Saltwater Jig'); i++)
                 await new Promise(r => setTimeout(r, 100));
             [...document.querySelectorAll('#topbar button')].find(b => b.textContent.trim() === 'Lead sheet')?.click();
-            for (let i = 0; i < 80 && !document.querySelector('.ls-system-svg .ls-tuplet'); i++)
+            for (let i = 0; i < 80 && !document.querySelector('.ls-system-svg .ls-time-sig'); i++)
                 await new Promise(r => setTimeout(r, 100));
             await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
             return JSON.stringify({
                 systems: document.querySelectorAll('.ls-system-svg').length,
-                tuplets: document.querySelectorAll('.ls-system-svg .ls-tuplet').length,
+                timeSignature: [...document.querySelectorAll('.ls-system-svg .ls-time-sig')].map(t => t.textContent).join('/'),
+                meta: document.querySelector('.ls-meta')?.textContent ?? '',
                 chords: document.querySelectorAll('.ls-system-svg .ls-chord-chip').length,
                 status: document.querySelector('.ls-status:not([hidden])')?.textContent ?? '',
                 topbar: document.getElementById('topbar')?.textContent.slice(0, 120) ?? null,
@@ -419,7 +422,8 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
         })()`,
     });
     const drawn = JSON.parse(sheet.value);
-    if (!drawn.systems || !drawn.tuplets || !drawn.chords) {
+    // 90 tracker beats a minute in eighth triplets: 12/8 at 90 dotted quarters.
+    if (!drawn.systems || drawn.timeSignature !== '12/8' || !drawn.meta.includes('90 BPM') || !drawn.chords) {
         const {state} = await api('GET', '/api/state');
         throw new Error(`the lead-sheet editor did not draw the seeded score: ${sheet.value}; service video ${state.videoId}, score ${JSON.stringify(state.score ?? null)?.slice(0, 200)}`);
     }

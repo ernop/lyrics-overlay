@@ -1,6 +1,6 @@
 // Engraves the overlay's lead-sheet page from the canonical lead sheet that
 // shared/lead-sheet-producer.js makes of an analysis record: measures of
-// notes, rests, ties, beams, triplet groups, accidentals, harmony thirds,
+// notes, rests, ties, beams, accidentals, harmony thirds,
 // chord symbols and lyrics, grouped into systems. The Cairo painter
 // (shared/score-painter.js) and the settings page draw this layout. Every
 // analysis-to-notation decision (bars, quantization, pitch, lyric placement)
@@ -20,12 +20,6 @@ export const VOICE_MODES = Object.freeze(['both', 'top', 'bottom']);
 export const HARMONY_MODES = Object.freeze(['off', 'above', 'below', 'both']);
 /** In "bottom" mode a lead note is hidden where the second voice overlaps it by this much (an eighth of a beat). */
 const VOICE_OVERLAP_TICKS = 3;
-/** Eighth-triplet figures by length in ticks; a beat holding one is drawn as a "3" group. */
-const TRIPLET_NOTES = Object.freeze({
-    8: {beats: 1 / 3, figure: 'eighth', dots: 0, flags: 1, hollow: false, stem: true},
-    16: {beats: 2 / 3, figure: 'quarter', dots: 0, flags: 0, hollow: false, stem: true},
-});
-const TRIPLET_RESTS = Object.freeze({8: 'eighth', 16: 'quarter'});
 
 function snapBeats(v) {
     return Math.round(v * 4) / 4;
@@ -61,7 +55,7 @@ function packRestSpan(startBeatInBar, durBeats, barBeats) {
             pick = 0.25;
             fig = {figure: 'sixteenth', dots: 0};
         }
-        rests.push({kind: 'rest', beatInBar: pos, beats: pick, figure: fig.figure, dots: fig.dots, wholeBar: Boolean(fig.wholeBar), tuplet: null});
+        rests.push({kind: 'rest', beatInBar: pos, beats: pick, figure: fig.figure, dots: fig.dots, wholeBar: Boolean(fig.wholeBar)});
         pos = snapBeats(pos + pick);
         rem = snapBeats(rem - pick);
     }
@@ -79,7 +73,7 @@ function straightFigures(startBeat, durBeats, barBeats) {
 }
 
 /** Splits [tick, tick + ticks) at beat lines into the part before the first beat, whole beats, and the part after. */
-function splitAtBeats(tick, ticks, beatTicks = Q) {
+function splitAtBeats(tick, ticks, beatTicks) {
     const parts = [];
     const end = tick + ticks;
     let t = tick;
@@ -126,7 +120,7 @@ function compoundNoteFigures(tick, ticks) {
         const out = [];
         let at = t;
         for (const fig of figs) {
-            out.push({tick: at, ticks: Math.round(fig.beats * Q), fig, tupletBeat: null});
+            out.push({tick: at, ticks: Math.round(fig.beats * Q), fig});
             at += Math.round(fig.beats * Q);
         }
         out.at(-1).ticks = t + n - out.at(-1).tick;
@@ -135,7 +129,7 @@ function compoundNoteFigures(tick, ticks) {
 }
 
 function compoundRests(tick, ticks, barTicks) {
-    const rest = (t, n, figure, dots, wholeBar = false) => ({kind: 'rest', beatInBar: t / Q, beats: n / Q, figure, dots, wholeBar, tuplet: null});
+    const rest = (t, n, figure, dots, wholeBar = false) => ({kind: 'rest', beatInBar: t / Q, beats: n / Q, figure, dots, wholeBar});
     if (tick === 0 && ticks === barTicks)
         return [rest(0, ticks, 'whole', 0, true)];
     return splitAtBeats(tick, ticks, DOTTED_QUARTER).flatMap(([t, n]) => {
@@ -167,45 +161,34 @@ function compoundRests(tick, ticks, barTicks) {
     });
 }
 
-const isStraight = (tick, ticks) => tick % 6 === 0 && ticks % 6 === 0;
-const isTriplet = (tick, ticks) => tick % 8 === 0 && ticks % 8 === 0;
+// The producer writes triplet songs in compound time, so every position is
+// on the sixteenth grid; anything else is a producer bug.
+function requireSixteenths(what, tick, ticks) {
+    if (tick % 6 !== 0 || ticks % 6 !== 0)
+        throw new Error(`lead-sheet engraver: a ${what} at tick ${tick} lasting ${ticks} ticks is off the sixteenth grid`);
+}
 
-/** [{tick, ticks, fig, tupletBeat}] for a note piece inside one bar. */
+/** [{tick, ticks, fig}] for a note piece inside one bar. */
 function noteFigures(tick, ticks, barBeats, compound) {
-    const straight = (t, n) => {
-        const out = [];
-        let at = t;
-        for (const fig of straightFigures(t / Q, n / Q, barBeats)) {
-            const len = Math.round(fig.beats * Q);
-            out.push({tick: at, ticks: len, fig, tupletBeat: null});
-            at += len;
-        }
-        // decomposeRhythm may round a length; the last figure ends where the note does.
-        out.at(-1).ticks = t + n - out.at(-1).tick;
-        return out;
-    };
-    if (compound && isStraight(tick, ticks))
+    requireSixteenths('note', tick, ticks);
+    if (compound)
         return compoundNoteFigures(tick, ticks);
-    if (isStraight(tick, ticks))
-        return straight(tick, ticks);
-    if (!isTriplet(tick, ticks))
-        throw new Error(`lead-sheet engraver: a note at tick ${tick} lasting ${ticks} ticks is on neither the sixteenth nor the triplet grid`);
-    return splitAtBeats(tick, ticks).flatMap(([t, n]) => (n % Q === 0
-        ? straight(t, n)
-        : [{tick: t, ticks: n, fig: {...TRIPLET_NOTES[n], triplet: true}, tupletBeat: Math.floor(t / Q)}]));
+    const out = [];
+    let at = tick;
+    for (const fig of straightFigures(tick / Q, ticks / Q, barBeats)) {
+        const len = Math.round(fig.beats * Q);
+        out.push({tick: at, ticks: len, fig});
+        at += len;
+    }
+    // decomposeRhythm may round a length; the last figure ends where the note does.
+    out.at(-1).ticks = tick + ticks - out.at(-1).tick;
+    return out;
 }
 
 /** Rest items filling [tick, tick + ticks) of one bar. */
 function restItems(tick, ticks, barBeats, compound) {
-    if (compound && isStraight(tick, ticks))
-        return compoundRests(tick, ticks, barBeats * Q);
-    if (isStraight(tick, ticks))
-        return packRestSpan(tick / Q, ticks / Q, barBeats);
-    if (!isTriplet(tick, ticks))
-        throw new Error(`lead-sheet engraver: a rest at tick ${tick} lasting ${ticks} ticks is on neither the sixteenth nor the triplet grid`);
-    return splitAtBeats(tick, ticks).flatMap(([t, n]) => (n % Q === 0
-        ? packRestSpan(t / Q, n / Q, barBeats)
-        : [{kind: 'rest', beatInBar: t / Q, beats: n / Q, figure: TRIPLET_RESTS[n], dots: 0, wholeBar: false, tuplet: Math.floor(t / Q)}]));
+    requireSixteenths('rest', tick, ticks);
+    return compound ? compoundRests(tick, ticks, barBeats * Q) : packRestSpan(tick / Q, ticks / Q, barBeats);
 }
 
 function recordSource(record) {
@@ -335,18 +318,17 @@ function engrave({sheet, secondVoice, sources, report}, {displayKey, clefOverrid
         const polyMeasure = pieces.some(p => p.note.voice === 2) && pieces.some(p => p.note.voice === 1);
         const primaryPieces = polyMeasure ? pieces.filter(p => p.note.voice === 1) : pieces;
         const secondaryPieces = polyMeasure ? pieces.filter(p => p.note.voice === 2) : [];
-        const tupletId = (beat, voice) => (beat === null ? null : `${barNumber}:${beat}:${voice}`);
 
         const emitPieces = (list, {emitRests, forcedStemDir}) => {
             let cursor = 0;
-            const rests = (from, to, voice) => {
+            const rests = (from, to) => {
                 for (const rest of restItems(from, to - from, barBeats, compound))
-                    items.push({...rest, tuplet: tupletId(rest.tuplet, voice)});
+                    items.push(rest);
             };
             for (const p of list) {
                 const {note} = p;
                 if (emitRests && p.tick > cursor)
-                    rests(cursor, p.tick, note.voice);
+                    rests(cursor, p.tick);
                 const rawMidi = Math.round(note.source.pitch);
                 const midi = note.midi;
                 const snapDelta = midi - rawMidi;
@@ -405,7 +387,6 @@ function engrave({sheet, secondVoice, sources, report}, {displayKey, clefOverrid
                         stemDir: forcedStemDir ?? (spelled.writtenStep >= MIDDLE_STAFF_STEP ? -1 : 1),
                         headShiftX: 0,
                         beamGroup: null,
-                        tuplet: tupletId(f.tupletBeat, note.voice),
                         tieFromPrev: (fi === 0 && p.tieFromPrev) || fi > 0,
                         tieToNext: fi + 1 < figs.length || p.tieToNext,
                         lyric: fi === 0 && p.pieceIdx === 0 ? note.lyric : '',
@@ -417,7 +398,7 @@ function engrave({sheet, secondVoice, sources, report}, {displayKey, clefOverrid
                 cursor = p.tick + p.ticks;
             }
             if (emitRests && barTicks > cursor)
-                rests(cursor, barTicks, list[0]?.note.voice ?? 1);
+                rests(cursor, barTicks);
         };
 
         emitPieces(primaryPieces, {emitRests: true, forcedStemDir: polyMeasure ? 1 : null});
@@ -433,7 +414,7 @@ function engrave({sheet, secondVoice, sources, report}, {displayKey, clefOverrid
             }
         }
 
-        // Beams join flagged notes of one voice inside a beat group; a triplet beams within its beat.
+        // Beams join flagged notes of one voice inside a beat group.
         const beatGroupSize = meter.denominator === 8 ? 1.5 : (barBeats === 4 ? 2 : 1);
         let nextBeamId = 1;
         const beamVoice = (voiceFilter, forcedDir) => {
@@ -455,7 +436,7 @@ function engrave({sheet, secondVoice, sources, report}, {displayKey, clefOverrid
             for (const it of items) {
                 if (it.kind === 'note' && (voiceFilter === null || it.voice === voiceFilter)) {
                     if (it.flags >= 1) {
-                        const group = it.tuplet ?? Math.floor((it.beatInBar + 0.001) / beatGroupSize);
+                        const group = Math.floor((it.beatInBar + 0.001) / beatGroupSize);
                         if (run.length && (group !== runGroup || run.length >= 4))
                             flushBeam();
                         runGroup = group;

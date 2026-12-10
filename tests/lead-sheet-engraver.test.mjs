@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 
 import {buildLeadSheet} from '../shared/lead-sheet-engraver.js';
 import {isProducerError} from '../shared/lead-sheet-producer.js';
-import {tupletMarkPositions} from '../shared/score-layout.js';
 
 // Made-up songs as version-2 analysis records; `spb` seconds per tracker beat.
 function record({meter = [4, 4], spb = 0.5, beats = 32, notes, chords = [], words = [], edits = undefined}) {
@@ -34,17 +33,15 @@ test('a 4/4 song in eighth triplets is written in 12/8: plain eighths beamed by 
     assert.deepEqual(sheet.meter, [12, 8]);
     assert.equal(sheet.barBeats, 6);
     const bar = notesOf(sheet.measures[0]);
-    assert.deepEqual(bar.map(n => [n.beatInBar, n.figure, n.dots, n.tuplet]), [
-        [0, 'eighth', 0, null], [0.5, 'eighth', 0, null], [1, 'eighth', 0, null],
-        [1.5, 'quarter', 1, null],
-        [3, 'quarter', 0, null], [4, 'eighth', 0, null],
-        [4.5, 'quarter', 1, null],
+    assert.deepEqual(bar.map(n => [n.beatInBar, n.figure, n.dots]), [
+        [0, 'eighth', 0], [0.5, 'eighth', 0], [1, 'eighth', 0],
+        [1.5, 'quarter', 1],
+        [3, 'quarter', 0], [4, 'eighth', 0],
+        [4.5, 'quarter', 1],
     ]);
     assert.ok(bar[0].beamGroup !== null && bar.slice(0, 3).every(n => n.beamGroup === bar[0].beamGroup));
     assert.equal(bar[5].beamGroup, null, 'an eighth after a quarter in its group keeps its flag');
     assert.equal(sheet.measures[0].items.filter(it => it.kind === 'rest').length, 0);
-    const placed = sheet.measures[0].items.map(item => ({item, x: item.beatInBar * 30}));
-    assert.equal(tupletMarkPositions(placed, new Map(), {yForStep: step => 400 - step * 4, stemLen: 28, sp: 9}).length, 0);
     // A tracker beat of 0.5 s is a dotted quarter: 120 beats, 180 quarters a minute.
     assert.deepEqual([sheet.beatBpm, sheet.bpm], [120, 180]);
     assert.equal(sheet.measures[0].endTime - sheet.measures[0].startTime, 2, 'a bar is still four tracker beats');
@@ -58,7 +55,7 @@ test('12/8 rests and long notes follow its dotted-quarter beats', () => {
         // Bar 3: a note of three beats from beat 1; bar 4: two beats from the third eighth.
         [8, 3, 64], [12 + 2 / 3, 2, 65],
     ]}));
-    const show = items => items.map(it => `${it.kind} ${it.beatInBar} ${it.figure}${it.dots ? '.' : ''}${it.tuplet ? ' 3' : ''}`);
+    const show = items => items.map(it => `${it.kind} ${it.beatInBar} ${it.figure}${it.dots ? '.' : ''}`);
     // The silence after an eighth stays two eighth rests; a silent half bar is a dotted half rest.
     assert.deepEqual(show(sheet.measures[1].items), [
         'note 0 eighth', 'rest 0.5 eighth', 'rest 1 eighth', 'note 1.5 quarter.', 'rest 3 half.',

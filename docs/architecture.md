@@ -593,7 +593,7 @@ Active when `scoreGenerator` is configured in `settings.json` and either
   `applyScoreEdits()`) and engraves it (weighted ledger-line excursion
   `chooseClef`, proportional `visualWeight`, `1..12` bars per system,
   `showChords`-aware multi-bar rests): numbered measures, ties across
-  barlines, beat-grouped beams, eighth-triplet groups, multi-bar rests, and
+  barlines, beat-grouped beams (dotted quarters in 6/8, 9/8, 12/8), multi-bar rests, and
   systems (docs/lead-sheet-schema.md, "Drawing the sheet"). A record it
   cannot use throws; each caller shows the reason with a way out. `shared/score-layout.js:planLeadSheetPage()`
   is the single layout planner shared by `shared/score-painter.js`,

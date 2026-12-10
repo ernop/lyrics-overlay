@@ -209,8 +209,9 @@ overlay, and the testing lessons behind the rules. What it is for:
   in headless Firefox with made-up microphones) and copies each picture into
   `docs/` without PNG text chunks so an unchanged picture stays the same file.
   The settings-page script also opens the lead-sheet editor on a seeded
-  made-up score and fails when it draws no triplets or chords, or when a
-  refused save is not shown and taken back off the sheet; its picture,
+  made-up score in eighth triplets and fails when it does not draw it in
+  12/8 at 90 BPM with chords, or when a refused save is not shown and taken
+  back off the sheet; its picture,
   `build/e2e-artifacts/lead-sheet-editor.png`, is the only automated look at
   the editor's SVG drawing.
 

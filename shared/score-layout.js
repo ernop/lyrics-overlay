@@ -1090,53 +1090,6 @@ export function buildBeatTimeMap(beats, bpm, duration) {
 }
 
 /**
- * Where each eighth-triplet group's "3" goes, for both painters: centred over
- * the group, just beyond its beam or stems on the stem side. A group that is
- * not one beam (a quarter and an eighth, or a rest) also gets a bracket from
- * `x0` to `x1`, its ends hooked `hook` toward the notes, since a bare "3"
- * would not show which notes it covers.
- * @param {{item: any, x: number}[]} placed the measure's placed items
- * @param {Map<any, {y0: number, y1: number}>} beamTips beam outer edges by `beamGroup`
- * @param {{yForStep: (step: number) => number, stemLen: number, sp: number}} geometry
- * @returns {{x: number, y: number, voice: number, bracket: boolean, x0: number, x1: number, hook: number}[]}
- *     `y` is the centre of the mark and the height of the bracket
- */
-export function tupletMarkPositions(placed, beamTips, {yForStep, stemLen, sp}) {
-    const groups = new Map();
-    for (const p of placed) {
-        if (p.item.tuplet)
-            groups.set(p.item.tuplet, [...(groups.get(p.item.tuplet) ?? []), p]);
-    }
-    const marks = [];
-    for (const group of groups.values()) {
-        const notes = group.filter(g => g.item.kind === 'note');
-        const up = notes.length ? notes[0].item.stemDir > 0 : true;
-        let edge = up ? yForStep(STAFF_TOP_STEP) : yForStep(STAFF_BOTTOM_STEP);
-        for (const g of notes) {
-            const beam = beamTips.get(g.item.beamGroup);
-            const ny = yForStep(g.item.writtenStep);
-            const tip = beam
-                ? (up ? Math.min(beam.y0, beam.y1) : Math.max(beam.y0, beam.y1))
-                : ny - (up ? 1 : -1) * (g.item.stem ? stemLen : sp * 0.6);
-            edge = up ? Math.min(edge, tip) : Math.max(edge, tip);
-        }
-        const xs = group.map(g => g.x);
-        const oneBeam = notes.length === group.length && notes[0].item.beamGroup !== null
-            && notes.every(g => g.item.beamGroup === notes[0].item.beamGroup);
-        marks.push({
-            x: (Math.min(...xs) + Math.max(...xs)) / 2,
-            y: edge + (up ? -1 : 1) * sp * 0.95,
-            voice: group[0].item.voice === 2 ? 2 : 1,
-            bracket: !oneBeam,
-            x0: Math.min(...xs) - sp * 0.6,
-            x1: Math.max(...xs) + sp * 0.6,
-            hook: (up ? 1 : -1) * sp * 0.5,
-        });
-    }
-    return marks;
-}
-
-/**
  * Finds the active system, measure, note ID, and measure progress at `mediaTime`.
  */
 export function findActiveLeadSheetPosition(leadSheet, mediaTime) {

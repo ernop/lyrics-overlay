@@ -243,11 +243,9 @@ the sheet's.
 
 - **Figures:** a note or rest whose start and length are on the eighth
   grid is written as plain or dotted figures, split at the bar's beat
-  groups and tied across bar lines; on the triplet grid it is written as
-  eighth-triplet figures (a triplet eighth, or a quarter for two of them)
-  marked by beat (`tuplet` = `"bar:beat:voice"`). Each triplet group gets
-  a "3" over its beam or stems, with a bracket when it is not one beam.
-  Anything else is a producer bug and throws.
+  groups and tied across bar lines. The producer writes triplet songs in
+  compound time, so the engraver writes no tuplets: a position off the
+  sixteenth grid is a producer bug and throws.
 - **6/8 and other x/8 meters:** a bar is `meter[0]` eighths (72 ticks in
   6/8), the beat group a dotted quarter, `barBeats` in quarter notes (3).
   In 6/8, 9/8 and 12/8 notes and rests are split at the dotted-quarter
