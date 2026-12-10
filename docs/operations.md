@@ -65,7 +65,10 @@ overlay, and the testing lessons behind the rules. What it is for:
   runtime libraries (`nvidia-cublas-cu12`, `nvidia-cudnn-cu12`), and
   `openvpi/GAME` (`v1.0.3`), and pre-caches `BS-RoFormer`, `Mel-Band RoFormer
   Karaoke`, `Beat This! final0`, and `GAME-1.0-large` under
-  `~/.cache/lyrics-overlay/models/`. Configure `scoreGenerator` in
+  `~/.cache/lyrics-overlay/models/`, and torchaudio's `MMS_FA` lyric aligner
+  (about 1.2 GB) in torch's own cache. With `device: "cuda"`, Whisper runs
+  on the GPU or the run stops with the reason (a missing CUDA library names
+  itself); it never drops to the CPU. Configure `scoreGenerator` in
   `settings.json` and restart `lyrics-overlay.service`:
 
   ```json

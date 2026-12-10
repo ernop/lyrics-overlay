@@ -151,10 +151,7 @@ def _parse_int_field(raw: str) -> int:
 
 def _clear_partial_downloads(tmpdir: Path) -> None:
     for p in tmpdir.glob("audio.*"):
-        try:
-            p.unlink()
-        except OSError:
-            pass
+        p.unlink(missing_ok=True)
 
 
 def _run_yt_dlp_with_progress(cmd: list[str], *, env: dict[str, str]) -> tuple[int, str]:
@@ -351,37 +348,28 @@ def _decode_mono_float32(audio_path: Path, env: dict[str, str], rate: int):
 
 
 def _activate_cuda_libraries() -> None:
-    """Loads packaged NVIDIA cuBLAS/cuDNN libraries for CTranslate2 (faster-whisper)."""
+    """Loads the CUDA 12 cuBLAS and cuDNN 9 libraries that CTranslate2
+    (faster-whisper) opens by name; scripts/install-score.sh installs them
+    into the environment as the nvidia-cublas-cu12 and nvidia-cudnn-cu12 wheels."""
     root = Path(sysconfig.get_paths()["purelib"]) / "nvidia"
-    candidates = [
-        ("libcublasLt.so.12", root / "cublas" / "lib" / "libcublasLt.so.12"),
-        ("libcublas.so.12", root / "cublas" / "lib" / "libcublas.so.12"),
-        ("libcudnn.so.9", root / "cudnn" / "lib" / "libcudnn.so.9"),
-        ("libcudnn_ops.so.9", root / "cudnn" / "lib" / "libcudnn_ops.so.9"),
-        ("libcudnn_cnn.so.9", root / "cudnn" / "lib" / "libcudnn_cnn.so.9"),
-        ("libcublasLt.so.13", root / "cu13" / "lib" / "libcublasLt.so.13"),
-        ("libcublas.so.13", root / "cu13" / "lib" / "libcublas.so.13"),
-    ]
-    for soname, packaged in candidates:
-        try:
-            ctypes.CDLL(soname, mode=ctypes.RTLD_GLOBAL)
-        except OSError:
-            if packaged.exists():
-                try:
-                    ctypes.CDLL(str(packaged), mode=ctypes.RTLD_GLOBAL)
-                except OSError:
-                    pass
+    for path in (
+        root / "cublas" / "lib" / "libcublasLt.so.12",
+        root / "cublas" / "lib" / "libcublas.so.12",
+        root / "cudnn" / "lib" / "libcudnn.so.9",
+        root / "cudnn" / "lib" / "libcudnn_ops.so.9",
+        root / "cudnn" / "lib" / "libcudnn_cnn.so.9",
+    ):
+        if not path.exists():
+            raise RuntimeError(f"{path.name} is missing from the score environment; run scripts/install-score.sh")
+        ctypes.CDLL(str(path), mode=ctypes.RTLD_GLOBAL)
 
 
 def _release_gpu() -> None:
-    gc.collect()
-    try:
-        import torch
+    import torch
 
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
-    except Exception:
-        pass
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
 
 
 def _resolve_output_file(out_dir: Path, entry: str) -> Path:
@@ -713,7 +701,8 @@ def _transcribe_lead_words(
     from faster_whisper import WhisperModel
     from huggingface_hub.errors import LocalEntryNotFoundError
 
-    _activate_cuda_libraries()
+    if device == "cuda":
+        _activate_cuda_libraries()
     samples = _decode_mono_float32(lead_wav, env, 16000)
     if samples.size == 0:
         return [], [], "", None
@@ -771,12 +760,9 @@ def _transcribe_lead_words(
             del model
             _release_gpu()
 
-    if device == "cuda":
-        try:
-            return _run_whisper("cuda", "float16")
-        except Exception:
-            _release_gpu()
-    return _run_whisper("cpu", "int8")
+    # A GPU failure stops the run: falling back to the CPU would hide it behind
+    # a transcription ten times slower.
+    return _run_whisper("cuda", "float16") if device == "cuda" else _run_whisper("cpu", "int8")
 
 
 # Forced alignment of the known lyric lines to the isolated lead vocal with
