@@ -1929,10 +1929,13 @@ export class LyricsCore {
         const harmonyNote = Array.isArray(result.harmonyErrors) && result.harmonyErrors.length
             ? `, second voice failed (${result.harmonyErrors.join('; ')})`
             : '';
+        const karaokeNote = Array.isArray(result.karaokeErrors) && result.karaokeErrors.length
+            ? `, first karaoke model failed (${result.karaokeErrors.join('; ')})`
+            : '';
         const alignNote = alignment
             ? `, words aligned in ${alignment.aligned} of ${alignment.lines} lyric lines${Object.entries(alignment.unaligned ?? {}).map(([why, n]) => `, ${n} not (${why})`).join('')}`
             : '';
-        log(`score ${videoId}: ready (${record.quality}), ${record.notes.length} notes${voiceNote}, ${record.chords.length} chords, ${record.bpm} BPM${lyricNote}${alignNote}${harmonyNote}, ${elapsedMs} ms`);
+        log(`score ${videoId}: ready (${record.quality}), ${record.notes.length} notes${voiceNote}, ${record.chords.length} chords, ${record.bpm} BPM${lyricNote}${alignNote}${harmonyNote}${karaokeNote}, ${elapsedMs} ms`);
         this._refresh();
     }
 

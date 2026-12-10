@@ -766,3 +766,12 @@ from scratch when they are not.
   extracting the melody again re-times the words; the first extraction on
   a computer downloads the aligner (`scripts/install-score.sh` fetches it
   ahead). Measurements: docs/benchmark.md, "Forced alignment".
+- **A failed lead-vocal split fails the run (owner, 2026-12-10).** The
+  extractor splits the lead singer from backing singers with a karaoke
+  model, trying a second model when the first fails. When both fail, the
+  run stops with both reasons, which the settings page shows next to its
+  "Retry melody" button. Before, the whole vocal stem silently became the lead,
+  so backing singers' notes went into the melody. A first model that
+  failed while the second worked is logged and recorded
+  (`karaokeErrors`), like a failed second voice (`harmonyErrors`), which
+  keeps the lead.

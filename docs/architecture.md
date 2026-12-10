@@ -556,7 +556,11 @@ Active when `scoreGenerator` is configured in `settings.json` and either
   unheard" and "Forced alignment".
 - **Failures**: `device: "cuda"` without CUDA stops the run (only `auto`
   chooses); a second-voice extraction error keeps the lead and is
-  reported as `harmonyErrors` and in the service log. The score generator
+  reported as `harmonyErrors` and in the service log. The lead-vocal
+  split tries a second karaoke model when the first fails (reported as
+  `karaokeErrors` and in the log); when both fail the run fails with both
+  reasons rather than taking the whole vocal stem, backing singers
+  included, as the lead. The score generator
   writes the lyrics file inside its run, so a failed write fails the run;
   trusts a result only from an extractor that exited cleanly; and logs a
   lyrics file it could not delete. A generator that throws instead of

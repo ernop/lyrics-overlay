@@ -442,17 +442,6 @@ def _blend_adaptive_lead_vocal(vocals_wav: Path, lead_wav: Path, out_wav: Path) 
     return out_wav
 
 
-def _normalize_wav_inplace(wav_path: Path) -> Path:
-    import numpy as np
-    import soundfile as sf
-
-    data, sr = sf.read(str(wav_path), dtype="float32")
-    peak = float(np.max(np.abs(data))) if data.size else 0.0
-    if peak > 1e-5 and abs(peak - 0.89) > 0.05:
-        sf.write(str(wav_path), data * (0.89 / peak), sr, subtype="FLOAT")
-    return wav_path
-
-
 def _write_backing_residual(vocals_wav: Path, lead_wav: Path, out_wav: Path) -> Path | None:
     """Computes phase-aligned backing-vocal residual (Pass-1 vocals minus Pass-2 lead)."""
     import numpy as np
@@ -491,10 +480,15 @@ def _separate_lead_vocal(
     *,
     vocal_model: str,
     karaoke_model: str,
-    two_pass: bool = True,
     quality: str = "standard",
-) -> tuple[Path, Path, Path | None]:
-    """Returns `(lead_wav, full_vocals_wav, backing_residual_wav_or_none)`."""
+) -> tuple[Path, Path, Path | None, list[str]]:
+    """Returns `(lead_wav, full_vocals_wav, backing_residual_wav_or_none, karaoke_errors)`.
+
+    The karaoke pass tries `karaoke_model`, then `FALLBACK_KARAOKE_MODEL`;
+    a failed first model is reported in `karaoke_errors`. When both fail the
+    run fails: the whole vocal stem would put backing singers into the
+    melody (docs/product.md, "A failed lead-vocal split fails the run").
+    """
     import logging
     from audio_separator.separator import Separator
 
@@ -521,53 +515,43 @@ def _separate_lead_vocal(
         },
     }
 
-    if two_pass:
-        sep1 = Separator(output_dir=str(stem_dir), **sep_common)
-        sep1.load_model(model_filename=vocal_model)
-        pass1_files = sep1.separate(str(mix_wav))
-        del sep1
-        _release_gpu()
-        if not pass1_files:
-            raise RuntimeError("vocal separation pass 1 produced no stem")
-        vocals_wav = _resolve_output_file(stem_dir, pass1_files[0])
-        vocals_rms = _audio_rms(vocals_wav)
-        if vocals_rms < 1e-4:
-            return vocals_wav, vocals_wav, None
-
-        # Pass 2: split lead vocals from backing harmonies on the isolated vocal stem.
-        lead_dir = work_dir / "lead"
-        lead_dir.mkdir(parents=True, exist_ok=True)
-        chosen_karaoke = karaoke_model
-        for attempt_model in (chosen_karaoke, FALLBACK_KARAOKE_MODEL):
-            try:
-                sep2 = Separator(output_dir=str(lead_dir), **sep_common)
-                sep2.load_model(model_filename=attempt_model)
-                pass2_files = sep2.separate(str(vocals_wav))
-                del sep2
-                _release_gpu()
-                if pass2_files:
-                    lead_wav = _resolve_output_file(lead_dir, pass2_files[0])
-                    backing_wav = _write_backing_residual(vocals_wav, lead_wav, work_dir / "backing_residual.wav")
-                    adaptive_wav = _blend_adaptive_lead_vocal(vocals_wav, lead_wav, work_dir / "lead_adaptive.wav")
-                    return adaptive_wav, vocals_wav, backing_wav
-            except Exception:
-                _release_gpu()
-                if attempt_model == FALLBACK_KARAOKE_MODEL:
-                    norm_voc = _normalize_wav_inplace(vocals_wav)
-                    return norm_voc, norm_voc, None
-        norm_voc = _normalize_wav_inplace(vocals_wav)
-        return norm_voc, norm_voc, None
-
-    # Single-pass karaoke fallback mode.
-    sep = Separator(output_dir=str(stem_dir), **sep_common)
-    sep.load_model(model_filename=karaoke_model)
-    files = sep.separate(str(mix_wav))
-    del sep
+    sep1 = Separator(output_dir=str(stem_dir), **sep_common)
+    sep1.load_model(model_filename=vocal_model)
+    pass1_files = sep1.separate(str(mix_wav))
+    del sep1
     _release_gpu()
-    if not files:
-        raise RuntimeError("karaoke separation produced no lead vocal stem")
-    norm_lead = _normalize_wav_inplace(_resolve_output_file(stem_dir, files[0]))
-    return norm_lead, norm_lead, None
+    if not pass1_files:
+        raise RuntimeError("vocal separation pass 1 produced no stem")
+    vocals_wav = _resolve_output_file(stem_dir, pass1_files[0])
+    vocals_rms = _audio_rms(vocals_wav)
+    if vocals_rms < 1e-4:
+        return vocals_wav, vocals_wav, None, []
+
+    # Pass 2: split lead vocals from backing harmonies on the isolated vocal stem.
+    lead_dir = work_dir / "lead"
+    lead_dir.mkdir(parents=True, exist_ok=True)
+    karaoke_errors: list[str] = []
+    for attempt_model in dict.fromkeys((karaoke_model, FALLBACK_KARAOKE_MODEL)):
+        try:
+            sep2 = Separator(output_dir=str(lead_dir), **sep_common)
+            sep2.load_model(model_filename=attempt_model)
+            pass2_files = sep2.separate(str(vocals_wav))
+            del sep2
+        except Exception as exc:
+            karaoke_errors.append(f"{attempt_model}: {type(exc).__name__}: {str(exc)[:200]}")
+            print(f"karaoke model failed: {karaoke_errors[-1]}", file=sys.stderr, flush=True)
+            continue
+        finally:
+            _release_gpu()
+        if not pass2_files:
+            karaoke_errors.append(f"{attempt_model}: produced no lead vocal stem")
+            print(f"karaoke model failed: {karaoke_errors[-1]}", file=sys.stderr, flush=True)
+            continue
+        lead_wav = _resolve_output_file(lead_dir, pass2_files[0])
+        backing_wav = _write_backing_residual(vocals_wav, lead_wav, work_dir / "backing_residual.wav")
+        adaptive_wav = _blend_adaptive_lead_vocal(vocals_wav, lead_wav, work_dir / "lead_adaptive.wav")
+        return adaptive_wav, vocals_wav, backing_wav, karaoke_errors
+    raise RuntimeError(f"lead-vocal separation failed with every karaoke model ({'; '.join(karaoke_errors)})")
 
 
 _BEAT_THIS_FPS = 50
@@ -1889,7 +1873,6 @@ def _analyze_audio(
     separator_dir: Path,
     vocal_model: str,
     karaoke_model: str,
-    two_pass: bool,
     whisper_model: str,
     device_arg: str,
     quality: str = "standard",
@@ -1913,13 +1896,12 @@ def _analyze_audio(
         # 1. Isolate lead vocal + keep full Pass-1 vocal stem & backing residual for duet/harmony extraction
         _emit_stage("separate")
         ts = time.monotonic()
-        lead_wav, vocals_wav, backing_wav = _separate_lead_vocal(
+        lead_wav, vocals_wav, backing_wav, karaoke_errors = _separate_lead_vocal(
             mix_wav,
             work_dir,
             separator_dir,
             vocal_model=vocal_model,
             karaoke_model=karaoke_model,
-            two_pass=two_pass,
             quality=quality,
         )
         timings["separate"] = round(time.monotonic() - ts, 2)
@@ -2034,6 +2016,7 @@ def _analyze_audio(
         "words": words,
         **({"lyricAlignment": lyric_alignment} if lyric_alignment is not None else {}),
         **({"harmonyErrors": harmony_errors} if harmony_errors else {}),
+        **({"karaokeErrors": karaoke_errors} if karaoke_errors else {}),
         "segments": segments,
         "timings": timings,
     }
@@ -2142,7 +2125,6 @@ def main() -> int:
     parser.add_argument("--whisper-model", default="large-v3")
     parser.add_argument("--vocal-model", default=DEFAULT_VOCAL_MODEL)
     parser.add_argument("--karaoke-model", default=DEFAULT_KARAOKE_MODEL)
-    parser.add_argument("--single-pass", action="store_true", help="Use single-pass karaoke separation instead of 2-pass")
     parser.add_argument("--quality", default="standard", choices=("standard", "high"), help="Separation quality tier")
     parser.add_argument("--lyrics-file", default="", help="Optional JSON from the service: {prompt: reference lyrics for Whisper, lines: [{time, text}] to align}")
     parser.add_argument("--fresh-audio", action="store_true", help="Skip cached ytarchive audio and re-download fresh audio")
@@ -2174,7 +2156,6 @@ def main() -> int:
                 separator_dir=Path(args.separator_dir),
                 vocal_model=args.vocal_model,
                 karaoke_model=args.karaoke_model,
-                two_pass=not args.single_pass,
                 whisper_model=args.whisper_model,
                 device_arg=args.device,
                 quality=args.quality,
@@ -2260,8 +2241,6 @@ def main() -> int:
                 ]
                 if args.lyrics_file:
                     worker_cmd.extend(["--lyrics-file", args.lyrics_file])
-                if args.single_pass:
-                    worker_cmd.append("--single-pass")
                 if args.keep_stems:
                     worker_cmd.extend(["--keep-stems", args.keep_stems])
                 _emit_stage("gpu-wait")
@@ -2283,7 +2262,6 @@ def main() -> int:
                 separator_dir=Path(args.separator_dir),
                 vocal_model=args.vocal_model,
                 karaoke_model=args.karaoke_model,
-                two_pass=not args.single_pass,
                 whisper_model=args.whisper_model,
                 device_arg=args.device,
                 quality=args.quality,
