@@ -198,7 +198,40 @@ over the provisional limits, raw lead voice → produced melody:
 synthetic songs the produced sheets score the same chords and key as the
 analysis records they came from (root 0.94, exact 0.90, key 0.79).
 
-The same run exposed an extractor fault the producer cannot fix: 5 of the
-24 held-out songs have wrong bar lines (3 shifted by one to three beats,
-2 read as 2/4 instead of 4/4), downbeat F 0.85 overall. 13 of the 60 real
-songs are stored as 2/4, which is rare in pop and probably the same fault.
+The same run showed wrong bar lines in 5 of the 24 held-out songs (3
+shifted by two beats, 2 read as 2/4 instead of 4/4), downbeat F 0.85
+overall; 13 of the 60 real songs are stored as 2/4. See "Bar lines" below.
+
+### Bar lines (2026-12-10)
+
+Bar phase and the 2/4-or-4/4 choice now come from Beat This!'s framewise
+downbeat logits (the mean at each candidate phase) rather than from
+counting its picked downbeat peaks; a two-beat reading becomes 4/4 only
+when one half of each pair leads by a mean logit of 2.0 or more
+(docs/product.md, "4/4 over 2/4"). Measured on cached CPU tracker output
+for all 36 synthetic songs (the beat stage alone; chords unchanged):
+
+| Bar lines | Before | After |
+|-----------|--------|-------|
+| downbeat F, 36 songs | 0.898 | 0.907 |
+| 4/4 read as 2/4 | 2 | 1 |
+| two beats off | 3 | 3 |
+
+The remaining four are limits of the synthetic audio, not decisions the
+extractor can make better from it. Its drums play the same kick on beats
+1 and 3 with snare on 2 and 4, and in those songs the chords change every
+half bar (or more often on beat 3 than on beat 1), so nothing audible
+marks beat 1. Beat This! is confidently two beats off on two of them
+(mean downbeat logit +9 to +11 on beat 3 against -5 to -8 on beat 1), and on the
+2/4 one both halves score alike (2.4 against 2.7), so 2/4 stays and its
+bar lines still include the true ones. Measuring bar phase needs real
+songs with labelled bar lines, or synthetic audio that marks beat 1 the
+way recordings do (a cymbal at phrase starts, a kick pattern that differs
+between beats 1 and 3).
+
+The 13 real 2/4 songs cannot be re-tracked (their audio is not kept). In
+11 of them the chord changes split about evenly between alternate bars
+(52-63 % on the busier side, the same as 4/4 songs' 55 %), so chord
+changes would not choose the 4/4 phase for them either; only Beat This!'s
+own downbeat strength can, which is what the rule above uses. They change
+when they are next analysed.

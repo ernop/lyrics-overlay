@@ -720,3 +720,10 @@ from scratch when they are not.
   accompaniment. One versioned document holds every layer up to its level
   and is shared byte-for-byte with voice-wei; the format and the reasons
   for its shape are in docs/lead-sheet-schema.md.
+- **4/4 over 2/4 (2026-12-10).** Beat This! often marks a downbeat every
+  two beats in 4/4 songs; written as 2/4, the sheet has twice the bar lines
+  and every chord change looks like a new bar. The extractor writes such
+  songs as 4/4 when the model's downbeat strength clearly favours one beat
+  of each pair (mean logit lead of 2.0 or more); when the two halves sound
+  alike it keeps 2/4, because then its bar lines still include the true
+  ones while a guessed 4/4 is wrong by two beats half the time.

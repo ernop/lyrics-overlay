@@ -508,7 +508,9 @@ Active when `scoreGenerator` is configured in `settings.json` and either
      vocals where Karaoke over-suppresses quiet verses/duets, peak
      normalization to `-1 dBFS`), beat/downbeat tracking (`Beat This! final0`)
      with tempo-octave folding into `[62, 154]` BPM, half-timed intro beat
-     fill, and regular phase-locked measures, beat-synchronous harmonic chroma
+     fill, and regular measures whose phase is the one with the highest mean
+     framewise downbeat logit (a two-beat bar becomes 4/4 only when one half
+     clearly leads; docs/product.md, "4/4 over 2/4"), beat-synchronous harmonic chroma
      + Viterbi chord detection (24 triad templates plus a bass-chroma root
      vote, then a seventh added per chord span only when its pitch class
      clearly sounds; tuned on the synthetic benchmark, docs/benchmark.md),

@@ -581,17 +581,38 @@ def _separate_lead_vocal(
     return norm_lead, norm_lead, None
 
 
+_BEAT_THIS_FPS = 50
+# Mean downbeat-logit lead one half of a 2/4 bar pair needs over the other
+# before the pair is written as one 4/4 bar.
+_TWO_FOUR_MERGE_MARGIN = 2.0
+
+
 def _track_beats(mix_wav: Path, device: str) -> tuple[list[float], list[float], float, list[int]]:
-    import numpy as np
-    from beat_this.inference import File2Beats
+    from beat_this.inference import Audio2Frames, Postprocessor, load_audio
 
-    tracker = File2Beats(checkpoint_path="final0", device=device, dbn=False)
-    beats_arr, downbeats_arr = tracker(str(mix_wav))
-    del tracker
+    frames = Audio2Frames(checkpoint_path="final0", device=device)
+    signal, sr = load_audio(str(mix_wav))
+    beat_logits, downbeat_logits = frames(signal, sr)
+    beats_arr, downbeats_arr = Postprocessor(type="minimal")(beat_logits, downbeat_logits)
+    downbeat_strength = [float(x) for x in downbeat_logits.float().cpu()]
+    del frames, beat_logits, downbeat_logits
     _release_gpu()
+    return _beat_grid([float(x) for x in beats_arr], [float(x) for x in downbeats_arr], downbeat_strength)
 
-    beats = [float(x) for x in beats_arr]
-    raw_downbeats = [float(x) for x in downbeats_arr]
+
+def _beat_grid(
+    beats: list[float], raw_downbeats: list[float], downbeat_logits: list[float]
+) -> tuple[list[float], list[float], float, list[int]]:
+    """Tempo-folded beats, a regular bar grid and the meter from Beat This!'s
+    raw beats, downbeats and framewise downbeat logits (_BEAT_THIS_FPS)."""
+    import numpy as np
+
+    def downbeat_evidence(t: float) -> float:
+        frame = int(round(t * _BEAT_THIS_FPS))
+        window = downbeat_logits[max(0, frame - 2) : frame + 3]
+        if not window:
+            raise RuntimeError(f"beat at {t:.2f} s lies past the {len(downbeat_logits)} downbeat frames")
+        return max(window)
 
     if len(beats) >= 2:
         diffs = np.diff(np.asarray(beats, dtype=np.float64))
@@ -602,7 +623,6 @@ def _track_beats(mix_wav: Path, device: str) -> tuple[list[float], list[float], 
 
     # Fold tempo octave into natural lead-sheet vocal reading range [62, 154] BPM.
     # Avoids double-time 188 BPM cramming 4/4 bars into 1.28 s.
-    folded_down = False
     while bpm > 154.0 and len(beats) >= 6:
         b_arr = np.asarray(beats, dtype=np.float64)
         if raw_downbeats:
@@ -614,7 +634,6 @@ def _track_beats(mix_wav: Path, device: str) -> tuple[list[float], list[float], 
             parity = 0
         beats = beats[parity::2]
         bpm *= 0.5
-        folded_down = True
 
     while bpm < 60.0 and len(beats) >= 3:
         doubled: list[float] = []
@@ -650,29 +669,30 @@ def _track_beats(mix_wav: Path, device: str) -> tuple[list[float], list[float], 
         if counts:
             vals, freqs = np.unique(counts, return_counts=True)
             beats_per_bar = int(vals[int(np.argmax(freqs))])
-            # When double-time 4/4 was folded down, Beat This! downbeats sit every 2 folded beats;
-            # combine pairs into standard 4/4 lead-sheet measures.
-            if folded_down and beats_per_bar == 2 and bpm >= 72.0:
-                beats_per_bar = 4
+            # Two-beat bars become 4/4 when the model hears one bar of each pair
+            # as the stronger downbeat (docs/product.md, "4/4 over 2/4"). When the
+            # halves sound alike, 2/4 stays: its bar lines include the true ones.
+            if beats_per_bar == 2 and len(beats) >= 8:
+                evidence = [downbeat_evidence(b) for b in beats]
+                means = [float(np.mean(evidence[phase::4])) for phase in range(4)]
+                best = max(range(4), key=lambda phase: means[phase])
+                if means[best] - means[(best + 2) % 4] >= _TWO_FOUR_MERGE_MARGIN:
+                    beats_per_bar = 4
             if beats_per_bar == 6:
                 meter = [6, 8]
             elif beats_per_bar in (2, 3, 4, 5):
                 meter = [beats_per_bar, 4]
 
     # Phase-lock downbeats to a regular beats_per_bar measure grid so every bar
-    # has exact meter[0] beats (no spurious 2-beat or 3-beat glitches).
+    # has exact meter[0] beats; the phase is the one whose beats carry the most
+    # downbeat evidence (mean logit), which weighs how sure the model is rather
+    # than counting its peaks.
     if len(beats) >= beats_per_bar:
-        b_arr = np.asarray(beats, dtype=np.float64)
-        best_phase = 0
-        if raw_downbeats:
-            db_arr = np.asarray(raw_downbeats, dtype=np.float64)
-            best_hits = -1
-            for phase in range(beats_per_bar):
-                cand = b_arr[phase::beats_per_bar]
-                hits = sum(1 for db in db_arr if cand.size and np.min(np.abs(cand - db)) < 0.12)
-                if hits > best_hits:
-                    best_hits = hits
-                    best_phase = phase
+        evidence = [downbeat_evidence(b) for b in beats]
+        best_phase = max(
+            range(beats_per_bar),
+            key=lambda phase: float(np.mean(evidence[phase::beats_per_bar])),
+        )
         downbeats = [round(float(x), 4) for x in beats[best_phase::beats_per_bar]]
     else:
         downbeats = [round(float(x), 4) for x in raw_downbeats]
