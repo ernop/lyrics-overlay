@@ -27,6 +27,8 @@ const NEIGHBOUR_SECONDS = 4;
 export const WORD_BEFORE_NOTE_SECONDS = 0.45;
 export const WORD_AFTER_NOTE_SECONDS = 0.3;
 const MAX_SYLLABLE_TEXT = 64;
+/** Without a melody, words sit on the eighth grid in every meter. */
+const EIGHTH_TICKS = TICKS_PER_QUARTER / 2;
 /** Left-hand chord roots sit from E2 to D#3; the voicing stays inside an octave. */
 const LEFT_HAND_LOWEST_ROOT = 40;
 
@@ -187,7 +189,6 @@ export function produceLeadSheet(record, {lyricLines, scaleSnap, song, source, g
         fail(`scale snap "${scaleSnap}" is not one of ${SCALE_SNAP_MODES.join(', ')}`);
     const score = applyScoreEdits(record);
     const [beatsPerBar, denominator] = score.meter;
-    const ticksPerBeat = TICKS_PER_QUARTER * 4 / denominator;
     const duration = Number(record.duration) || 0;
     const {timeToBeat, beatToTime} = buildBeatTimeMap(score.beats, score.bpm, duration);
     const report = {
@@ -213,6 +214,12 @@ export function produceLeadSheet(record, {lyricLines, scaleSnap, song, source, g
     // In x/8 meters the tracker beat is an eighth: eighths are the grid, and
     // triplets of an eighth are not a simple lead sheet's rhythm.
     const grid = denominator === 8 ? 1 : chooseGrid(voices.flat().map(note => timeToBeat(note.start) - anchorBeat));
+    // A song on eighth triplets throughout is written in compound time (2/4
+    // as 6/8, 3/4 as 9/8, 4/4 as 12/8): each tracker beat a dotted quarter,
+    // each triplet a plain eighth, so no beat needs a "3" (docs/product.md,
+    // "Triplet songs are written in compound time").
+    const compound = denominator === 4 && grid === 1 / 3;
+    const ticksPerBeat = compound ? TICKS_PER_QUARTER * 3 / 2 : TICKS_PER_QUARTER * 4 / denominator;
     const gridTicks = Math.round(grid * ticksPerBeat);
     report.gridTicks = gridTicks;
     const barTicks = beatsPerBar * ticksPerBeat;
@@ -431,7 +438,7 @@ export function produceLeadSheet(record, {lyricLines, scaleSnap, song, source, g
         }
         let tick = null;
         if (!melody.length)
-            tick = Math.max(0, Math.round((timeToBeat(word.start) - firstBarBeat) * 2) * (ticksPerBeat / 2));
+            tick = Math.max(0, Math.round((timeToBeat(word.start) - firstBarBeat) * ticksPerBeat / EIGHTH_TICKS) * EIGHTH_TICKS);
         else if (noteOf[wi] >= 0)
             tick = melody[noteOf[wi]].onset;
         else
@@ -496,9 +503,9 @@ export function produceLeadSheet(record, {lyricLines, scaleSnap, song, source, g
         provenance: {generator, generatedAt},
         pickupTicks: 0,
         bars,
-        meters: [{bar: 1, numerator: beatsPerBar, denominator}],
+        meters: [compound ? {bar: 1, numerator: beatsPerBar * 3, denominator: 8} : {bar: 1, numerator: beatsPerBar, denominator}],
         keys: [{bar: 1, root: score.key.root, type: keyType}],
-        tempos: [{bar: 1, quarterNotesPerMinute: Math.round(score.bpm * 4 / denominator * 10) / 10}],
+        tempos: [{bar: 1, quarterNotesPerMinute: Math.round(score.bpm * ticksPerBeat / TICKS_PER_QUARTER * 10) / 10}],
         sections: [],
         chords: chords.map(chord => ({...position(chord.beat), root: chord.root, quality: chord.quality, bass: chord.bass})),
         lyrics: lyricsOut.map(entry => ({

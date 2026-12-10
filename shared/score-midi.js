@@ -103,7 +103,13 @@ export function buildMidiPlaybackPlan(leadSheet) {
     if (!leadSheet || !Array.isArray(leadSheet.measures) || !leadSheet.measures.length)
         return null;
 
-    const bpm = Math.max(30, Math.min(240, Number(leadSheet.bpm) || 120));
+    // The sheet's tempo is validated (20-400 quarters a minute); positions
+    // become MIDI ticks through it, so it is used as is.
+    const bpm = leadSheet.bpm;
+    if (!Number.isFinite(bpm) || bpm <= 0)
+        throw new Error(`MIDI plan: the engraved sheet has no tempo (${bpm})`);
+    // Metronome clicks per felt beat: dotted quarters in 6/8, 9/8, 12/8.
+    const beatQuarters = leadSheet.beatQuarters;
     const meter = Array.isArray(leadSheet.meter) && leadSheet.meter.length === 2 ? leadSheet.meter : [4, 4];
     const barBeats = Number(leadSheet.barBeats) || 4;
     const secPerBeat = 60 / bpm;
@@ -187,19 +193,21 @@ export function buildMidiPlaybackPlan(leadSheet) {
         const mStart = Number(m.startTime);
         const mEnd = Number(m.endTime);
         const mBars = Math.max(1, m.multiRest || 1);
-        const totalB = Math.round(mBars * barBeats);
-        const stepSec = (mEnd - mStart) / Math.max(1, totalB);
+        const clicksPerBar = Math.max(1, Math.round(barBeats / beatQuarters));
+        const totalB = mBars * clicksPerBar;
+        const stepSec = (mEnd - mStart) / totalB;
         for (let bi = 0; bi < totalB; bi++) {
             beats.push({
                 time: mStart + bi * stepSec,
-                downbeat: (bi % Math.max(1, Math.round(barBeats))) === 0,
-                barNumber: m.barNumber + Math.floor(bi / Math.max(1, Math.round(barBeats))),
+                downbeat: bi % clicksPerBar === 0,
+                barNumber: m.barNumber + Math.floor(bi / clicksPerBar),
             });
         }
     }
 
     return {
         bpm,
+        beatQuarters,
         meter,
         fifths: leadSheet.keySig?.fifths ?? 0,
         isMinor: leadSheet.key?.type?.includes('minor') ?? false,
@@ -282,7 +290,7 @@ export function encodeLeadSheetMidi(leadSheet, {
     const conductorEvents = [
         {tick: 0, order: 0, bytes: metaEvent(0x03, [...utf8.encode(String(title).slice(0, 120))])},
         {tick: 0, order: 0, bytes: metaEvent(0x51, [(usPerQuarter >> 16) & 0xff, (usPerQuarter >> 8) & 0xff, usPerQuarter & 0xff])},
-        {tick: 0, order: 0, bytes: metaEvent(0x58, [plan.meter[0] & 0xff, denPow & 0xff, 24, 8])},
+        {tick: 0, order: 0, bytes: metaEvent(0x58, [plan.meter[0] & 0xff, denPow & 0xff, Math.round(24 * plan.beatQuarters), 8])},
         {tick: 0, order: 0, bytes: metaEvent(0x59, [fifthsByte, plan.isMinor ? 1 : 0])},
     ];
 

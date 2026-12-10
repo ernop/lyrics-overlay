@@ -734,11 +734,22 @@ from scratch when they are not.
   starts, so bar numbers stay put when notes are edited; a chord edit must
   be a chord symbol the sheet can read (the editor says so inline and does
   not save free text, and offers to remove stored chord edits it cannot
-  place); swung songs are written in eighth triplets with a "3" (and a
-  bracket when the group is not one beam) instead of dotted sixteenths;
-  the key heard by the microphone is no longer used when a song has no
-  detected key (the sheet says it is unavailable and offers to extract the
-  melody again).
+  place); swung songs are written in compound time (below) instead of
+  dotted sixteenths; the key heard by the microphone is no longer used
+  when a song has no detected key (the sheet says it is unavailable and
+  offers to extract the melody again).
+- **Triplet songs are written in compound time (2026-12-10).** A song whose
+  melody sits on eighth triplets throughout is written in 6/8, 9/8 or 12/8
+  (from 2/4, 3/4, 4/4): each beat a dotted quarter, each triplet a plain
+  eighth, a long-short pair ♩♪. Written in simple time every beat carried
+  a "3", which is harder to read; compound time writes the same notes
+  exactly, including the middle triplet, which a "Swing" marking over
+  straight eighths could not (7-37 % of the notes of the swung songs
+  measured). Rests and long notes follow the dotted-quarter beats (silence
+  after a beat's first eighth stays in eighth rests). The tempo shown is
+  per dotted quarter. Consequence: the sheet editor's meter buttons still
+  set how many tracker beats make a bar, so such a song shows "2/4"
+  pressed over a 6/8 sheet.
 - **Lyric words are timed by forced alignment (2026-12-10).** When the
   song has synced lyrics, the extractor times their words against the
   isolated lead vocal with a CTC aligner (torchaudio's `MMS_FA`, about

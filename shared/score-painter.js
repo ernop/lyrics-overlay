@@ -1728,8 +1728,8 @@ export function paintLeadSheetPage(cr, leadSheet, {
                 parts.push(leadSheet.keyLabel);
             if (hf.time && leadSheet.meter)
                 parts.push(`${leadSheet.meter[0]}/${leadSheet.meter[1]}`);
-            if (hf.bpm && leadSheet.bpm)
-                parts.push(`${leadSheet.bpm} BPM`);
+            if (hf.bpm && leadSheet.beatBpm)
+                parts.push(`${leadSheet.beatBpm} BPM`);
             if (hf.clef && leadSheet.clef === 'treble-8vb')
                 parts.push('8vb');
             if (leadSheet.hasMultipleVoices)

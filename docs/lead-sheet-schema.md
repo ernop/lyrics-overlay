@@ -185,7 +185,11 @@ Tests: `tests/lead-sheet-producer.test.mjs`.
   `scaleSnap` mode); start and length from the note's seconds; onsets on
   straight eighths, or eighth triplets when sixteenth-grid error (over
   both voices) exceeds triplet-grid error by 15 % (x/8 meters always
-  straight eighths); two notes on one grid point
+  straight eighths). A song on eighth triplets is written in compound
+  time: 2/4, 3/4, 4/4 become 6/8, 9/8, 12/8, a tracker beat a dotted
+  quarter (36 ticks) and each triplet an eighth (12 ticks), so the sheet
+  holds no tuplets (docs/product.md, "Triplet songs are written in
+  compound time"). Two notes on one grid point
   keep the longer; each note ends where the next begins (gaps under one
   grid step close) and lasts at most two bars. The producer keeps note
   and lyric positions as whole ticks from the start of bar 1 throughout:
@@ -223,7 +227,8 @@ Tests: `tests/lead-sheet-producer.test.mjs`.
   line it crosses.
 - **Key and tempo:** the (overridden) key's root, written major when its
   scale has a major third and minor otherwise; tempo in quarter notes
-  from the record's BPM.
+  from the record's BPM (a tracker beat is a quarter in x/4, an eighth in
+  the extractor's 6/8, a dotted quarter in compound time).
 
 ## Drawing the sheet (the engraver)
 
@@ -245,6 +250,16 @@ the sheet's.
   Anything else is a producer bug and throws.
 - **6/8 and other x/8 meters:** a bar is `meter[0]` eighths (72 ticks in
   6/8), the beat group a dotted quarter, `barBeats` in quarter notes (3).
+  In 6/8, 9/8 and 12/8 notes and rests are split at the dotted-quarter
+  beats they cross (whole beats are dotted quarters, two at a time dotted
+  halves); silence after a beat's first eighth is eighth rests; a silent
+  12/8 half bar is a dotted half rest.
+- **Tempo:** the layout's `bpm` is quarter notes per minute in every
+  meter, because its positions (`beatInBar`, `barBeats`) are quarter
+  notes; the editor's note lengths and the MIDI export use it.
+  `beatQuarters` is the beat the music is felt in (1.5 in compound time)
+  and `beatBpm`, the tempo the headers show, counts it. The MIDI file's
+  metronome clicks once per felt beat.
 - **Voices:** "Vocal voices" both/top/bottom picks the melody and/or the
   second voice; where only one voice sings, both "top" and "bottom" show
   it, so a passage is never blank.

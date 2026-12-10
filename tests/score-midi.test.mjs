@@ -125,3 +125,41 @@ test('encodeLeadSheetMidi emits separate Voice 1 (ch 0), Voice 2 (ch 1), and Cho
     const bytes = encodeLeadSheetMidi(duet, {title: 'Duet Test'});
     assert.equal(readU16(bytes, 10), 4, 'duet with chords must emit 4 tracks (Meta + Voice 1 + Voice 2 + Chords)');
 });
+
+test('a 12/8 sheet plays in quarters per minute and clicks once per dotted quarter', async () => {
+    const {buildLeadSheet} = await import('../shared/lead-sheet-engraver.js');
+    // Tracker beats every 0.5 s (120 a minute), bars of four, eighth triplets: written 12/8.
+    const spb = 0.5;
+    const beats = Array.from({length: 17}, (_, i) => i * spb);
+    const sheet = buildLeadSheet({
+        version: 2,
+        videoId: 'testvideo01',
+        duration: 8,
+        bpm: 120,
+        meter: [4, 4],
+        key: {root: 0, type: 'major'},
+        beats,
+        downbeats: beats.filter((_, i) => i % 4 === 0),
+        words: [],
+        chords: [],
+        notes: [0, 1 / 3, 2 / 3, 1, 4 / 3, 5 / 3, 2, 4].map((b, i) => ({id: i + 1, start: b * spb, end: b * spb + 0.15, pitch: 64})),
+    }, {lyricLines: [], scaleSnap: 'soft'});
+    assert.deepEqual(sheet.meter, [12, 8]);
+    const plan = buildMidiPlaybackPlan(sheet);
+    assert.equal(plan.bpm, 180);
+    const bar1 = plan.beats.filter(b => b.barNumber === 1);
+    assert.deepEqual(bar1.map(b => [b.time, b.downbeat]), [[0, true], [0.5, false], [1, false], [1.5, false]]);
+
+    // Tempo meta: 60e6 / 180 us per quarter; time signature 12/8 clicking every 36 MIDI clocks.
+    const bytes = encodeLeadSheetMidi(sheet, {title: 'Compound'});
+    const at = (marker) => {
+        for (let i = 0; i < bytes.length - marker.length; i++)
+            if (marker.every((v, k) => bytes[i + k] === v))
+                return i + marker.length;
+        throw new Error(`no ${marker}`);
+    };
+    const tempo = at([0xff, 0x51, 0x03]);
+    assert.equal((bytes[tempo] << 16) | (bytes[tempo + 1] << 8) | bytes[tempo + 2], Math.round(60e6 / 180));
+    const timeSig = at([0xff, 0x58, 0x04]);
+    assert.deepEqual([...bytes.slice(timeSig, timeSig + 4)], [12, 3, 36, 8]);
+});

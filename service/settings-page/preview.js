@@ -1445,7 +1445,7 @@ export class LeadSheetPreviewCanvas {
             if (values['score-header-time'] === true)
                 metaParts.push(`${sheet.meter[0]}/${sheet.meter[1]}`);
             if (values['score-header-bpm'] !== false)
-                metaParts.push(`${sheet.bpm} BPM`);
+                metaParts.push(`${sheet.beatBpm} BPM`);
             if (values['score-header-clef'] === true && sheet.clef === 'treble-8vb')
                 metaParts.push('8vb');
             if (values['score-header-bars'] !== false)

@@ -1779,7 +1779,7 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
             const parts = [];
             if (vals['score-header-key'] !== false && leadSheet.keyLabel) parts.push(leadSheet.keyLabel);
             if (Boolean(vals['score-header-time'])) parts.push(`${leadSheet.meter[0]}/${leadSheet.meter[1]}`);
-            if (vals['score-header-bpm'] !== false) parts.push(`${leadSheet.bpm} BPM`);
+            if (vals['score-header-bpm'] !== false) parts.push(`${leadSheet.beatBpm} BPM`);
             if (Boolean(vals['score-header-clef']) && leadSheet.clef === 'treble-8vb') parts.push('8vb');
             if (vals['score-header-bars'] !== false) parts.push(`${leadSheet.totalBars} bars`);
             parts.push(`${leadSheet.noteCount} notes`);

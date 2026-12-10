@@ -79,16 +79,16 @@ function straightFigures(startBeat, durBeats, barBeats) {
 }
 
 /** Splits [tick, tick + ticks) at beat lines into the part before the first beat, whole beats, and the part after. */
-function splitAtBeats(tick, ticks) {
+function splitAtBeats(tick, ticks, beatTicks = Q) {
     const parts = [];
     const end = tick + ticks;
     let t = tick;
-    if (t % Q) {
-        const stop = Math.min(end, t - (t % Q) + Q);
+    if (t % beatTicks) {
+        const stop = Math.min(end, t - (t % beatTicks) + beatTicks);
         parts.push([t, stop - t]);
         t = stop;
     }
-    const wholeEnd = end - (end % Q);
+    const wholeEnd = end - (end % beatTicks);
     if (wholeEnd > t) {
         parts.push([t, wholeEnd - t]);
         t = wholeEnd;
@@ -98,11 +98,80 @@ function splitAtBeats(tick, ticks) {
     return parts;
 }
 
+/** 6/8, 9/8 and 12/8: felt in dotted quarters, three eighths each. */
+const isCompound = meter => meter.denominator === 8 && meter.numerator % 3 === 0 && meter.numerator > 3;
+const DOTTED_QUARTER = Q * 3 / 2;
+
+/** Quarter notes in the beat a meter is felt in: a dotted quarter in compound time, else the denominator's note. */
+function quartersPerFeltBeat(meter) {
+    return isCompound(meter) ? 1.5 : 4 / meter.denominator;
+}
+
+/**
+ * Compound time shows its beats: a note or rest is split at the dotted
+ * quarters it crosses; whole beats are dotted quarters, two at a time dotted
+ * halves. Inside a beat, notes take plain figures (♪♩ is fine), but silence
+ * after the beat's first eighth stays in eighth rests, never a quarter rest.
+ */
+function compoundNoteFigures(tick, ticks) {
+    return splitAtBeats(tick, ticks, DOTTED_QUARTER).flatMap(([t, n]) => {
+        let figs;
+        if (t % DOTTED_QUARTER === 0 && n % DOTTED_QUARTER === 0) {
+            figs = [];
+            for (let beats = n / DOTTED_QUARTER; beats > 0; beats -= 2)
+                figs.push(...decomposeRhythm(beats >= 2 ? 3 : 1.5, false));
+        } else {
+            figs = decomposeRhythm(n / Q, false);
+        }
+        const out = [];
+        let at = t;
+        for (const fig of figs) {
+            out.push({tick: at, ticks: Math.round(fig.beats * Q), fig, tupletBeat: null});
+            at += Math.round(fig.beats * Q);
+        }
+        out.at(-1).ticks = t + n - out.at(-1).tick;
+        return out;
+    });
+}
+
+function compoundRests(tick, ticks, barTicks) {
+    const rest = (t, n, figure, dots, wholeBar = false) => ({kind: 'rest', beatInBar: t / Q, beats: n / Q, figure, dots, wholeBar, tuplet: null});
+    if (tick === 0 && ticks === barTicks)
+        return [rest(0, ticks, 'whole', 0, true)];
+    return splitAtBeats(tick, ticks, DOTTED_QUARTER).flatMap(([t, n]) => {
+        const out = [];
+        let at = t;
+        const end = t + n;
+        while (at < end) {
+            const left = end - at;
+            const onBeat = at % DOTTED_QUARTER === 0;
+            // 12/8: a silent half bar is one dotted half rest.
+            if (onBeat && left >= 2 * DOTTED_QUARTER && barTicks === 4 * DOTTED_QUARTER && at % (2 * DOTTED_QUARTER) === 0) {
+                out.push(rest(at, 2 * DOTTED_QUARTER, 'half', 1));
+                at += 2 * DOTTED_QUARTER;
+            } else if (onBeat && left >= DOTTED_QUARTER) {
+                out.push(rest(at, DOTTED_QUARTER, 'quarter', 1));
+                at += DOTTED_QUARTER;
+            } else if (onBeat && left >= Q) {
+                out.push(rest(at, Q, 'quarter', 0));
+                at += Q;
+            } else if (at % (Q / 2) === 0 && left >= Q / 2) {
+                out.push(rest(at, Q / 2, 'eighth', 0));
+                at += Q / 2;
+            } else {
+                out.push(rest(at, Q / 4, 'sixteenth', 0));
+                at += Q / 4;
+            }
+        }
+        return out;
+    });
+}
+
 const isStraight = (tick, ticks) => tick % 6 === 0 && ticks % 6 === 0;
 const isTriplet = (tick, ticks) => tick % 8 === 0 && ticks % 8 === 0;
 
 /** [{tick, ticks, fig, tupletBeat}] for a note piece inside one bar. */
-function noteFigures(tick, ticks, barBeats) {
+function noteFigures(tick, ticks, barBeats, compound) {
     const straight = (t, n) => {
         const out = [];
         let at = t;
@@ -115,6 +184,8 @@ function noteFigures(tick, ticks, barBeats) {
         out.at(-1).ticks = t + n - out.at(-1).tick;
         return out;
     };
+    if (compound && isStraight(tick, ticks))
+        return compoundNoteFigures(tick, ticks);
     if (isStraight(tick, ticks))
         return straight(tick, ticks);
     if (!isTriplet(tick, ticks))
@@ -125,7 +196,9 @@ function noteFigures(tick, ticks, barBeats) {
 }
 
 /** Rest items filling [tick, tick + ticks) of one bar. */
-function restItems(tick, ticks, barBeats) {
+function restItems(tick, ticks, barBeats, compound) {
+    if (compound && isStraight(tick, ticks))
+        return compoundRests(tick, ticks, barBeats * Q);
     if (isStraight(tick, ticks))
         return packRestSpan(tick / Q, ticks / Q, barBeats);
     if (!isTriplet(tick, ticks))
@@ -193,6 +266,7 @@ function engrave({sheet, secondVoice, sources, report}, {displayKey, clefOverrid
     const meter = sheet.meters[0];
     const barTicks = ticksPerBar(meter);
     const barBeats = barTicks / Q;
+    const compound = isCompound(meter);
     const timeline = barTimeline(sheet);
     const secondsAt = tick => secondsAtTick(timeline, tick);
     const keySig = keySignatureFor(displayKey);
@@ -266,7 +340,7 @@ function engrave({sheet, secondVoice, sources, report}, {displayKey, clefOverrid
         const emitPieces = (list, {emitRests, forcedStemDir}) => {
             let cursor = 0;
             const rests = (from, to, voice) => {
-                for (const rest of restItems(from, to - from, barBeats))
+                for (const rest of restItems(from, to - from, barBeats, compound))
                     items.push({...rest, tuplet: tupletId(rest.tuplet, voice)});
             };
             for (const p of list) {
@@ -296,7 +370,7 @@ function engrave({sheet, secondVoice, sources, report}, {displayKey, clefOverrid
                     if (hMidi !== null)
                         harmonies.push({direction: 'below', ...spellMidi(hMidi, keySig, octaveShift)});
                 }
-                const figs = noteFigures(p.tick, p.ticks, barBeats);
+                const figs = noteFigures(p.tick, p.ticks, barBeats, compound);
                 figs.forEach((f, fi) => {
                     const absStart = bar.startTick + f.tick;
                     items.push({
@@ -497,7 +571,13 @@ function engrave({sheet, secondVoice, sources, report}, {displayKey, clefOverrid
         key: displayKey,
         keyLabel: keyName(displayKey),
         keySig,
-        bpm: Math.round(sheet.tempos[0].quarterNotesPerMinute * meter.denominator / 4),
+        // Positions here are in quarter notes (`beatInBar`, `barBeats`), so the
+        // tempo that turns them into seconds is quarters per minute in every
+        // meter. `beatQuarters` is the beat the music is felt in (a dotted
+        // quarter in 6/8, 9/8 and 12/8); `beatBpm`, the tempo shown, counts it.
+        bpm: sheet.tempos[0].quarterNotesPerMinute,
+        beatQuarters: quartersPerFeltBeat(meter),
+        beatBpm: Math.round(sheet.tempos[0].quarterNotesPerMinute / quartersPerFeltBeat(meter)),
         meter: [meter.numerator, meter.denominator],
         barBeats,
         totalBars: timeline.length,

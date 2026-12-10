@@ -178,14 +178,23 @@ test('two notes on one eighth become one, the longer kept', () => {
     assert.equal(sheet.melody.find(n => n.bar === 3 && n.tick === 0).midi, 72);
 });
 
-test('triplet-feel onsets get an eighth-triplet grid', () => {
-    const base = record();
+test('triplet-feel songs are written in compound time, each triplet a plain eighth', () => {
     const notes = [0, 1 / 3, 2 / 3, 1, 4 / 3, 5 / 3].map((b, i) => ({
         id: i + 1, start: 1.0 + b * 0.5, end: 1.0 + b * 0.5 + 0.15, pitch: 67, beat: b, durBeats: 1 / 3, bar: 1,
     }));
-    const {sheet, report} = produceLeadSheet({...base, notes, words: []}, options({lyricLines: []}));
-    assert.equal(report.gridTicks, 8);
-    assert.deepEqual(sheet.melody.map(n => n.tick), [0, 8, 16, 24, 32, 40]);
+    for (const [meter, written] of [[[4, 4], [12, 8]], [[3, 4], [9, 8]], [[2, 4], [6, 8]]]) {
+        const base = record();
+        const downbeats = base.beats.filter((_, i) => i >= 2 && (i - 2) % meter[0] === 0);
+        const {sheet, report} = produceLeadSheet({...base, meter, downbeats, notes, words: []}, options({lyricLines: []}));
+        assert.equal(report.gridTicks, 12, `${meter} on eighths`);
+        assert.deepEqual([sheet.meters[0].numerator, sheet.meters[0].denominator], written);
+        // A tracker beat (0.5 s, 120 a minute) is a dotted quarter: 180 quarters a minute.
+        assert.equal(sheet.tempos[0].quarterNotesPerMinute, 180);
+        assert.deepEqual(sheet.melody.map(n => n.tick), [0, 12, 24, 36, 48, 60]);
+    }
+    // Straight eighths stay in simple time.
+    const {sheet} = produceLeadSheet(record(), options());
+    assert.deepEqual([sheet.meters[0].numerator, sheet.meters[0].denominator, sheet.tempos[0].quarterNotesPerMinute], [4, 4, 120]);
 });
 
 // Seeded made-up swung songs: notes on eighth triplets of several lengths
@@ -219,7 +228,7 @@ test('swung songs with words inside held notes always give valid sheets', () => 
             return {start, end: start + 0.1, word: `w${i}`};
         }).sort((a, b) => a.start - b.start);
         const {report} = produceLeadSheet({...base, notes, words}, options({lyricLines: []}));
-        assert.equal(report.gridTicks, 8, `song ${song} on the triplet grid`);
+        assert.equal(report.gridTicks, 12, `song ${song} on eighths of 12/8`);
     }
 });
 
