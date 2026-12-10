@@ -236,7 +236,7 @@ export function createScoreGenerator({config, projectDir, runtimeDir = null, yta
     let runSeq = 0;
     const lyricsDir = runtimeDir || GLib.build_filenamev([GLib.get_user_runtime_dir(), 'lyrics-overlay']);
 
-    return ({videoId, identity = null, plainLyrics = '', lyricLines = [], leadVocalPath = '', force = false, freshAudio = false, quality = 'standard', onStage}) => {
+    return ({videoId, identity = null, plainLyrics = '', lyricLines = [], leadVocalPath = '', force = false, freshAudio = false, quality = 'standard', backfill = false, onStage}) => {
         const argv = extractorArgv(config, projectDir);
         argv.push(
             `--video-id=${videoId}`,
@@ -254,9 +254,13 @@ export function createScoreGenerator({config, projectDir, runtimeDir = null, yta
         if (config.cookiesFromBrowser)
             argv.push('--cookies-from-browser', config.cookiesFromBrowser);
         if (config.gpuGate) {
-            const gate = quality === 'high'
+            let gate = quality === 'high'
                 ? {...config.gpuGate, minutes: Math.max(8, Number(config.gpuGate.minutes) || 6)}
                 : config.gpuGate;
+            // Stored songs re-extracted in a batch: nobody waits on them, so
+            // they queue behind interactive GPU work and may wait longer for it.
+            if (backfill)
+                gate = {...gate, lane: 'backfill', waitMinutes: 10};
             argv.push('--gpu-gate-json', JSON.stringify(gate));
         }
         // The reference lyrics: plain text prompts Whisper; synced lines (on

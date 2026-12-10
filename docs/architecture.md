@@ -575,6 +575,19 @@ Active when `scoreGenerator` is configured in `settings.json` and either
   `alignedLines` predates this and has no `wordTiming`; the command
   refuses it and asks for a new extraction. A new extraction of the song
   cancels a running re-timing.
+- **Re-extracting stored songs**: `GET /api/stored-scores` lists every
+  stored score (`status`, `at`, `retimable`: has `alignedLines` and
+  `heardWords`, `failure`: the last failed re-extraction) and the video
+  being extracted. The `reextractStored` command (`videoId`) extracts a
+  stored song that need not be playing: forced, at its stored quality,
+  in the GPU gate's `backfill` lane with a 10-minute wait for the gate,
+  and only when no extraction runs and the song playing has its melody.
+  When a song plays that wants its melody, the stored song's run is
+  cancelled; `scripts/reextract-stored-songs.mjs` tries it again.
+- **A failed re-extraction keeps the sheet**: when a song with a ready
+  score is extracted again and the run fails, the stored score is
+  untouched; the failure is in `state.score.failure` (the settings page
+  shows it) and in `/api/stored-scores` until the song's next run.
 - **Failures**: `device: "cuda"` without CUDA stops the run (only `auto`
   chooses); a second-voice extraction error keeps the lead and is
   reported as `harmonyErrors` and in the service log. The lead-vocal

@@ -783,3 +783,14 @@ from scratch when they are not.
   Ernest chose this over re-extracting the melody (about 100 s of GPU) or
   leaving the words stale. A move under a second keeps the words: the
   aligner looks for each line from a second before its time.
+- **Stored songs are re-extracted in one background batch (owner,
+  2026-12-10).** Sheets extracted before the kept lead vocal cannot have
+  their words re-timed, so each stored song is extracted again, one at a
+  time, in the GPU gate's backfill lane, keeping the song-level edits
+  (tempo, meter, key, clef, barline shift). The batch steps aside for a
+  song that is playing and needs its melody.
+- **A failed re-extraction keeps the sheet (2026-12-10).** A song that
+  already has a sheet keeps it when extracting it again fails, and the
+  settings page says why the new run failed. A failed run used to replace
+  the sheet with the error, which in a batch of sixty would have taken
+  sheets away for a passing download or GPU failure.

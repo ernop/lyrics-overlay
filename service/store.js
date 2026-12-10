@@ -39,6 +39,20 @@ export class JsonStore {
         return this._path('vocals', `${videoId}.flac`);
     }
 
+    /** Video ids of every stored score. */
+    listScoreIds() {
+        const dir = Gio.File.new_for_path(this._path('scores'));
+        const children = dir.enumerate_children('standard::name', Gio.FileQueryInfoFlags.NONE, null);
+        const ids = [];
+        for (let info = children.next_file(null); info; info = children.next_file(null)) {
+            const name = info.get_name();
+            if (name.endsWith('.json'))
+                ids.push(name.slice(0, -'.json'.length));
+        }
+        children.close(null);
+        return ids.sort();
+    }
+
     _path(...parts) {
         return GLib.build_filenamev([this._root, ...parts]);
     }

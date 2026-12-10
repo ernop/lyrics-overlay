@@ -70,6 +70,7 @@ function makeHarness({generateScore, retimeWords, scoreEnabled = false, onSearch
         loadScore: id => (saved.scores.has(id) ? structuredClone(saved.scores.get(id)) : null),
         saveScore: rec => saved.scores.set(rec.videoId, structuredClone(rec)),
         leadVocalPath: id => `/state/vocals/${id}.flac`,
+        listScoreIds: () => [...saved.scores.keys()].sort(),
     };
     let nextHandle = 1;
     const pending = [];
@@ -108,12 +109,12 @@ function makeHarness({generateScore, retimeWords, scoreEnabled = false, onSearch
         scoreEnabled,
     });
     const flush = () => new Promise(resolve => setImmediate(resolve));
-    const report = (mediaTime, playing = true) => core.report(1, {
+    const report = (mediaTime, playing = true, videoId = 'grace001') => core.report(1, {
         sampledAt: now,
         heartbeatMs: playing ? 5000 : null,
         metadata: {
             host: 'www.youtube.com',
-            videoId: 'grace001',
+            videoId,
             title: 'Amazing Grace',
             author: 'Singer - Topic',
             lengthSeconds: 200,
@@ -125,7 +126,7 @@ function makeHarness({generateScore, retimeWords, scoreEnabled = false, onSearch
             ytmByline: '',
         },
         media: {
-            videoId: 'grace001',
+            videoId,
             currentTime: mediaTime,
             duration: 200,
             paused: !playing,
@@ -305,6 +306,65 @@ test('re-timing to lyrics without timing takes the transcript, and is refused wh
     await fresh.flush();
     assert.equal(fresh.core.state().score.wordTiming, null);
     assert.equal(fresh.core.command({op: 'retimeWords'}).error, 'This melody was extracted before words could be re-timed; extract it again.');
+});
+
+test('a failed re-extraction keeps the sheet the song had, and says so', async () => {
+    const results = [{...structuredClone(SAMPLE_SCORE), heardWords: []}, {ok: false, error: 'yt-dlp could not download the audio'}];
+    const h = makeHarness({
+        scoreEnabled: false,
+        generateScore: () => ({promise: Promise.resolve(results.shift()), cancel: () => {}}),
+    });
+    h.report(10.5, true);
+    await h.flush();
+    await h.flush();
+    h.core.command({op: 'generateScore', force: true});
+    await h.flush();
+    const sheet = structuredClone(h.saved.scores.get('grace001'));
+    h.core.command({op: 'generateScore', force: true});
+    await h.flush();
+    assert.deepEqual(h.saved.scores.get('grace001'), sheet, 'the stored sheet is untouched');
+    assert.equal(h.core.state().score.status, 'ready');
+    assert.equal(h.core.state().score.failure,
+        'Re-extracting the melody failed (yt-dlp could not download the audio); the sheet before it is kept.');
+});
+
+test('stored songs are re-extracted in the backfill lane, one at a time, and step aside for the song playing', async () => {
+    const calls = [];
+    const h = makeHarness({
+        scoreEnabled: true,
+        generateScore: args => {
+            const call = {args, cancelled: false, resolve: null};
+            calls.push(call);
+            return {promise: new Promise(r => { call.resolve = r; }), cancel: () => { call.cancelled = true; }};
+        },
+    });
+    h.report(10.5, true);
+    await h.flush();
+    await h.flush();
+    assert.equal(calls.length, 1, 'the playing song is extracted');
+    calls[0].resolve({...structuredClone(SAMPLE_SCORE), heardWords: []});
+    await h.flush();
+    h.report(30, false);
+    h.advance(200_000);
+    h.report(30, false);
+
+    assert.equal(h.core.command({op: 'reextractStored', videoId: 'nostored01'}).error, 'No stored sheet for this song');
+    assert.deepEqual(h.core.command({op: 'reextractStored', videoId: 'grace001'}), {ok: true});
+    assert.deepEqual([calls[1].args.videoId, calls[1].args.backfill, calls[1].args.force], ['grace001', true, true]);
+    assert.equal(h.core.command({op: 'reextractStored', videoId: 'grace001'}).busy, true, 'one at a time');
+    const listed = h.core.storedScores();
+    assert.equal(listed.extracting, 'grace001');
+    assert.deepEqual(listed.songs.map(song => [song.videoId, song.status, song.retimable]), [['grace001', 'ready', true]]);
+
+    // Another song starts playing: the stored song steps aside for it.
+    h.report(5, true, 'other0001');
+    await h.flush();
+    await h.flush();
+    assert.equal(calls[1].cancelled, true);
+    assert.equal(calls.at(-1).args.videoId, 'other0001');
+    assert.equal(calls.at(-1).args.backfill, false);
+    assert.equal(h.core.storedScores().extracting, 'other0001');
+    assert.equal(h.core.command({op: 'reextractStored', videoId: 'grace001'}).busy, true);
 });
 
 test('a generator that throws instead of failing through its promise does not leave scoring busy', async () => {

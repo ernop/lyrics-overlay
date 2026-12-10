@@ -567,6 +567,13 @@ process.stdout.write(JSON.stringify({
     const kept = JSON.parse((await request(port, {urlPath: '/api/score'})).body);
     assert.equal(kept.score.edits.tempoMul, 2);
     assert.equal(kept.score.edits.chordOverrides, undefined);
+
+    // The stored-song batch: the listing, and commands that name their song.
+    const listing = JSON.parse((await request(port, {urlPath: '/api/stored-scores'})).body);
+    assert.deepEqual(listing.songs.map(song => [song.videoId, song.status]), [['scorevid123', 'ready']]);
+    assert.equal(listing.extracting, null);
+    assert.deepEqual(JSON.parse((await pagePost(port, '/api/command', {op: 'reextractStored', videoId: 'notstored01'})).body),
+        {ok: false, error: 'No stored sheet for this song'}, 'the command carries its videoId to the service');
 });
 
 test('telemetry logs user actions locally with coalescing and stripping, and CycleSong cycles playing tabs', async t => {

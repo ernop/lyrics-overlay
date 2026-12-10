@@ -429,7 +429,7 @@ export const PAGE_COMMAND_OPS = new Set([
     'tooFast', 'tooSlow', 'resetOffset', 'choose', 'reject',
     'searchAgain', 'lookUp', 'searchQuery', 'importLyrics', 'saveEditedLyrics',
     'generate', 'generateFromScratch', 'cancelGenerate',
-    'generateScore', 'cancelScore', 'refreshAll', 'analyzeSong', 'editScore', 'retimeWords',
+    'generateScore', 'cancelScore', 'refreshAll', 'analyzeSong', 'editScore', 'retimeWords', 'reextractStored',
 ]);
 
 /** A score as the views get it: what only re-timing its words reads stays in the service. */
@@ -497,6 +497,7 @@ export class LyricsCore {
         this._scoring = null;
         this._retiming = null; // {videoId, lines, handle}
         this._retimeError = null; // {videoId, error}: the last failed re-timing, shown until the next try
+        this._scoreFailure = null; // {videoId, error, at, busy}: a failed re-extraction of a song that kept its sheet
         this._generateSeq = 0;
         this._customSeq = 0;
         this._userRequestedNow = null;
@@ -860,6 +861,8 @@ export class LyricsCore {
         }
         case 'retimeWords':
             return this._retimeWords(command.videoId || session?.videoId);
+        case 'reextractStored':
+            return this._reextractStored(command.videoId);
         case 'cancelScore': {
             if (this._pendingRefreshAll?.videoId === session?.videoId)
                 this._pendingRefreshAll = null;
@@ -1780,6 +1783,11 @@ export class LyricsCore {
             return;
         if (this._scoring && !this._scoring.force && (!this._scoreEnabled || !session || session.videoId !== this._scoring.videoId))
             this._cancelScore(!this._scoreEnabled ? 'sheet music disabled' : (session ? 'switched to another video' : 'playback ended'));
+        // A stored song re-extracted in the background steps aside for the
+        // song playing; its batch tries it again later.
+        if (this._scoring?.backfill && session && session.videoId !== this._scoring.videoId
+            && this._scoreWanted(session, this._video(session.videoId), now))
+            this._cancelScore('yielded to the song playing');
         if (this._scoring || !session)
             return;
         // Wait for an active LRCLIB lookup on this song before auto-starting score
@@ -1827,7 +1835,7 @@ export class LyricsCore {
         return referenceLyricLines(candidate, offset);
     }
 
-    _startScore(videoId, identity, {force, quality = 'standard', freshAudio = false, activateLyrics = false}) {
+    _startScore(videoId, identity, {force, quality = 'standard', freshAudio = false, activateLyrics = false, backfill = false}) {
         const startedAt = this._deps.clock.now();
         const record = this._video(videoId);
         const refPlain = referencePlainLyrics(this._referenceLyricsFor(record));
@@ -1835,6 +1843,8 @@ export class LyricsCore {
         // A new extraction times the words itself.
         if (this._retiming?.videoId === videoId)
             this._cancelRetime('the melody is being extracted again');
+        if (this._scoreFailure?.videoId === videoId)
+            this._scoreFailure = null;
         const job = {
             videoId,
             label: describeIdentity(identity) || videoId,
@@ -1842,6 +1852,7 @@ export class LyricsCore {
             freshAudio: Boolean(freshAudio),
             activateLyrics: Boolean(activateLyrics),
             quality: quality === 'high' ? 'high' : 'standard',
+            backfill: Boolean(backfill),
             stage: 'audio',
             handle: null,
         };
@@ -1868,6 +1879,7 @@ export class LyricsCore {
                 force: Boolean(force),
                 freshAudio: Boolean(freshAudio),
                 quality: job.quality,
+                backfill: job.backfill,
                 onStage: stage => {
                     if (this._scoring !== job || job.stage === stage)
                         return;
@@ -1895,6 +1907,14 @@ export class LyricsCore {
         if (!result?.ok || !Array.isArray(result.notes) || !result.notes.length) {
             const status = result?.skip ? 'skipped' : 'error';
             const error = String(result?.error || 'Could not extract vocal melody');
+            // A failed re-extraction keeps the sheet the song had (docs/product.md,
+            // "A failed re-extraction keeps the sheet"); the failure is shown beside it.
+            if (this._score(videoId)?.status === 'ready') {
+                this._scoreFailure = {videoId, error, at: now, busy: Boolean(result?.busy)};
+                log(`score ${videoId}: re-extraction ${status} (${error}), kept the sheet it had, ${elapsedMs} ms`);
+                this._refresh();
+                return;
+            }
             const record = {version: SCORE_VERSION, videoId, status, at: now, error};
             this._scores.set(videoId, record);
             store.saveScore?.(record);
@@ -1937,6 +1957,8 @@ export class LyricsCore {
         };
         if (this._retimeError?.videoId === videoId)
             this._retimeError = null;
+        if (this._scoreFailure?.videoId === videoId)
+            this._scoreFailure = null;
         this._scores.set(videoId, record);
         store.saveScore?.(record);
 
@@ -1984,6 +2006,52 @@ export class LyricsCore {
             : '';
         log(`score ${videoId}: ready (${record.quality}), ${record.notes.length} notes${voiceNote}, ${record.chords.length} chords, ${record.bpm} BPM${lyricNote}${alignNote}${harmonyNote}${karaokeNote}, ${elapsedMs} ms`);
         this._refresh();
+    }
+
+    // ----- re-extracting stored songs (scripts/reextract-stored-songs.mjs)
+
+    /**
+     * Extracts a stored song again without it playing: in the GPU gate's
+     * backfill lane, one at a time, keeping its sheet if it fails, and
+     * stepping aside for the song playing.
+     */
+    _reextractStored(videoId) {
+        if (!this._deps.generateScore)
+            return {ok: false, error: 'vocal sheet music extraction is not configured'};
+        if (typeof videoId !== 'string' || !videoId)
+            return {ok: false, error: 'reextractStored needs a videoId'};
+        const score = this._score(videoId);
+        if (!score || score.status !== 'ready')
+            return {ok: false, error: 'No stored sheet for this song'};
+        if (this._scoring)
+            return {ok: false, busy: true, error: 'Another melody is being extracted.'};
+        const identity = this._video(videoId).identity;
+        if (!identity)
+            return {ok: false, error: 'The stored song has no identity to extract it by'};
+        const session = this._activeSession();
+        if (session && session.videoId !== videoId && this._scoreWanted(session, this._video(session.videoId), this._deps.clock.now()))
+            return {ok: false, busy: true, error: 'The song playing needs its melody first.'};
+        this._startScore(videoId, identity, {force: true, quality: score.quality === 'high' ? 'high' : 'standard', backfill: true});
+        this._refresh();
+        return {ok: true};
+    }
+
+    /** Every stored score's state, for the stored-song batch (`GET /api/stored-scores`). */
+    storedScores() {
+        return {
+            extracting: this._scoring?.videoId ?? null,
+            songs: this._deps.store.listScoreIds().map(videoId => {
+                const score = this._score(videoId);
+                const failure = this._scoreFailure?.videoId === videoId ? this._scoreFailure : null;
+                return {
+                    videoId,
+                    status: score?.status ?? 'missing',
+                    at: score?.at ?? null,
+                    retimable: Array.isArray(score?.alignedLines) && Array.isArray(score?.heardWords),
+                    failure: failure ? {error: failure.error, at: failure.at, busy: failure.busy} : null,
+                };
+            }),
+        };
     }
 
     // ----- re-timing a score's words to the lyrics now on screen
@@ -2162,6 +2230,9 @@ export class LyricsCore {
             voiceCount: countScoreVoices(existing),
             edited: Boolean(existing.edits && Object.keys(existing.edits).length),
             ...(existing.status === 'ready' ? {wordTiming: this._wordTiming(session.videoId, existing)} : {}),
+            ...(existing.status === 'ready' && this._scoreFailure?.videoId === session.videoId
+                ? {failure: `Re-extracting the melody failed (${this._scoreFailure.error}); the sheet before it is kept.`}
+                : {}),
             ...(background ? {background} : {}),
         };
     }

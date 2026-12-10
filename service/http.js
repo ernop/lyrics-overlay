@@ -283,6 +283,8 @@ export function startHttp({port, hostname, files, core, browser, addon, settings
                 };
             else if (json.op === 'analyzeSong' || json.op === 'refreshAll')
                 cmd = {op: json.op, quality: json.quality};
+            else if (json.op === 'retimeWords' || json.op === 'reextractStored')
+                cmd = {op: json.op, videoId: typeof json.videoId === 'string' ? json.videoId : null};
             else if (json.op === 'editScore')
                 cmd = {
                     op: 'editScore',
@@ -301,7 +303,7 @@ export function startHttp({port, hostname, files, core, browser, addon, settings
             telemetry?.record({
                 source: 'settings',
                 action: `command.${cmd.op}`,
-                target: (cmd.op === 'editScore' ? cmd.videoId : null) ?? core.state().videoId ?? undefined,
+                target: cmd.videoId ?? core.state().videoId ?? undefined,
                 meta,
             });
             respondJson(message, 200, outcome);
@@ -397,6 +399,9 @@ export function startHttp({port, hostname, files, core, browser, addon, settings
                 return;
             case '/api/score':
                 respondJson(message, 200, core.activeScore());
+                return;
+            case '/api/stored-scores':
+                respondJson(message, 200, core.storedScores());
                 return;
             case '/api/score/midi': {
                 const payload = core.activeScore();

@@ -809,6 +809,8 @@ const sCfg = validateScoreGeneratorConfig({command: [${JSON.stringify(fakeCmd)}]
 const lGen = createLyricGenerator({config: lCfg, projectDir: ${JSON.stringify(root)}, runtimeDir: ${JSON.stringify(tmp)}, ytarchiveUrl: null, log: () => {}});
 const sGen = createScoreGenerator({config: sCfg, projectDir: ${JSON.stringify(root)}, runtimeDir: ${JSON.stringify(tmp)}, ytarchiveUrl: null, log: () => {}});
 const retimer = createWordRetimer({config: sCfg, projectDir: ${JSON.stringify(root)}, runtimeDir: ${JSON.stringify(tmp)}, log: () => {}});
+const gatedCfg = validateScoreGeneratorConfig({command: [${JSON.stringify(fakeCmd)}], gpuGate: {command: 'gpu', lane: 'now', waitMinutes: 1}}, 's.json');
+const gatedGen = createScoreGenerator({config: gatedCfg, projectDir: ${JSON.stringify(root)}, runtimeDir: ${JSON.stringify(tmp)}, ytarchiveUrl: null, log: () => {}});
 const ident = {artist: 'Acoustic Duo', title: 'Quiet Guitar Piece', durationSeconds: 10};
 Promise.all([
     lGen({videoId: 'v1', identity: ident, plainLyrics: '', force: true}).promise,
@@ -816,6 +818,8 @@ Promise.all([
     lGen({videoId: 'v2', identity: ident, plainLyrics: 'Real line one\\nReal line two', force: true}).promise,
     sGen({videoId: 'v2', identity: ident, plainLyrics: 'Real line one', lyricLines: [{time: 1.5, text: 'Real line one'}], leadVocalPath: '/kept/v2.flac', force: true}).promise,
     retimer({videoId: 'v2', leadVocalPath: '/kept/v2.flac', lyricLines: [{time: 1.5, text: 'Real line one'}], heardWords: [{start: 1.4, end: 2.1, word: 'Real'}]}).promise,
+    gatedGen({videoId: 'v5', identity: ident, force: true}).promise,
+    gatedGen({videoId: 'v6', identity: ident, force: true, backfill: true}).promise,
 ]).then(results => {
     print(JSON.stringify(results));
     loop.quit();
@@ -826,9 +830,9 @@ loop.run();
         const gjsRes = JSON.parse(gjsOut);
         assert.equal(gjsRes[0].ok, false);
         assert.equal(gjsRes[0].skip, true);
-        // The four generators run at once, so their log lines arrive in any order.
+        // The generators run at once, so their log lines arrive in any order.
         const calls = fs.readFileSync(argvLog, 'utf8').trim().split('\n').map(l => JSON.parse(l));
-        assert.equal(calls.length, 5);
+        assert.equal(calls.length, 7);
         const retimeCall = calls.find(({retime}) => retime);
         assert.deepEqual(retimeCall.retime, {lines: [{time: 1.5, text: 'Real line one'}], heardWords: [{start: 1.4, end: 2.1, word: 'Real'}]});
         assert.deepEqual(retimeCall.args.slice(retimeCall.args.indexOf('--lead-vocal'), retimeCall.args.indexOf('--lead-vocal') + 2), ['--lead-vocal', '/kept/v2.flac']);
@@ -846,6 +850,9 @@ loop.run();
             'score generator hands over the prompt and the synced lines');
         assert.equal(call('score', 'v2').args[call('score', 'v2').args.indexOf('--keep-lead-vocal') + 1], '/kept/v2.flac');
         assert.equal(call('score', 'v1').args.includes('--keep-lead-vocal'), false);
+        const gate = videoId => JSON.parse(call('score', videoId).args[call('score', videoId).args.indexOf('--gpu-gate-json') + 1]);
+        assert.deepEqual([gate('v5').lane, gate('v5').waitMinutes], ['now', 1]);
+        assert.deepEqual([gate('v6').lane, gate('v6').waitMinutes], ['backfill', 10], 'stored-song batches queue behind interactive GPU work');
 
         // A result followed by a failing exit is not trusted, and a lyrics
         // file that cannot be written ends the run as a failure.

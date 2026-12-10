@@ -1495,6 +1495,8 @@ function buildSongDeck() {
             detail = detail ? `${detail} \u00b7 ${sc.message}` : sc.message;
         else if (sc?.status === 'error' && sc.message)
             detail = detail ? `${detail} \u00b7 Melody: ${sc.message}` : `Melody: ${sc.message}`;
+        else if (sc?.failure)
+            detail = detail ? `${detail} \u00b7 ${sc.failure}` : sc.failure;
         else if (bgScore?.message)
             detail = detail ? `${detail} \u00b7 Background: ${bgScore.message} (${bgScore.label})` : `Background: ${bgScore.message} (${bgScore.label})`;
         const words = sc?.wordTiming ?? null;

@@ -149,6 +149,18 @@ overlay, and the testing lessons behind the rules. What it is for:
   unreachable on session D-Bus or the service has a song with no tray
   indicator active.
 
+## Re-extract stored songs
+
+`node scripts/reextract-stored-songs.mjs` extracts again, one at a time,
+every stored song whose score cannot have its words re-timed (extracted
+before the kept lead vocal). The running service does the work in the
+GPU gate's backfill lane, about one to three minutes a song; the script
+starts each song and waits for it, printing video ids only. It is safe
+to stop and run again: it picks up the songs still to do. `--list` shows
+them, `--max N` stops after N songs, and `--before-each "<command>"`
+runs a check before each song and stops the batch when it fails. A song
+that fails keeps its sheet and is listed at the end (exit status 1).
+
 ## Tests
 
 - `npm test`: every unit suite plus the real gjs service against a stub
