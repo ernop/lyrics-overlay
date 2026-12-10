@@ -23,6 +23,16 @@ Node and browsers). Tests: `tests/lead-sheet.test.mjs`.
   voice-wei, and the thing the benchmark harness scores.
 - The **engraving** model is internal to each renderer and may change freely.
 
+The running service serves any stored song's sheet:
+`GET /api/lead-sheet?videoId=<id>&level=L1|L2|L3` answers the validated
+document at that level, made by `shared/lead-sheet-producer.js` from the
+song's score with its edits, the synced lyrics on screen for it, and the
+settings page's scale snap. Refusals are `{error, code}`: 400
+`no_video_id` or `bad_level`, 404 `no_score` (no extracted melody yet),
+422 `unproducible` (the producer cannot read the score) or
+`level_above_sheet` (the song's sheet stops lower, such as L2 for a song
+without chords).
+
 ## Levels
 
 Levels are cumulative. The validator requires each document to hold exactly

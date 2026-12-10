@@ -432,6 +432,11 @@ export const PAGE_COMMAND_OPS = new Set([
     'generateScore', 'cancelScore', 'refreshAll', 'analyzeSong', 'editScore', 'retimeWords', 'reextractStored',
 ]);
 
+/** Lyric lines on the video's clock, the way the sheet places them. */
+function sheetLyricLines(lines, offsetSeconds) {
+    return lines.filter(l => l.text).map(l => ({time: Math.round((l.time - offsetSeconds) * 1000) / 1000, text: l.text}));
+}
+
 /** A score as the views get it: what only re-timing its words reads stays in the service. */
 function drawnScore({alignedLines: _lines, heardWords: _heard, ...drawn}) {
     return drawn;
@@ -2036,6 +2041,29 @@ export class LyricsCore {
         return {ok: true};
     }
 
+    /**
+     * What a stored song's lead sheet is made from (`GET /api/lead-sheet`):
+     * its ready score, the synced lyric lines on screen for it, and the song.
+     * Null when the song has no ready score.
+     */
+    leadSheetSource(videoId) {
+        const score = this._score(videoId);
+        if (!score || score.status !== 'ready')
+            return null;
+        const record = this._video(videoId);
+        const effective = this._effective(record);
+        const lines = effective?.timed ? this._linesFor(effective) : [];
+        const identity = record.identity;
+        return {
+            score: drawnScore(score),
+            lyricLines: sheetLyricLines(lines, Number(record.offsetSeconds) || 0),
+            song: {
+                title: identity?.title || identity?.videoTitle || null,
+                artist: identity?.artist || null,
+            },
+        };
+    }
+
     /** Every stored score's state, for the stored-song batch (`GET /api/stored-scores`). */
     storedScores() {
         return {
@@ -2257,9 +2285,7 @@ export class LyricsCore {
         const st = this._scoreState(session);
         const existing = this._score(session.videoId);
         const readyScore = existing?.status === 'ready' ? drawnScore(existing) : null;
-        const lyricsLines = Array.isArray(lines) && lines.length
-            ? lines.filter(l => l.text).map(l => ({time: Math.round((l.time - offsetSeconds) * 1000) / 1000, text: l.text}))
-            : [];
+        const lyricsLines = Array.isArray(lines) ? sheetLyricLines(lines, offsetSeconds) : [];
         const mediaTime = this._mediaTime(session, now);
         const playing = this._advancing(session);
         const rate = Number(session.media?.playbackRate) || 1;

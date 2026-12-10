@@ -16,9 +16,9 @@ import {PAGE_COMMAND_OPS} from './core.js';
 import {readMonitors} from './monitors.js';
 import {isReportError, parseCommandResult, parseGone, parseReport} from './report-schema.js';
 import {isSettingsError} from './settings-store.js';
-import {isLeadSheetError} from '../shared/lead-sheet.js';
+import {LEVELS, isLeadSheetError, reduceToLevel, validateLeadSheet} from '../shared/lead-sheet.js';
 import {buildLeadSheet} from '../shared/lead-sheet-engraver.js';
-import {isProducerError} from '../shared/lead-sheet-producer.js';
+import {isProducerError, produceLeadSheet} from '../shared/lead-sheet-producer.js';
 import {encodeLeadSheetMidi} from '../shared/score-midi.js';
 
 const MAX_BODY_BYTES = 256 * 1024;
@@ -403,6 +403,35 @@ export function startHttp({port, hostname, files, core, browser, addon, settings
             case '/api/stored-scores':
                 respondJson(message, 200, core.storedScores());
                 return;
+            case '/api/lead-sheet': {
+                const videoId = queryParam(message, 'videoId');
+                const level = queryParam(message, 'level');
+                if (!videoId)
+                    throw new RequestError(400, 'name the song: /api/lead-sheet?videoId=<id>&level=L1|L2|L3', 'no_video_id');
+                if (!LEVELS.includes(level))
+                    throw new RequestError(400, `level must be one of ${LEVELS.join(', ')}`, 'bad_level');
+                const source = core.leadSheetSource(videoId);
+                if (!source)
+                    throw new RequestError(404, 'no extracted score for this song; extract its melody first', 'no_score');
+                let produced;
+                try {
+                    produced = produceLeadSheet(source.score, {
+                        lyricLines: source.lyricLines,
+                        scaleSnap: settings.values()['score-scale-snap'],
+                        song: source.song,
+                        source: {kind: 'youtube', videoId},
+                        generatedAt: new Date().toISOString(),
+                    });
+                } catch (error) {
+                    if (isProducerError(error) || isLeadSheetError(error))
+                        throw new RequestError(422, `lead sheet cannot be made from this score: ${error.message}`, 'unproducible');
+                    throw error;
+                }
+                if (LEVELS.indexOf(level) > LEVELS.indexOf(produced.sheet.level))
+                    throw new RequestError(422, `this song's sheet goes up to ${produced.sheet.level}`, 'level_above_sheet');
+                respondJson(message, 200, validateLeadSheet(reduceToLevel(produced.sheet, level)));
+                return;
+            }
             case '/api/score/midi': {
                 const payload = core.activeScore();
                 if (!payload?.score || payload.status !== 'ready') {

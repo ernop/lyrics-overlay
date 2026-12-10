@@ -29,6 +29,7 @@ Firefox tab (YouTube)                         Standalone desktop frontend
           |                        |  archive-sync.js -> ytarchive.js (when ytarchiveUrl is set)
           |  browser-commands.js (desktop -> extension: select the song's tab, show the settings tab)
           |  GET /api/score/midi -> shared/score-midi.js (SMF Type-1 multi-track MIDI export)
+          |  GET /api/lead-sheet -> shared/lead-sheet-producer.js (any stored song's canonical sheet, L1/L2/L3)
           |  settings-page/ (http://localhost:8792/settings) -> settings-store.js -> GSettings
 ```
 
@@ -602,7 +603,9 @@ Active when `scoreGenerator` is configured in `settings.json` and either
 - **Canonical lead-sheet document**: the analysis record above is
   measurement; the shared, versioned notation contract (levels L1/L2/L3,
   bars and ticks, used by voice-wei) is `shared/lead-sheet.js`, described
-  in docs/lead-sheet-schema.md.
+  in docs/lead-sheet-schema.md. `GET /api/lead-sheet?videoId=&level=`
+  serves it for any stored song (`core.leadSheetSource()`: the ready
+  score, the synced lines on screen for that song, its title and artist).
 - **Decoupled D-Bus signal, vocal-fused lyrics, floating window & in-sheet
   live config**: `LineChanged` stays pure `{text, key, ruby?}` for
   `desktop/lyric-window.js` (which renders constant-size wrapped lyrics inside

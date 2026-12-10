@@ -508,6 +508,7 @@ fs.writeFileSync(${JSON.stringify(argvLog)}, JSON.stringify(log));
 process.stderr.write('stage:melody\\n');
 process.stdout.write(JSON.stringify({
     ok: true,
+    version: 2,
     quality,
     duration: 24,
     bpm: 120,
@@ -516,10 +517,10 @@ process.stdout.write(JSON.stringify({
     downbeats: [0, 2],
     key: {root: 0, type: 'major', margin: 0.25},
     notes: [
-        {id: 'n1', start: 0, end: 1, midi: 60, conf: 0.9, voice: 0},
-        {id: 'n2', start: 1, end: 2, midi: 64, conf: 0.9, voice: 0},
+        {id: 1, start: 0, end: 0.95, pitch: 60, beat: 0, durBeats: 2, bar: 1},
+        {id: 2, start: 1, end: 1.95, pitch: 64, beat: 2, durBeats: 2, bar: 1},
     ],
-    chords: [{time: 0, symbol: 'C'}],
+    chords: [{bar: 1, beatInBar: 0, start: 0, end: 2, root: 0, quality: 'major', symbol: 'C'}],
     voicesDetected: 1,
 }) + '\\n');
 `);
@@ -574,6 +575,25 @@ process.stdout.write(JSON.stringify({
     assert.equal(listing.extracting, null);
     assert.deepEqual(JSON.parse((await pagePost(port, '/api/command', {op: 'reextractStored', videoId: 'notstored01'})).body),
         {ok: false, error: 'No stored sheet for this song'}, 'the command carries its videoId to the service');
+
+    // The canonical lead sheet of a stored song, at the level asked for.
+    const sheetAt = async query => {
+        const answer = await request(port, {urlPath: `/api/lead-sheet?${query}`});
+        return {status: answer.status, body: JSON.parse(answer.body)};
+    };
+    const l2 = await sheetAt('videoId=scorevid123&level=L2');
+    assert.equal(l2.status, 200);
+    assert.deepEqual([l2.body.format, l2.body.level, l2.body.source, l2.body.song],
+        ['lead-sheet', 'L2', {kind: 'youtube', videoId: 'scorevid123'}, {title: 'Piano Etude', artist: 'Studio Band'}]);
+    assert.deepEqual([l2.body.melody.length, l2.body.chords.length, l2.body.accompaniment.length], [2, 1, 0]);
+    const l3 = await sheetAt('videoId=scorevid123&level=L3');
+    assert.equal(l3.body.level, 'L3');
+    assert.ok(l3.body.accompaniment.length > 0, 'L3 carries the piano left hand');
+    assert.deepEqual((await sheetAt('videoId=scorevid123&level=L1')).body.melody, []);
+    assert.deepEqual(await sheetAt('videoId=scorevid123&level=L4'), {status: 400, body: {error: 'level must be one of L1, L2, L3', code: 'bad_level'}});
+    assert.deepEqual(await sheetAt('videoId=notstored01&level=L1'),
+        {status: 404, body: {error: 'no extracted score for this song; extract its melody first', code: 'no_score'}});
+    await waitFor(async () => /\/api\/lead-sheet \(404 no_score\)/u.test(serviceLog), 'the refused lead-sheet request in the log');
 });
 
 test('telemetry logs user actions locally with coalescing and stripping, and CycleSong cycles playing tabs', async t => {
