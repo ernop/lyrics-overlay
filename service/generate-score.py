@@ -29,6 +29,7 @@ import sysconfig
 import tempfile
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -776,6 +777,140 @@ def _transcribe_lead_words(
         except Exception:
             _release_gpu()
     return _run_whisper("cpu", "int8")
+
+
+# Forced alignment of the known lyric lines to the isolated lead vocal with
+# MMS_FA, a CTC aligner trained on romanized text of many languages. Whisper
+# transcribes the song blind and misses or mistimes words (it starts a line's
+# first word about 1 s early); the aligner times the words the lyrics say.
+ALIGN_PAD_SECONDS = 1.0
+ALIGN_LAST_LINE_SECONDS = 10.0
+ALIGN_CHUNK_SECONDS = 30.0
+ALIGN_CONTEXT_SECONDS = 1.0
+_LATIN_LIGATURES = {"ß": "ss", "æ": "ae", "œ": "oe", "ø": "o", "ł": "l", "đ": "d", "ð": "d", "þ": "th"}
+
+
+def _romanize_lyric_word(word: str, alphabet: set[str]) -> str | None:
+    """The aligner's letters of a lyric word ('' when it has none, like '2x');
+    None when it holds a letter of another script, which this aligner cannot read."""
+    text = unicodedata.normalize("NFKD", word.replace("\u2019", "'"))
+    text = "".join(_LATIN_LIGATURES.get(ch, ch) for ch in text.lower() if not unicodedata.combining(ch))
+    if any(ch.isalpha() and ch not in alphabet for ch in text):
+        return None
+    return "".join(ch for ch in text if ch in alphabet)
+
+
+def _align_lines_to_emission(emission, seconds_per_frame: float, lines: list[dict], dictionary: dict[str, int]) -> tuple[list[dict], dict]:
+    """Aligns each lyric line inside its own window: from its time less
+    ALIGN_PAD_SECONDS (not before the previous line's last word, unless that
+    word ends after this line's time) to the next line's time plus
+    ALIGN_PAD_SECONDS. A star token on either side takes the
+    sound in the window that is not the line. Returns the timed words and, by
+    line index, the lines left unaligned with the reason."""
+    import torch
+    import torchaudio
+
+    alphabet = {k for k in dictionary if len(k) == 1 and (k.isalpha() or k == "'")}
+    star = dictionary["*"]
+    frames = int(emission.shape[0])
+    words: list[dict] = []
+    unaligned: dict[int, str] = {}
+    prev_end = 0.0
+    for li, line in enumerate(lines):
+        raw_words = str(line["text"]).split()
+        romans = [_romanize_lyric_word(w, alphabet) for w in raw_words]
+        if any(r is None for r in romans):
+            unaligned[li] = "other script"
+            continue
+        targets = [(wi, r) for wi, r in enumerate(romans) if r]
+        if not targets:
+            continue
+        nxt = lines[li + 1]["time"] if li + 1 < len(lines) else line["time"] + ALIGN_LAST_LINE_SECONDS
+        f0 = max(0, int(max(line["time"] - ALIGN_PAD_SECONDS, min(prev_end, line["time"])) / seconds_per_frame))
+        f1 = min(frames, int(math.ceil((nxt + ALIGN_PAD_SECONDS) / seconds_per_frame)))
+        tokens = [star] + [dictionary[c] for _, r in targets for c in r] + [star]
+        # CTC needs a frame per token plus a blank between repeated letters.
+        if f1 - f0 < len(tokens) + sum(a == b for a, b in zip(tokens, tokens[1:])):
+            unaligned[li] = "window too short"
+            continue
+        path, scores = torchaudio.functional.forced_align(
+            emission[f0:f1].unsqueeze(0), torch.tensor([tokens], dtype=torch.int32), blank=0)
+        spans = torchaudio.functional.merge_tokens(path[0], scores[0].exp())
+        k = 1
+        for wi, roman in targets:
+            word_spans = spans[k:k + len(roman)]
+            k += len(roman)
+            frames_in = sum(sp.end - sp.start for sp in word_spans)
+            words.append({
+                "start": round((f0 + word_spans[0].start) * seconds_per_frame, 3),
+                "end": round((f0 + word_spans[-1].end) * seconds_per_frame, 3),
+                "word": raw_words[wi],
+                "score": round(sum(sp.score * (sp.end - sp.start) for sp in word_spans) / frames_in, 3),
+            })
+        prev_end = words[-1]["end"]
+    return words, unaligned
+
+
+def _ctc_emission(model, wave, device: str, sample_rate: int):
+    """Frame log-probabilities over the whole song, computed in chunks with a
+    second of context on each side so memory stays bounded."""
+    import torch
+
+    chunk, ctx = int(ALIGN_CHUNK_SECONDS * sample_rate), int(ALIGN_CONTEXT_SECONDS * sample_rate)
+    total = wave.shape[1]
+    parts = []
+    for start in range(0, total, chunk):
+        lo, hi = max(0, start - ctx), min(total, start + chunk + ctx)
+        with torch.inference_mode():
+            em, _ = model(wave[:, lo:hi].to(device))
+        em = em[0].float().cpu()
+        rate = em.shape[0] / (hi - lo)
+        a = round((start - lo) * rate)
+        parts.append(em[a:a + round((min(start + chunk, total) - start) * rate)])
+    return torch.cat(parts)
+
+
+def _align_lyric_words(lead_wav: Path, env: dict[str, str], lines: list[dict], device: str) -> tuple[list[dict], dict]:
+    import torch
+    from torchaudio.pipelines import MMS_FA as bundle
+
+    samples = _decode_mono_float32(lead_wav, env, bundle.sample_rate)
+    wave = torch.from_numpy(samples.copy()).unsqueeze(0)
+    model = bundle.get_model(with_star=True).to(device)
+    try:
+        emission = _ctc_emission(model, wave, device, bundle.sample_rate)
+    finally:
+        del model
+        _release_gpu()
+    seconds_per_frame = wave.shape[1] / bundle.sample_rate / emission.shape[0]
+    return _align_lines_to_emission(emission, seconds_per_frame, lines, bundle.get_dict())
+
+
+def _lyric_line_words(lines: list[dict], aligned: list[dict], unaligned: dict[int, str], whisper_words: list[dict]) -> list[dict]:
+    """The aligned lyric words, plus Whisper's words inside the windows of
+    lines the aligner could not read (another script), in time order."""
+    windows = []
+    for li in unaligned:
+        end = lines[li + 1]["time"] if li + 1 < len(lines) else lines[li]["time"] + ALIGN_LAST_LINE_SECONDS
+        windows.append((lines[li]["time"], end))
+    heard = [w for w in whisper_words if any(a <= w["start"] < b for a, b in windows)]
+    return sorted(aligned + heard, key=lambda w: w["start"])
+
+
+def _read_lyrics_file(path: str) -> tuple[str, list[dict]]:
+    """The service's lyrics hand-off: {"prompt": text for Whisper, "lines":
+    [{"time": seconds on the video's clock, "text": line}]}. A file it cannot
+    read or that breaks this shape is a fault to report, not a song without lyrics."""
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    prompt, lines = data["prompt"], data["lines"]
+    if not isinstance(prompt, str) or not isinstance(lines, list):
+        raise ValueError("lyrics file: prompt must be text and lines a list")
+    for line in lines:
+        if not (isinstance(line, dict) and isinstance(line.get("time"), (int, float)) and isinstance(line.get("text"), str)):
+            raise ValueError("lyrics file: each line needs a numeric time and text")
+    if any(b["time"] < a["time"] for a, b in zip(lines, lines[1:])):
+        raise ValueError("lyrics file: lines must be in time order")
+    return prompt.strip()[:1200], [line for line in lines if line["text"].strip()]
 
 
 def _extract_melody_notes_game(
@@ -1546,6 +1681,7 @@ def _analyze_audio(
     device_arg: str,
     quality: str = "standard",
     initial_prompt: str = "",
+    lyric_lines: list[dict],
     keep_stems: Path | None,
 ) -> dict:
     import torch
@@ -1597,6 +1733,16 @@ def _analyze_audio(
             initial_prompt=initial_prompt,
         )
         timings["words"] = round(time.monotonic() - ts, 2)
+        lyric_alignment = None
+        if lyric_lines:
+            ts = time.monotonic()
+            aligned, unaligned = _align_lyric_words(lead_wav, env, lyric_lines, device)
+            words = _lyric_line_words(lyric_lines, aligned, unaligned, words)
+            timings["align"] = round(time.monotonic() - ts, 2)
+            reasons: dict[str, int] = {}
+            for reason in unaligned.values():
+                reasons[reason] = reasons.get(reason, 0) + 1
+            lyric_alignment = {"lines": len(lyric_lines), "aligned": len(lyric_lines) - len(unaligned), "unaligned": reasons}
 
         # 4. Discrete singing-voice note extraction with GAME large
         _emit_stage("melody")
@@ -1666,6 +1812,7 @@ def _analyze_audio(
         "chords": chords,
         "notes": notes,
         "words": words,
+        **({"lyricAlignment": lyric_alignment} if lyric_alignment is not None else {}),
         "segments": segments,
         "timings": timings,
     }
@@ -1776,7 +1923,7 @@ def main() -> int:
     parser.add_argument("--karaoke-model", default=DEFAULT_KARAOKE_MODEL)
     parser.add_argument("--single-pass", action="store_true", help="Use single-pass karaoke separation instead of 2-pass")
     parser.add_argument("--quality", default="standard", choices=("standard", "high"), help="Separation quality tier")
-    parser.add_argument("--prompt-file", default="", help="Optional UTF-8 file with reference lyrics/song hint for Whisper")
+    parser.add_argument("--lyrics-file", default="", help="Optional JSON from the service: {prompt: reference lyrics for Whisper, lines: [{time, text}] to align}")
     parser.add_argument("--fresh-audio", action="store_true", help="Skip cached ytarchive audio and re-download fresh audio")
     parser.add_argument("--game-repo", default=str(_default_game_repo()))
     parser.add_argument("--game-model", default=str(_default_game_model()))
@@ -1789,8 +1936,8 @@ def main() -> int:
     env = _augmented_env()
     keep_stems = Path(args.keep_stems) if args.keep_stems else None
     # The service writes this file just before starting the extractor: a file
-    # it cannot read is a fault to report, not a song without a prompt.
-    initial_prompt = Path(args.prompt_file).read_text(encoding="utf-8").strip()[:1200] if args.prompt_file else ""
+    # it cannot read is a fault to report, not a song without lyrics.
+    initial_prompt, lyric_lines = _read_lyrics_file(args.lyrics_file) if args.lyrics_file else ("", [])
 
     if args.analyze_audio:
         real_stdout = sys.stdout
@@ -1811,6 +1958,7 @@ def main() -> int:
                 device_arg=args.device,
                 quality=args.quality,
                 initial_prompt=initial_prompt,
+                lyric_lines=lyric_lines,
                 keep_stems=keep_stems,
             )
             real_stdout.write(json.dumps(result, ensure_ascii=False) + "\n")
@@ -1889,8 +2037,8 @@ def main() -> int:
                     "--quality",
                     args.quality,
                 ]
-                if args.prompt_file:
-                    worker_cmd.extend(["--prompt-file", args.prompt_file])
+                if args.lyrics_file:
+                    worker_cmd.extend(["--lyrics-file", args.lyrics_file])
                 if args.single_pass:
                     worker_cmd.append("--single-pass")
                 if args.keep_stems:
@@ -1919,6 +2067,7 @@ def main() -> int:
                 device_arg=args.device,
                 quality=args.quality,
                 initial_prompt=initial_prompt,
+                lyric_lines=lyric_lines,
                 keep_stems=keep_stems,
             )
             print(json.dumps(result, ensure_ascii=False), flush=True)

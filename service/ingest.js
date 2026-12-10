@@ -5,7 +5,7 @@
 // summaries. Preserves on-disk compatibility with videos/<id>.json and
 // scores/<id>.json so existing user data and overrides stay intact.
 
-import {plainLyricsFromSynced} from '../shared/lrc.js';
+import {parseSyncedLyrics, plainLyricsFromSynced} from '../shared/lrc.js';
 import {generateLrcFromTranscript} from '../shared/lyric-align.js';
 
 export const PRESERVED_SONG_EDIT_KEYS = Object.freeze([
@@ -38,6 +38,17 @@ export function referencePlainLyrics(candidate) {
     if (plain)
         return plain;
     return candidate.syncedLyrics ? plainLyricsFromSynced(candidate.syncedLyrics) : '';
+}
+
+/**
+ * The reference candidate's synced lines on the video's clock (LRC time less
+ * the offset), which the score extractor aligns word by word to the vocal.
+ */
+export function referenceLyricLines(candidate, offsetSeconds) {
+    if (!candidate?.syncedLyrics)
+        return [];
+    return parseSyncedLyrics(candidate.syncedLyrics).filter(line => line.text)
+        .map(line => ({time: Math.round((line.time - offsetSeconds) * 1000) / 1000, text: line.text}));
 }
 
 /**

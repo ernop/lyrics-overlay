@@ -157,6 +157,32 @@ test('scoreEnabled=false leaves LineChanged pure and does not auto-extract', asy
     assert.equal(line.text, 'Amazing grace, how sweet the sound');
 });
 
+test('the extractor gets the synced reference lines on the video clock, so it can align their words', async () => {
+    const calls = [];
+    const h = makeHarness({
+        scoreEnabled: false,
+        generateScore: args => {
+            calls.push(args);
+            return {promise: Promise.resolve(structuredClone(SAMPLE_SCORE)), cancel: () => {}};
+        },
+    });
+    h.report(10.5, true);
+    await h.flush();
+    await h.flush();
+    // Too slow: lines show earlier, so the lyric clock runs ahead of the video by the offset.
+    assert.equal(h.core.command({op: 'tooSlow'}).ok, true);
+    const offset = h.saved.videos.get('grace001').offsetSeconds;
+    assert.ok(offset > 0);
+    h.core.command({op: 'generateScore', force: true});
+    await h.flush();
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].plainLyrics, 'Amazing grace');
+    assert.deepEqual(calls[0].lyricLines, [
+        {time: Math.round((10 - offset) * 1000) / 1000, text: 'Amazing grace, how sweet the sound'},
+        {time: Math.round((16 - offset) * 1000) / 1000, text: 'That saved a wretch like me'},
+    ]);
+});
+
 test('scoreEnabled=true auto-extracts melody + chords, emits ScoreChanged cleanly, and supports non-destructive edits + HQ refine', async () => {
     const qualities = [];
     const stages = [];

@@ -20,7 +20,7 @@ import {SCALES} from '../shared/scales.js';
 import {deriveIdentity, deriveNextIdentity, describeIdentity} from '../shared/song-identity.js';
 import {countScoreVoices, projectAnalysisState} from './analyzer.js';
 import {
-    buildVocalFusedCandidate, patchScoreEdits, preserveSongLevelEdits, referencePlainLyrics,
+    buildVocalFusedCandidate, patchScoreEdits, preserveSongLevelEdits, referenceLyricLines, referencePlainLyrics,
     selectReferenceLyrics, summarizeIngest, upsertVocalFusedCandidate,
 } from './ingest.js';
 
@@ -1794,6 +1794,9 @@ export class LyricsCore {
         const record = this._video(videoId);
         const refCandidate = this._referenceLyricsFor(record);
         const refPlain = referencePlainLyrics(refCandidate);
+        // The offset belongs to the lyric set on screen; it moves the reference
+        // lines only when they are that set.
+        const refOffset = refCandidate && refCandidate === this._effective(record) ? Number(record.offsetSeconds) || 0 : 0;
         const job = {
             videoId,
             label: describeIdentity(identity) || videoId,
@@ -1809,6 +1812,7 @@ export class LyricsCore {
             videoId,
             identity,
             plainLyrics: refPlain,
+            lyricLines: referenceLyricLines(refCandidate, refOffset),
             force: Boolean(force),
             freshAudio: Boolean(freshAudio),
             quality: job.quality,
@@ -1919,7 +1923,11 @@ export class LyricsCore {
         }
 
         const voiceNote = voiceCount >= 2 ? `, ${voiceCount} voices` : '';
-        log(`score ${videoId}: ready (${record.quality}), ${record.notes.length} notes${voiceNote}, ${record.chords.length} chords, ${record.bpm} BPM${lyricNote}, ${elapsedMs} ms`);
+        const alignment = result.lyricAlignment;
+        const alignNote = alignment
+            ? `, words aligned in ${alignment.aligned} of ${alignment.lines} lyric lines${Object.entries(alignment.unaligned ?? {}).map(([why, n]) => `, ${n} not (${why})`).join('')}`
+            : '';
+        log(`score ${videoId}: ready (${record.quality}), ${record.notes.length} notes${voiceNote}, ${record.chords.length} chords, ${record.bpm} BPM${lyricNote}${alignNote}, ${elapsedMs} ms`);
         this._refresh();
     }
 

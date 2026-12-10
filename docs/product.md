@@ -739,3 +739,17 @@ from scratch when they are not.
   the key heard by the microphone is no longer used when a song has no
   detected key (the sheet says it is unavailable and offers to extract the
   melody again).
+- **Lyric words are timed by forced alignment (2026-12-10).** When the
+  song has synced lyrics, the extractor times their words against the
+  isolated lead vocal with a CTC aligner (torchaudio's `MMS_FA`, about
+  1.2 GB, many languages through romanized letters) instead of matching
+  them to what Whisper heard. Whisper transcribes blind: it misses one
+  lyric word in eight, whole lines among them, and starts a line's first
+  word about a second early, so words sat on the wrong notes. Aligned,
+  every word of a Latin-script line gets a time. Consequences: lines in
+  another script (Japanese, Cyrillic) keep Whisper's words until the
+  lyrics are romanized first; the timing belongs to the lyric set chosen
+  when the melody was extracted, so after choosing a different set,
+  extracting the melody again re-times the words; the first extraction on
+  a computer downloads the aligner (`scripts/install-score.sh` fetches it
+  ahead). Measurements: docs/benchmark.md, "Forced alignment".

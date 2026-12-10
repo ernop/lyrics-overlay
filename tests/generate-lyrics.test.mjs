@@ -777,14 +777,16 @@ print(json.dumps({"kwargs": seen_kwargs[0], "promptKwargs": seen_kwargs[1], "ric
         assert.equal('language_probability' in pyData.bare, false);
         assert.equal('avg_logprob' in pyData.bare.segments[0], false);
 
-        // Verify GJS generators omit --prompt-file when plainLyrics is empty and pass it when provided.
+        // The lyric generator passes reference lyrics as a prompt file; the score
+        // generator passes one lyrics file with the prompt and the synced lines.
         const argvLog = path.join(tmp, 'argv-calls.jsonl');
         const fakeCmd = path.join(tmp, 'fake-gen.py');
         fs.writeFileSync(fakeCmd, `#!/usr/bin/env python3
 import json, pathlib, sys
 args = sys.argv[1:]
+lyrics = json.loads(pathlib.Path(args[args.index("--lyrics-file") + 1]).read_text(encoding="utf-8")) if "--lyrics-file" in args else None
 with open(${JSON.stringify(argvLog)}, "a", encoding="utf-8") as fh:
-    fh.write(json.dumps(args) + "\\n")
+    fh.write(json.dumps({"args": args, "lyrics": lyrics}) + "\\n")
 if "--whisper-model" in args:
     print(json.dumps({"ok": True, "videoId": "v1", "quality": "standard", "duration": 10.0, "bpm": 120.0, "meter": [4, 4], "beats": [0], "downbeats": [0], "key": {"root": 0, "type": "major"}, "notes": [{"id": "n1", "start": 0.5, "end": 1.0, "midi": 60, "conf": 0.9, "voice": 0}], "chords": []}))
 else:
@@ -808,7 +810,7 @@ Promise.all([
     lGen({videoId: 'v1', identity: ident, plainLyrics: '', force: true}).promise,
     sGen({videoId: 'v1', identity: ident, plainLyrics: '', force: true}).promise,
     lGen({videoId: 'v2', identity: ident, plainLyrics: 'Real line one\\nReal line two', force: true}).promise,
-    sGen({videoId: 'v2', identity: ident, plainLyrics: 'Real line one', force: true}).promise,
+    sGen({videoId: 'v2', identity: ident, plainLyrics: 'Real line one', lyricLines: [{time: 1.5, text: 'Real line one'}], force: true}).promise,
 ]).then(results => {
     print(JSON.stringify(results));
     loop.quit();
@@ -823,14 +825,15 @@ loop.run();
         const calls = fs.readFileSync(argvLog, 'utf8').trim().split('\n').map(l => JSON.parse(l));
         assert.equal(calls.length, 4);
         const call = (kind, videoId) => {
-            const found = calls.filter(args => args.includes(`--video-id=${videoId}`) && args.includes('--whisper-model') === (kind === 'score'));
+            const found = calls.filter(({args}) => args.includes(`--video-id=${videoId}`) && args.includes('--whisper-model') === (kind === 'score'));
             assert.equal(found.length, 1, `one ${kind} call for ${videoId}`);
             return found[0];
         };
-        assert.equal(call('lyric', 'v1').includes('--prompt-file'), false, 'lyric generator omits prompt without plainLyrics');
-        assert.equal(call('score', 'v1').includes('--prompt-file'), false, 'score generator omits prompt without plainLyrics');
-        assert.equal(call('lyric', 'v2').includes('--prompt-file'), true, 'lyric generator includes prompt with plainLyrics');
-        assert.equal(call('score', 'v2').includes('--prompt-file'), true, 'score generator includes prompt with plainLyrics');
+        assert.equal(call('lyric', 'v1').args.includes('--prompt-file'), false, 'lyric generator omits prompt without plainLyrics');
+        assert.equal(call('score', 'v1').args.includes('--lyrics-file'), false, 'score generator omits the lyrics file without lyrics');
+        assert.equal(call('lyric', 'v2').args.includes('--prompt-file'), true, 'lyric generator includes prompt with plainLyrics');
+        assert.deepEqual(call('score', 'v2').lyrics, {prompt: 'Real line one', lines: [{time: 1.5, text: 'Real line one'}]},
+            'score generator hands over the prompt and the synced lines');
     } finally {
         fs.rmSync(tmp, {recursive: true, force: true});
     }

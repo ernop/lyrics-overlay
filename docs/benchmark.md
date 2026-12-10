@@ -304,3 +304,35 @@ isolated vocal (a CTC aligner, `torchaudio.functional.forced_align`,
 installed with the extractor) gives every lyric word a time instead of
 hoping Whisper hears it.
 
+#### Forced alignment (2026-12-10)
+
+The extractor now times synced lyric words with `MMS_FA` (docs/product.md,
+"Lyric words are timed by forced alignment"). With no labelled word times,
+two checks that do not use either method's output:
+
+- Where a line starts after at least 150 ms of quiet, the lead vocal's
+  loudness rise (-30 dB of the song's peak) marks the first word's start.
+  Aligned starts land within 0.2 s of it for 73 % of 111 such words on 11
+  songs, Whisper's for 7 %: Whisper starts a line a median 0.75 s early.
+- A sung word starts a note: aligned starts lie within 0.15 s of a GAME
+  note start for 78.2 % of the 1,759 words both methods time, Whisper's
+  for 67.7 %. Starts shifted by 0.3 s score 40-64 %, so the check is well
+  above chance.
+
+Inside a line, with no quiet to mark a start, the two disagree by a
+median 0.27 s, about one note, and the onset nearest their midpoint
+(librosa spectral flux) sides with the aligned start for 301 of 534
+words on 4 songs: a small edge. Aligning the whole song in one pass instead of line
+by line put 27-52 % of a song's words outside their own line on three
+of four songs, so each line gets its own window.
+
+The words-with-a-note-of-their-own count does not move (87.6 % ->
+87.4 % on 11 songs): the producer already spreads unheard words over the
+line's free notes. What changes is which note a word sits on: for the
+words Whisper heard, the two timings put the word on the same note only
+34-39 % of the time (2 songs).
+
+The confidence (`score`, mean letter probability) does not separate good
+from bad times: words under 0.25 sit near a note start as often as the
+rest on three of four songs, so nothing is dropped by it.
+

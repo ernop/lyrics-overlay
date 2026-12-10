@@ -5,6 +5,7 @@
 #   2. Beat This! (final0) beat + downbeat tracker
 #   3. faster-whisper large-v3 word timestamps (cached on first run or pre-fetched)
 #   4. openvpi GAME-1.0-large vocal MIDI note transcription
+#   5. torchaudio MMS_FA forced aligner (lyric words to the lead vocal, ~1.2 GB)
 #
 # Re-runnable; skips steps already present on disk.
 
@@ -83,6 +84,10 @@ for model in [
 
 load_checkpoint("final0", device="cpu")
 print("Cached beat_this final0", flush=True)
+
+from torchaudio.pipelines import MMS_FA
+MMS_FA.get_model(with_star=True)
+print("Cached MMS_FA forced aligner", flush=True)
 PY
 
 echo "[score] Done! Configure scoreGenerator in settings.json to point at $VENV/bin/python and $ROOT/service/generate-score.py."

@@ -5,6 +5,7 @@ import {
     buildVocalFusedCandidate,
     patchScoreEdits,
     preserveSongLevelEdits,
+    referenceLyricLines,
     referencePlainLyrics,
     selectReferenceLyrics,
     summarizeIngest,
@@ -15,6 +16,13 @@ import {
     countScoreVoices,
     projectAnalysisState,
 } from '../service/analyzer.js';
+
+test('ingest: referenceLyricLines puts synced lines on the video clock and skips empty ones', () => {
+    const synced = {syncedLyrics: '[00:01.00] First line\n[00:02.50]\n[00:04.25] Second line'};
+    assert.deepEqual(referenceLyricLines(synced, 0.5), [{time: 0.5, text: 'First line'}, {time: 3.75, text: 'Second line'}]);
+    assert.deepEqual(referenceLyricLines({plainLyrics: 'Plain only'}, 0), []);
+    assert.deepEqual(referenceLyricLines(null, 0), []);
+});
 
 test('ingest: selectReferenceLyrics prefers human LRCLIB or custom lyrics over generated ones', () => {
     const rec = {

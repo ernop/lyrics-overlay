@@ -515,7 +515,8 @@ Active when `scoreGenerator` is configured in `settings.json` and either
      vote, then a seventh added per chord span only when its pitch class
      clearly sounds; tuned on the synthetic benchmark, docs/benchmark.md),
      lead-vocal word timestamps
-     (`faster-whisper large-v3`), discrete vocal note transcription
+     (`faster-whisper large-v3`), lyric-word forced alignment (below),
+     discrete vocal note transcription
      (`openvpi/GAME-1.0-large` with `-48 dB` slicer & `0.15` presence
      threshold), circular tuning-offset estimation, combined mix+vocal
      Krumhansl-Kessler key detection, and beat-grid quantization. Stages run
@@ -525,6 +526,21 @@ Active when `scoreGenerator` is configured in `settings.json` and either
   3. Persists the JSON score (including stable per-note `id`, `chords`, and
      user `edits`) under `~/.local/state/lyrics-overlay/scores/<videoId>.json`
      via `store.saveScore()`.
+- **Lyric words on the vocal** (`_align_lyric_words`): when the reference
+  lyrics are synced, the record's `words` are those lyric words, timed by
+  forced alignment against the isolated lead vocal (torchaudio `MMS_FA`, a
+  CTC aligner over romanized letters; each word carries its mean letter
+  probability as `score`). Each line is aligned inside its own window,
+  from its time less 1 s (never before the previous line's last word) to
+  the next line's time plus 1 s, with a star token on either side for the
+  sound that is not the line. A line holding a letter of another script
+  (Japanese, Cyrillic) cannot be read by this aligner: Whisper's words
+  inside that line's window stand for it, and the service log names how
+  many lines were left so (`lyricAlignment` in the result). Without synced
+  lyrics `words` are Whisper's. Whisper still runs either way: its
+  `segments` make the vocal-fused lyric candidate and its language picks
+  GAME's. Why: docs/benchmark.md, "Why lyric words go unheard" and "Forced
+  alignment".
 - **Canonical lead-sheet document**: the analysis record above is
   measurement; the shared, versioned notation contract (levels L1/L2/L3,
   bars and ticks, used by voice-wei) is `shared/lead-sheet.js`, described
@@ -542,8 +558,11 @@ Active when `scoreGenerator` is configured in `settings.json` and either
   read; the message names the bar and beat, never the text), `no_score`,
   `no_active_video`. The sheet editor then shows "Edit not saved" above
   the paper and takes the edit back off the sheet.
-  `generate-score.py` accepts `--prompt-file` (0600 temp file from LRCLIB
-  reference lyrics) and `--fresh-audio`, returning `segments` alongside notes
+  `generate-score.py` accepts `--lyrics-file` (0600 temp JSON
+  `{prompt, lines}`: the reference lyrics as Whisper's prompt, and their
+  synced lines on the video's clock, LRC time less the offset when they
+  are the set on screen; a file that breaks this shape stops the run) and
+  `--fresh-audio`, returning `segments` alongside notes
   and chords so `LyricsCore._finishScore()` fuses vocal-isolated Whisper
   timestamps with LRCLIB's canonical text/relative spacing (`shared/lyric-align.js`
   `referenceSyncedLyrics`) into a `gen:vocal:*` candidate while keeping

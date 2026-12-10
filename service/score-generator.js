@@ -87,23 +87,23 @@ export function createScoreGenerator({config, projectDir, runtimeDir = null, yta
     if (!config)
         return null;
     let runSeq = 0;
-    const promptDir = runtimeDir || GLib.build_filenamev([GLib.get_user_runtime_dir(), 'lyrics-overlay']);
+    const lyricsDir = runtimeDir || GLib.build_filenamev([GLib.get_user_runtime_dir(), 'lyrics-overlay']);
 
-    return ({videoId, identity = null, plainLyrics = '', force = false, freshAudio = false, quality = 'standard', onStage}) => {
+    return ({videoId, identity = null, plainLyrics = '', lyricLines = [], force = false, freshAudio = false, quality = 'standard', onStage}) => {
         const cancellable = new Gio.Cancellable();
         let cancelled = false;
-        let promptPath = '';
+        let lyricsPath = '';
         let proc = null;
 
-        const cleanupPrompt = () => {
-            if (!promptPath)
+        const cleanupLyrics = () => {
+            if (!lyricsPath)
                 return;
             try {
-                Gio.File.new_for_path(promptPath).delete(null);
+                Gio.File.new_for_path(lyricsPath).delete(null);
             } catch {
                 // Already removed or never created.
             }
-            promptPath = '';
+            lyricsPath = '';
         };
 
         const argv = config.command.map((part, idx) => (idx <= 1 ? resolvePath(projectDir, part) : part));
@@ -127,17 +127,19 @@ export function createScoreGenerator({config, projectDir, runtimeDir = null, yta
             argv.push('--gpu-gate-json', JSON.stringify(gate));
         }
 
+        // The reference lyrics: plain text prompts Whisper; synced lines (on
+        // the video's clock) are aligned word by word to the lead vocal.
         const promptText = String(plainLyrics ?? '').trim();
-        if (promptText) {
-            GLib.mkdir_with_parents(promptDir, 0o700);
-            promptPath = GLib.build_filenamev([promptDir, `score-prompt-${videoId}-${++runSeq}.txt`]);
+        if (promptText || lyricLines.length) {
+            GLib.mkdir_with_parents(lyricsDir, 0o700);
+            lyricsPath = GLib.build_filenamev([lyricsDir, `score-lyrics-${videoId}-${++runSeq}.json`]);
             GLib.file_set_contents_full(
-                promptPath,
-                encoder.encode(promptText.slice(0, 1200)),
+                lyricsPath,
+                encoder.encode(JSON.stringify({prompt: promptText.slice(0, 1200), lines: lyricLines})),
                 GLib.FileSetContentsFlags.CONSISTENT,
                 0o600,
             );
-            argv.push('--prompt-file', promptPath);
+            argv.push('--lyrics-file', lyricsPath);
         }
 
         const launcher = new Gio.SubprocessLauncher({
@@ -223,7 +225,7 @@ export function createScoreGenerator({config, projectDir, runtimeDir = null, yta
                 log(`score generator error for ${videoId}: ${error.message}`);
                 return {ok: false, error: error.message};
             } finally {
-                cleanupPrompt();
+                cleanupLyrics();
                 proc = null;
             }
         })();
@@ -240,7 +242,7 @@ export function createScoreGenerator({config, projectDir, runtimeDir = null, yta
                     // Process already exited.
                 }
                 cancellable.cancel();
-                cleanupPrompt();
+                cleanupLyrics();
             },
         };
     };
