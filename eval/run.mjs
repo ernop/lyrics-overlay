@@ -46,11 +46,11 @@ export function runCorpus(dir) {
 const pct = value => (value === null || value === undefined ? '  -' : `${Math.round(value * 100)}`.padStart(3));
 
 export function summarize(rows) {
-    const lines = ['bar F, chord majmin, note F, octave err (all %); then flags', ''];
+    const lines = ['bar F, chord majmin, key, note F, octave err (all %); then flags', ''];
     for (const row of rows) {
         const s = row.scores;
         lines.push(`${row.case} [${row.estimate}]`);
-        lines.push(`  ${pct(s.bars.downbeat.f)} ${pct(s.chords?.majmin)} ${pct(s.melody?.note.f)} ${pct(s.melody?.octaveErrorShare)}`
+        lines.push(`  ${pct(s.bars.downbeat.f)} ${pct(s.chords?.majmin)} ${pct(s.key?.score)} ${pct(s.melody?.note.f)} ${pct(s.melody?.octaveErrorShare)}`
             + (row.flags.length ? `  flags: ${row.flags.join(', ')}` : ''));
     }
     return lines.join('\n');

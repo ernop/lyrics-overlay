@@ -38,13 +38,18 @@ to the next chord.
 
 | Area | Score | Rule |
 |------|-------|------|
-| Bars | downbeat F | match within ±70 ms (MIREX) |
+| Bars | downbeat F | match within ±70 ms (MIREX), over the reference's bars only |
 | Bars | bar count ratio, median offset | estimate ÷ reference; seconds |
 | Chords | root, majmin, exact | share of reference time labelled the same |
 | Chords | segmentation | 1 − worse of over/under (directional Hamming) |
+| Key | weighted key score | 1 same, 0.5 fifth above, 0.3 relative, 0.2 parallel (MIREX) |
 | Melody | note F | onset within ±50 ms and same MIDI number |
 | Melody | note F ignoring octave, onset F | same, pitch class only; onset only |
 | Melody | octave error share | of pitch-class matches, how many are octaves off |
+
+Estimated downbeats before the reference's first bar or from the end of
+its last bar on (lead-in, ringing tail) are left out: the reference says
+nothing about them, and the end of the last bar is not a bar start.
 
 Chord vocabularies follow MIREX: `majmin` folds sixths and sevenths into
 major or minor and leaves reference time with other qualities (diminished,
@@ -82,3 +87,63 @@ no reference yet, so only reference-free measures):
 The raw extractor's melody jumps octaves and wanders out of key often;
 the lead-sheet producer's reduction (octave folding, scale snapping) is
 measured against these numbers.
+
+## Synthetic corpus
+
+Songs made up by a seeded generator, so the answer is known without anyone
+labelling: `eval/synthetic.js` writes an L3 sheet (random key, 4/4 or 3/4,
+76–144 BPM, common diatonic progressions with some sevenths, chord changes
+per bar or half bar, a chord-tone melody, a left-hand voicing per chord)
+and renders it to audio: kick, snare and hi-hat on the beat grid, bass on
+each chord's root, piano comping on every beat, and a bright vibrato tone
+for the melody.
+
+```
+node eval/make-synthetic.mjs <dir> --count 12      # reference.json + audio.wav per seed
+node eval/extract-corpus.mjs <dir> --device cpu    # analysis.json per case
+npm run eval -- <dir>
+```
+
+`extract-corpus.mjs` runs `overseer pause-check` before each case and
+stops when paused. `--device cuda` goes through the GPU gate in the
+`backfill` lane; `--device cpu` hides the GPU from the extractor entirely
+(audio-separator otherwise picks CUDA by itself). Whisper defaults to
+`small` there: words do not affect the scores. On the GPU a 30 s song
+takes about 12 s; on the CPU over 4 minutes, so CPU runs are only for when
+the GPU is unavailable.
+
+What it can and cannot score: bars and chords are real tests of the
+extractor on clean, steady audio. The melody is not: the vocal separator
+removes a synthetic lead (it is not a voice), so note scores read 0 and
+only say that. Synthetic audio is easier than recordings, so these
+numbers are an upper bound for bars and chords.
+
+### Synthetic results (2026-12-10)
+
+12 songs (seeds 1–12, 16 bars each), extractor on the GPU, means:
+
+| Score | Mean |
+|-------|------|
+| downbeat F | 100 % |
+| chord root / majmin | 93 % |
+| chord exact | 86 % |
+| chord segmentation | 94 % (under 6 %) |
+| key | 0.78 (9 same, 1 relative, 2 other) |
+
+What the errors are, for the chord-extraction work:
+
+- **Sevenths become triads.** The detector has no minor-seventh template,
+  and its dominant-seventh template carries a penalty, so `m7` reads as
+  `m` and most `7` chords as major.
+- **Mid-bar changes are missed** (under-segmentation up to 25 % on
+  songs with half-bar changes): the change penalty inside a bar is
+  higher than on a bar line.
+- **Minor keys read as the major key a whole tone below** (D minor as C
+  major) in progressions that lean on the flat-seventh chord, with small
+  key margins (under 0.09).
+- The melody is not scored here (see above).
+
+A first run scored chords near 65 %: the renderer left the chord root out
+of the piano voicing and put the bass under the detector's 65 Hz floor.
+That was a fault of the test audio, fixed before these numbers.
+

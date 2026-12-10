@@ -246,6 +246,24 @@ export function barTimeline(sheet) {
     });
 }
 
+/**
+ * Recording time of an absolute tick, linear inside its bar. The end of the
+ * last bar is allowed; anything outside the bars throws.
+ * @param {ReturnType<typeof barTimeline>} timeline from an audio-timed sheet
+ * @param {number} absTick
+ */
+export function secondsAtTick(timeline, absTick) {
+    const last = timeline[timeline.length - 1];
+    if (absTick === last.startTick + last.ticks)
+        return last.endSeconds;
+    const bar = timeline.find(b => absTick >= b.startTick && absTick < b.startTick + b.ticks);
+    if (!bar)
+        throw new LeadSheetError('tick', `${absTick} is outside the bars`);
+    if (bar.startSeconds === null)
+        throw new LeadSheetError(`bars[${bar.number}]`, 'has no recording times');
+    return bar.startSeconds + (bar.endSeconds - bar.startSeconds) * (absTick - bar.startTick) / bar.ticks;
+}
+
 function makeTickIndex(sheet) {
     const timeline = barTimeline(sheet);
     const starts = new Map(timeline.map(bar => [bar.number, bar.startTick]));

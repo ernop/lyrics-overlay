@@ -4,7 +4,7 @@
 // Everything is computed on a timeline view in recording seconds, so a lead
 // sheet and the extractor's analysis record can be scored the same way.
 
-import {barTimeline, validateLeadSheet} from '../shared/lead-sheet.js';
+import {barTimeline, secondsAtTick, validateLeadSheet} from '../shared/lead-sheet.js';
 import {SCALES} from '../shared/scales.js';
 
 /** Standard MIREX tolerances. */
@@ -25,7 +25,7 @@ const MAJ_MIN = Object.freeze({
  * @typedef {{start: number, end: number, root: number|null, quality: string, bass: number|null}} ChordSpan
  * @typedef {{start: number, end: number, midi: number}} TimedNote
  * @typedef {{start: number, end: number, root: number, type: string}} KeySpan
- * @typedef {{downbeats: number[], end: number, chords: ChordSpan[], melody: TimedNote[], keys: KeySpan[]}} EvalView
+ * @typedef {{downbeats: number[], start: number, end: number, chords: ChordSpan[], melody: TimedNote[], keys: KeySpan[]}} EvalView
  */
 
 function fail(message) {
@@ -43,13 +43,7 @@ export function leadSheetView(raw) {
         fail('a song-artist sheet has no recording times to score against');
     const bars = barTimeline(sheet);
     const byNumber = new Map(bars.map(bar => [bar.number, bar]));
-    const endTick = bars[bars.length - 1].startTick + bars[bars.length - 1].ticks;
-    const seconds = absTick => {
-        if (absTick === endTick)
-            return bars[bars.length - 1].endSeconds;
-        const bar = bars.find(b => absTick >= b.startTick && absTick < b.startTick + b.ticks);
-        return bar.startSeconds + (bar.endSeconds - bar.startSeconds) * (absTick - bar.startTick) / bar.ticks;
-    };
+    const seconds = absTick => secondsAtTick(bars, absTick);
     const absOf = item => byNumber.get(item.bar).startTick + item.tick;
     const end = bars[bars.length - 1].endSeconds;
 
@@ -79,7 +73,7 @@ export function leadSheetView(raw) {
     });
     // A pickup bar starts mid-measure: its start is not a downbeat.
     const downbeats = bars.filter(bar => bar.number >= 1).map(bar => bar.startSeconds);
-    return {downbeats, end, chords, melody, keys};
+    return {downbeats, start: bars[0].startSeconds, end, chords, melody, keys};
 }
 
 const ANALYSIS_QUALITIES = Object.freeze({major: 'major', minor: 'minor', '7': 'dominant7'});
@@ -111,7 +105,7 @@ export function analysisView(record) {
         .filter(note => (note.voice ?? 1) === 1)
         .map(note => ({start: note.start, end: note.end, midi: Math.round(note.pitch)}));
     const keys = record.key ? [{start: 0, end, root: record.key.root, type: record.key.type}] : [];
-    return {downbeats: [...record.downbeats], end, chords, melody, keys};
+    return {downbeats: [...record.downbeats], start: 0, end, chords, melody, keys};
 }
 
 function fMeasure(matched, refCount, estCount) {
@@ -152,14 +146,20 @@ function median(values) {
 }
 
 /**
- * Downbeat F-measure within ±70 ms, plus bar-count ratio and the median offset of matched bars.
+ * Downbeat F-measure within ±70 ms over the reference's bars, plus bar-count
+ * ratio and the median offset of matched bars.
  * @param {EvalView} ref @param {EvalView} est
  */
 export function scoreBars(ref, est) {
-    const pairs = matchTimes(ref.downbeats, est.downbeats, DOWNBEAT_TOLERANCE_SECONDS);
+    // The reference knows nothing outside its bars (lead-in, ringing tail), and
+    // the end of its last bar is not the start of a bar: estimated downbeats
+    // there are neither right nor wrong.
+    const tol = DOWNBEAT_TOLERANCE_SECONDS;
+    const inside = est.downbeats.filter(t => t >= ref.start - tol && t < ref.end - tol);
+    const pairs = matchTimes(ref.downbeats, inside, tol);
     return {
-        downbeat: fMeasure(pairs.length, ref.downbeats.length, est.downbeats.length),
-        barCountRatio: ref.downbeats.length ? est.downbeats.length / ref.downbeats.length : 0,
+        downbeat: fMeasure(pairs.length, ref.downbeats.length, inside.length),
+        barCountRatio: ref.downbeats.length ? inside.length / ref.downbeats.length : 0,
         medianOffsetSeconds: median(pairs.map(pair => pair.offset)),
     };
 }
@@ -283,6 +283,36 @@ export function scoreMelody(ref, est) {
     };
 }
 
+/** The key that covers the most time in a view. */
+function mainKey(view) {
+    let best = null;
+    for (const key of view.keys) {
+        if (!best || key.end - key.start > best.end - best.start)
+            best = key;
+    }
+    return best;
+}
+
+/**
+ * MIREX weighted key score of the main keys: 1 same key, 0.5 a fifth above
+ * (same mode), 0.3 relative major/minor, 0.2 parallel, else 0.
+ * @param {EvalView} ref @param {EvalView} est
+ */
+export function scoreKey(ref, est) {
+    const r = mainKey(ref);
+    const e = mainKey(est);
+    if (!r)
+        return null;
+    if (!e)
+        return {score: 0, relation: 'missing'};
+    const up = (e.root - r.root + 12) % 12;
+    if (e.type === r.type)
+        return up === 0 ? {score: 1, relation: 'same'} : up === 7 ? {score: 0.5, relation: 'fifth'} : {score: 0, relation: 'other'};
+    if ((r.type === 'major' && up === 9) || (r.type === 'minor' && up === 3))
+        return {score: 0.3, relation: 'relative'};
+    return up === 0 ? {score: 0.2, relation: 'parallel'} : {score: 0, relation: 'other'};
+}
+
 function keyAt(keys, time) {
     return keys.find(key => time >= key.start && time < key.end) ?? null;
 }
@@ -358,6 +388,7 @@ export function scoreCase(ref, est) {
     return {
         bars: scoreBars(ref, est),
         chords: scoreChords(ref, est),
+        key: scoreKey(ref, est),
         melody: scoreMelody(ref, est),
         usability: {reference: melodyUsability(ref), estimate: melodyUsability(est)},
     };

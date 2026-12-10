@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import {
-    analysisView, leadSheetView, melodyUsability, scoreBars, scoreCase, scoreChords, scoreMelody, usabilityFlags,
+    analysisView, leadSheetView, melodyUsability, scoreBars, scoreCase, scoreChords, scoreKey, scoreMelody, usabilityFlags,
 } from '../eval/metrics.js';
 import {runCorpus, summarize} from '../eval/run.mjs';
 import {l3Sheet} from './fixtures/lead-sheets.mjs';
@@ -52,6 +52,15 @@ test('downbeats count within 70 ms and report their offset', () => {
     assert.equal(scoreBars(ref, shifted(0.1)).downbeat.f, 0);
 });
 
+test('downbeats outside the reference bars are neither right nor wrong', () => {
+    const ref = leadSheetView(l3Sheet());
+    // The fixture's bars run 0.5-9.0 s; 9.0 ends the last bar, 10 s is the tail.
+    const beyond = {...ref, downbeats: [0.1, ...ref.downbeats, 9.0, 10]};
+    assert.equal(scoreBars(ref, beyond).downbeat.f, 1);
+    const inside = {...ref, downbeats: [...ref.downbeats, 2.0].sort((a, b) => a - b)};
+    assert.ok(scoreBars(ref, inside).downbeat.precision < 1);
+});
+
 test('a missing seventh costs only the exact vocabulary', () => {
     const scores = scoreChords(leadSheetView(l3Sheet()), leadSheetView(withChord(1, {quality: 'major'})));
     assert.equal(scores.root, 1);
@@ -73,6 +82,18 @@ test('an extra chord change shows as over-segmentation', () => {
     near(segmentation.over, 1 / 8);
     near(segmentation.under, 0);
     near(segmentation.score, 7 / 8);
+});
+
+test('key scores follow the MIREX weights', () => {
+    const ref = leadSheetView(l3Sheet()); // G major
+    const withKey = (root, type) => ({...ref, keys: [{start: 0, end: 9, root, type}]});
+    const cases = [[7, 'major', 1, 'same'], [2, 'major', 0.5, 'fifth'], [4, 'minor', 0.3, 'relative'],
+        [7, 'minor', 0.2, 'parallel'], [0, 'major', 0, 'other'], [9, 'minor', 0, 'other']];
+    for (const [root, type, score, relation] of cases)
+        assert.deepEqual(scoreKey(ref, withKey(root, type)), {score, relation}, `${root} ${type}`);
+    assert.deepEqual(scoreKey(ref, {...ref, keys: []}), {score: 0, relation: 'missing'});
+    const minorRef = withKey(9, 'minor');
+    assert.equal(scoreKey(minorRef, withKey(0, 'major')).relation, 'relative');
 });
 
 test('a melody an octave off is caught as octave errors, not wrong notes', () => {
