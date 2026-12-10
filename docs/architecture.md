@@ -543,11 +543,14 @@ Active when `scoreGenerator` is configured in `settings.json` and either
   `referenceSyncedLyrics`) into a `gen:vocal:*` candidate while keeping
   LRCLIB candidates intact; `Command {op: 'refreshAll'}` chains LRCLIB
   re-search + fresh-audio score extraction.
-  `shared/score-layout.js:applyScoreEdits()` + `buildLeadSheet()` (weighted
-  ledger-line excursion `chooseClef`, proportional `visualWeight`, `1..12`
-  bars per system, `showChords`-aware multi-bar rests) build numbered
-  measures, opening-chord carry, ties across barlines, beat-grouped beams,
-  multi-bar rests, and systems in `<1 ms`. `shared/score-layout.js:planLeadSheetPage()`
+  `shared/lead-sheet-engraver.js:buildLeadSheet()` produces the canonical
+  lead sheet from the record (`shared/lead-sheet-producer.js`, with
+  `applyScoreEdits()`) and engraves it (weighted ledger-line excursion
+  `chooseClef`, proportional `visualWeight`, `1..12` bars per system,
+  `showChords`-aware multi-bar rests): numbered measures, ties across
+  barlines, beat-grouped beams, eighth-triplet groups, multi-bar rests, and
+  systems (docs/lead-sheet-schema.md, "Drawing the sheet"). A record it
+  cannot use throws; each caller shows the reason with a way out. `shared/score-layout.js:planLeadSheetPage()`
   is the single layout planner shared by `shared/score-painter.js`,
   `desktop/score-window.js`, and `service/settings-page/preview.js`: vertical
   rows always auto-fill canvas height top-down (bounded inter-system gaps,

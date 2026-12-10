@@ -270,7 +270,6 @@ class DesktopApp {
         this._syncTray();
         this._pitchWindow.setStatus(state?.pitch?.error ? `Microphone stopped: ${state.pitch.error}` : '');
         this._pitchWindow.setSongKey(state?.key ?? null);
-        this._scoreWindow.setSongKey(state?.key ?? null);
         this._sync();
     }
 

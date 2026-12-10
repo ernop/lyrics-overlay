@@ -146,7 +146,9 @@ export function produceLeadSheet(record, {lyricLines, scaleSnap, song, source, g
         report.droppedShortNotes += notes.length - kept.length;
         return foldOctaves(kept, report);
     });
-    const grid = chooseGrid(voices.flat().map(note => timeToBeat(note.start) - anchorBeat));
+    // In x/8 meters the tracker beat is an eighth: eighths are the grid, and
+    // triplets of an eighth are not a simple lead sheet's rhythm.
+    const grid = denominator === 8 ? 1 : chooseGrid(voices.flat().map(note => timeToBeat(note.start) - anchorBeat));
     report.gridTicks = Math.round(grid * ticksPerBeat);
     const snap = beat => Math.round(beat / grid) * grid;
     const sources = {};
@@ -185,16 +187,18 @@ export function produceLeadSheet(record, {lyricLines, scaleSnap, song, source, g
     const lines = lyricLines.filter(line => Number.isFinite(line.time) && String(line.text ?? '').trim())
         .sort((a, b) => a.time - b.time);
     const words = [];
+    const lineWindows = [];
     lines.forEach((line, i) => {
         const end = i + 1 < lines.length ? lines[i + 1].time : Math.max(duration, line.time + 4);
+        lineWindows.push({from: line.time - WORD_BEFORE_NOTE_SECONDS, to: end});
         const timed = alignDisplayWordsToAudio(parseDisplayWords(line.text), score.words ?? [], line.time, end);
-        timed.forEach((word, k) => words.push({text: word.text, start: word.start, lineEnd: k === timed.length - 1}));
+        timed.forEach((word, k) => words.push({text: word.text, start: word.start, heard: word.matched, line: i, lineEnd: k === timed.length - 1}));
     });
     if (!lines.length) {
         for (const word of score.words ?? []) {
             const text = String(word.word ?? '').trim();
             if (text && Number.isFinite(Number(word.start)))
-                words.push({text, start: Number(word.start), lineEnd: false});
+                words.push({text, start: Number(word.start), heard: true, line: null, lineEnd: false});
         }
     }
 
@@ -276,21 +280,18 @@ export function produceLeadSheet(record, {lyricLines, scaleSnap, song, source, g
     }));
     const melodyOut = notesOut(melody);
 
-    // Lyrics: on a melody note's start when there is a melody, else on the
-    // eighth grid. A word with no note of its own is sung with the word
-    // before it (or, at the start, the word after).
-    const placed = [];
-    let nextNote = 0;
-    let carried = null;
-    for (const word of words) {
-        if (word.text.length > MAX_SYLLABLE_TEXT) {
-            report.unplacedWords++;
-            continue;
-        }
-        let beat = null;
-        if (!melody.length) {
-            beat = Math.max(firstBarBeat, Math.round(timeToBeat(word.start) * 2) / 2);
-        } else {
+    // Lyrics with a melody: a word Whisper heard goes on the note starting
+    // nearest to it, in order. The words of a line it did not hear are spread
+    // over the free notes of that line between their heard neighbours, as the
+    // line was sung. A word left without a note is sung with the word before
+    // it (or, at the start, the word after). Without a melody words sit on
+    // the eighth grid.
+    const noteOf = words.map(() => -1);
+    if (melody.length) {
+        let nextNote = 0;
+        words.forEach((word, wi) => {
+            if (!word.heard || word.text.length > MAX_SYLLABLE_TEXT)
+                return;
             let best = -1;
             for (let i = nextNote; i < melody.length; i++) {
                 const offset = melody[i].start - word.start;
@@ -300,22 +301,62 @@ export function produceLeadSheet(record, {lyricLines, scaleSnap, song, source, g
                     best = i;
             }
             if (best >= 0) {
-                beat = melody[best].onset;
+                noteOf[wi] = best;
                 nextNote = best + 1;
-            } else {
-                report.unplacedWords++;
             }
+        });
+        let prevNote = -1;
+        for (let a = 0; a < words.length;) {
+            if (words[a].heard || words[a].text.length > MAX_SYLLABLE_TEXT) {
+                prevNote = Math.max(prevNote, noteOf[a]);
+                a++;
+                continue;
+            }
+            let b = a;
+            while (b < words.length && !words[b].heard && words[b].line === words[a].line && words[b].text.length <= MAX_SYLLABLE_TEXT)
+                b++;
+            const nextHeard = noteOf.slice(b).find(i => i >= 0) ?? melody.length;
+            const window = lineWindows[words[a].line];
+            const free = [];
+            for (let i = prevNote + 1; i < nextHeard; i++) {
+                if (melody[i].start >= window.from && melody[i].start < window.to)
+                    free.push(i);
+            }
+            const run = b - a;
+            for (let k = 0; k < run && free.length; k++) {
+                noteOf[a + k] = run <= free.length
+                    ? free[run === 1 ? 0 : Math.round(k * (free.length - 1) / (run - 1))]
+                    : free[Math.floor(k * free.length / run)];
+            }
+            for (let k = a; k < b; k++)
+                prevNote = Math.max(prevNote, noteOf[k]);
+            a = b;
         }
+    }
+    const placed = [];
+    let carried = null;
+    words.forEach((word, wi) => {
+        if (word.text.length > MAX_SYLLABLE_TEXT) {
+            report.unplacedWords++;
+            return;
+        }
+        let beat = null;
+        if (!melody.length)
+            beat = Math.max(firstBarBeat, Math.round(timeToBeat(word.start) * 2) / 2);
+        else if (noteOf[wi] >= 0)
+            beat = melody[noteOf[wi]].onset;
+        else
+            report.unplacedWords++;
         if (beat === null) {
             if (placed.length)
                 placed.at(-1).parts.push(word);
             else
                 carried = [...(carried ?? []), word];
-            continue;
+            return;
         }
         placed.push({beat, parts: [...(carried ?? []), word]});
         carried = null;
-    }
+    });
     placed.sort((a, b) => a.beat - b.beat);
     const lyricsOut = [];
     for (const entry of placed) {

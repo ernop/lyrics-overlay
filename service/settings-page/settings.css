@@ -1780,6 +1780,12 @@ kbd {
     gap: 0.45rem;
 }
 
+.ls-chord-problem {
+    color: #9b0000;
+    font-weight: 600;
+    max-width: 30rem;
+}
+
 .ls-chord-input {
     flex: 1;
     background: #ffffff;

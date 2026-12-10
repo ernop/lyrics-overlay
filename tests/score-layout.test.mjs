@@ -5,7 +5,6 @@ import {
     activeNoteIdAt,
     alignDisplayWordsToAudio,
     applyScoreEdits,
-    buildLeadSheet,
     buildLineScore,
     chooseClef,
     computeHarmonyMidi,
@@ -15,12 +14,16 @@ import {
     layoutSystemLyrics,
     parseDisplayWords,
     planLeadSheetPage,
-    sampleLeadSheetForPreview,
     sampleScoreForPreview,
     scaleDegreeLabel,
     snapPitchToScale,
     spellMidi,
 } from '../shared/score-layout.js';
+import {buildLeadSheet as engraveRecord, sampleLeadSheetForPreview} from '../shared/lead-sheet-engraver.js';
+
+/** A version-2 analysis record of a made-up song, with the fields the producer requires. */
+const record = raw => ({version: 2, videoId: 'testvideo01', duration: 30, chords: [], words: [], ...raw});
+const buildLeadSheet = (raw, options = {}) => engraveRecord(record(raw), {lyricLines: [], scaleSnap: 'soft', ...options});
 
 test('keySignatureFor covers sharp, flat, and minor keys accurately', () => {
     const cMaj = keySignatureFor({root: 0, type: 'major'});
@@ -226,8 +229,8 @@ test('buildLeadSheet produces numbered measures, opening chord, ties across barl
             {id: 3, start: 6.25, end: 6.875, pitch: 59.0, durBeats: 1.0},
         ],
         chords: [
-            {bar: 1, beatInBar: 0, start: 0.0, end: 5.0, symbol: 'B'},
-            {bar: 3, beatInBar: 0, start: 5.0, end: 7.5, symbol: 'F#7'},
+            {start: 0.0, end: 5.0, root: 11, quality: 'major'},
+            {start: 5.0, end: 7.5, root: 6, quality: '7'},
         ],
     };
     const sheet = buildLeadSheet(raw, {
@@ -240,7 +243,8 @@ test('buildLeadSheet produces numbered measures, opening chord, ties across barl
     assert.equal(sheet.clef, 'treble-8vb');
     assert.equal(sheet.keyLabel, 'B major');
     assert.equal(sheet.meter[0], 4);
-    assert.equal(sheet.measures[0].chords[0]?.symbol, 'B', 'opening chord carries onto bar 1');
+    assert.equal(sheet.measures[0].chords[0]?.symbol, 'B', 'bar 1 starts with the recording, on the opening chord');
+    assert.equal(sheet.measures[2].chords[0]?.symbol, 'F\u266F7', 'chords are spelled in the key');
     const tiedOut = sheet.measures.flatMap(m => m.items).find(it => it.kind === 'note' && it.noteId === '1' && it.tieToNext);
     const tiedIn = sheet.measures.flatMap(m => m.items).find(it => it.kind === 'note' && it.noteId === '1' && it.tieFromPrev);
     assert.ok(tiedOut && tiedIn, 'note crossing barline splits cleanly with ties');
@@ -264,7 +268,7 @@ test('applyScoreEdits handles tempo ½×/2×, meter, key, clef, note overrides, 
             {id: 1, start: 0.0, end: 0.5, pitch: 60, durBeats: 1},
             {id: 2, start: 0.5, end: 1.0, pitch: 64, durBeats: 1},
         ],
-        chords: [{bar: 1, beatInBar: 0, start: 0, end: 2, symbol: 'C'}],
+        chords: [{start: 0, end: 2, root: 0, quality: 'major'}],
         edits: {
             tempoMul: 0.5,
             meter: [3, 4],
@@ -525,8 +529,8 @@ test('buildLeadSheet merges consecutive empty bars across hidden chords when sho
         ],
         // A chord change sits in bar 8 (breaking the 9-bar rest into 6 + 3 when chords are shown).
         chords: [
-            {bar: 1, beatInBar: 0, start: 0, end: 28 * spb, symbol: 'D'},
-            {bar: 8, beatInBar: 0, start: 28 * spb, end: 44 * spb, symbol: 'G'},
+            {start: 0, end: 28 * spb, root: 2, quality: 'major'},
+            {start: 28 * spb, end: 44 * spb, root: 7, quality: 'major'},
         ],
     };
     const withChords = buildLeadSheet(raw, {barsPerSystem: 6, showChords: true});

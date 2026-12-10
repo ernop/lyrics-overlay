@@ -15,9 +15,10 @@ import Gtk from 'gi://Gtk?version=3.0';
 import {
     boxFromGeometry, clampGeometry, geometryFromBox,
 } from '../shared/overlay-geometry.js';
-import {
-    buildLeadSheet, findActiveLeadSheetPosition, planLeadSheetPage,
-} from '../shared/score-layout.js';
+import {isLeadSheetError} from '../shared/lead-sheet.js';
+import {buildLeadSheet} from '../shared/lead-sheet-engraver.js';
+import {isProducerError} from '../shared/lead-sheet-producer.js';
+import {findActiveLeadSheetPosition, planLeadSheetPage} from '../shared/score-layout.js';
 import {
     paintLeadSheetPage,
 } from '../shared/score-painter.js';
@@ -154,8 +155,8 @@ export class ScoreWindow {
 
         this._shown = false;
         this._payload = null;
-        this._songKey = null;
         this._leadSheet = null;
+        this._leadSheetError = null;
         this._builtCols = 0;
         this._manualSystemOffset = 0;
         this._box = null;
@@ -321,16 +322,6 @@ export class ScoreWindow {
         this._shown = next;
         this._syncVisible();
         this._syncTick();
-    }
-
-    setSongKey(key) {
-        const prev = JSON.stringify(this._songKey);
-        const next = JSON.stringify(key ?? null);
-        if (prev === next)
-            return;
-        this._songKey = key ?? null;
-        this._rebuildLeadSheet();
-        this._area.queue_draw();
     }
 
     setPayload(payload) {
@@ -611,6 +602,7 @@ export class ScoreWindow {
 
     _rebuildLeadSheet() {
         const score = this._payload?.score ?? null;
+        this._leadSheetError = null;
         if (!score || !Array.isArray(score.notes) || !score.notes.length) {
             this._leadSheet = null;
             this._builtCols = 0;
@@ -621,23 +613,32 @@ export class ScoreWindow {
         const showChords = s.get_boolean('score-show-chords');
         const buildOpts = cols => ({
             lyricLines: this._payload?.lyricsLines ?? [],
-            ...(fallbackKey ? {keyOverride: fallbackKey} : {}),
             scaleSnap: s.get_string('score-scale-snap'),
             harmony: s.get_string('score-harmony'),
             voiceMode: s.get_string('score-voices'),
             barsPerSystem: cols,
             showChords,
         });
-        // Let the song's own detected key + per-song edits drive the lead sheet directly!
-        // (Only fall back to live mic `this._songKey` if the score itself has no key.)
-        const fallbackKey = !score.key && !score.edits?.keyOverride ? this._songKey : null;
         let barsPerSystem = this._effectiveBarsPerSystem();
-        this._leadSheet = buildLeadSheet(score, buildOpts(barsPerSystem));
-        // Re-check once with the song's real key signature & vocal density so systems match paintLeadSheetPage() on frame 1.
-        const refinedCols = this._effectiveBarsPerSystem();
-        if (refinedCols !== barsPerSystem) {
-            barsPerSystem = refinedCols;
+        try {
             this._leadSheet = buildLeadSheet(score, buildOpts(barsPerSystem));
+            // Re-check once with the song's real key signature & vocal density so systems match paintLeadSheetPage() on frame 1.
+            const refinedCols = this._effectiveBarsPerSystem();
+            if (refinedCols !== barsPerSystem) {
+                barsPerSystem = refinedCols;
+                this._leadSheet = buildLeadSheet(score, buildOpts(barsPerSystem));
+            }
+        } catch (error) {
+            if (!isProducerError(error) && !isLeadSheetError(error))
+                throw error;
+            // A record the producer cannot read (an older extractor's): say so on the sheet, with the way out.
+            this._leadSheet = null;
+            this._builtCols = 0;
+            this._leadSheetError = `Lead sheet unavailable: ${error.message}. Extract the melody again from the settings page (Song).`;
+            printerr(`lyrics-overlay-desktop: lead sheet for ${this._payload?.videoId ?? 'the song'} failed: ${error.message}`);
+            this._onEvent?.({action: 'score.layout_error', meta: {error: error.message.slice(0, 200)}});
+            this._configPanel.setSongInfo({hasScore: false});
+            return;
         }
         this._builtCols = barsPerSystem;
         this._configPanel.setSongInfo({
@@ -704,11 +705,11 @@ export class ScoreWindow {
         const height = Math.max(1, Math.round(alloc.height));
 
         const title = this._payload?.title || 'Piano Lead Sheet';
-        const statusMsg = this._payload?.status === 'running'
+        const statusMsg = this._leadSheetError ?? (this._payload?.status === 'running'
             ? (this._payload.message || 'Extracting piano lead sheet\u2026')
             : (this._payload?.status === 'error' || this._payload?.status === 'skipped'
                 ? (this._payload.message || 'Lead sheet unavailable for this track')
-                : 'Play a song to view its piano lead sheet');
+                : 'Play a song to view its piano lead sheet'));
 
         let currentSystemIndex = 0;
         let activeMeasureIndex = -1;

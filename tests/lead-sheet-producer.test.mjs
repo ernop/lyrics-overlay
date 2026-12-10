@@ -91,6 +91,13 @@ test('without lyric lines the vocal\'s transcribed words are the lyrics', () => 
         [[2, 0, 'Down'], [2, Q, 'the'], [2, 2 * Q, 'lantern'], [3, 0, 'road']]);
 });
 
+test('words Whisper did not hear are spread over the line\'s notes', () => {
+    const {sheet, report} = produceLeadSheet(record({words: []}), options());
+    assert.deepEqual(sheet.lyrics.map(l => [l.bar, l.tick, l.text]),
+        [[2, 0, 'Down'], [2, Q, 'the'], [3, 0, 'lantern'], [3, 2 * Q, 'road']]);
+    assert.equal(report.unplacedWords, 0);
+});
+
 test('a word with no note of its own is sung with the word before it', () => {
     const base = record();
     const words = [...base.words.slice(0, 3), {start: 2.5, end: 2.8, word: 'old'}, base.words[3]];

@@ -321,8 +321,6 @@ function sanitizeScoreEdits(raw) {
                 entry.end = Math.max(0, Number(v.end));
             if (Number.isFinite(Number(v.durBeats)))
                 entry.durBeats = Math.max(0.25, Math.min(8, Number(v.durBeats)));
-            if (Number.isFinite(Number(v.beat)))
-                entry.beat = Math.max(0, Number(v.beat));
             if (Object.keys(entry).length)
                 clean[String(k)] = entry;
         }
@@ -350,7 +348,6 @@ function sanitizeScoreEdits(raw) {
                 start: Math.max(0, start),
                 end: Math.max(0.05, end),
                 pitch: Math.max(24, Math.min(108, pitch)),
-                ...(Number.isFinite(Number(n.beat)) ? {beat: Math.max(0, Number(n.beat))} : {}),
                 ...(Number.isFinite(Number(n.durBeats)) ? {durBeats: Math.max(0.25, Math.min(8, Number(n.durBeats)))} : {}),
             });
         }

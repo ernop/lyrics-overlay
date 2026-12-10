@@ -16,7 +16,9 @@ import {PAGE_COMMAND_OPS} from './core.js';
 import {readMonitors} from './monitors.js';
 import {isReportError, parseCommandResult, parseGone, parseReport} from './report-schema.js';
 import {isSettingsError} from './settings-store.js';
-import {buildLeadSheet} from '../shared/score-layout.js';
+import {isLeadSheetError} from '../shared/lead-sheet.js';
+import {buildLeadSheet} from '../shared/lead-sheet-engraver.js';
+import {isProducerError} from '../shared/lead-sheet-producer.js';
 import {encodeLeadSheetMidi} from '../shared/score-midi.js';
 
 const MAX_BODY_BYTES = 256 * 1024;
@@ -399,12 +401,19 @@ export function startHttp({port, hostname, files, core, browser, addon, settings
                     return;
                 }
                 const vals = settings.values();
-                const sheet = buildLeadSheet(payload.score, {
-                    lyricLines: payload.lyricsLines ?? [],
-                    scaleSnap: vals['score-scale-snap'] ?? 'soft',
-                    harmony: vals['score-harmony'] ?? 'off',
-                    voiceMode: vals['score-voices'] ?? 'both',
-                });
+                let sheet;
+                try {
+                    sheet = buildLeadSheet(payload.score, {
+                        lyricLines: payload.lyricsLines ?? [],
+                        scaleSnap: vals['score-scale-snap'],
+                        harmony: vals['score-harmony'],
+                        voiceMode: vals['score-voices'],
+                    });
+                } catch (error) {
+                    if (isProducerError(error) || isLeadSheetError(error))
+                        throw new RequestError(422, `lead sheet cannot be made from this score: ${error.message}`);
+                    throw error;
+                }
                 const bytes = encodeLeadSheetMidi(sheet, {title: payload.title || 'Lead Sheet'});
                 if (!bytes) {
                     respondJson(message, 404, {error: 'score has no notes to export'});
@@ -418,7 +427,7 @@ export function startHttp({port, hostname, files, core, browser, addon, settings
                     source: 'settings',
                     action: 'score.export_midi',
                     target: payload.videoId ?? undefined,
-                    meta: {noteCount: sheet?.notes?.length ?? 0},
+                    meta: {noteCount: sheet.noteCount},
                 });
                 message.set_status(200, null);
                 const headers = message.get_response_headers();
@@ -508,7 +517,7 @@ export function loadStaticFiles(projectDir) {
     add('/settings.js', 'service/settings-page/settings.js', 'text/javascript; charset=utf-8');
     add('/preview.js', 'service/settings-page/preview.js', 'text/javascript; charset=utf-8');
     add('/lead-sheet.js', 'service/settings-page/lead-sheet.js', 'text/javascript; charset=utf-8');
-    for (const name of ['lyrics-status.js', 'overlay-geometry.js', 'pitch-layout.js', 'scales.js', 'score-layout.js', 'score-midi.js', 'text-ink.js'])
+    for (const name of ['lead-sheet.js', 'lead-sheet-engraver.js', 'lead-sheet-producer.js', 'lyrics-status.js', 'overlay-geometry.js', 'pitch-layout.js', 'scales.js', 'score-layout.js', 'score-midi.js', 'text-ink.js'])
         add(`/shared/${name}`, `shared/${name}`, 'text/javascript; charset=utf-8');
     // The extension's icon is the product's one mark, so the favicon is that file.
     add('/favicon.svg', 'firefox/icon.svg', 'image/svg+xml');

@@ -727,3 +727,15 @@ from scratch when they are not.
   of each pair (mean logit lead of 2.0 or more); when the two halves sound
   alike it keeps 2/4, because then its bar lines still include the true
   ones while a guessed 4/4 is wrong by two beats half the time.
+- **Every view draws the canonical sheet (2026-12-10).** The desktop score
+  window, the settings page's sheet editor and the MIDI export all draw the
+  sheet the producer makes, so they agree with each other and with what
+  voice-wei receives. Consequences: bar 1 is the bar where the recording
+  starts, so bar numbers stay put when notes are edited; a chord edit must
+  be a chord symbol the sheet can read (the editor says so inline and does
+  not save free text, and offers to remove stored chord edits it cannot
+  place); swung songs are written in eighth triplets with a "3" (and a
+  bracket when the group is not one beam) instead of dotted sixteenths;
+  the key heard by the microphone is no longer used when a song has no
+  detected key (the sheet says it is unavailable and offers to extract the
+  melody again).

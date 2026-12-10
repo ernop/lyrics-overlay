@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import {sampleLeadSheetForPreview} from '../shared/score-layout.js';
+import {sampleLeadSheetForPreview} from '../shared/lead-sheet-engraver.js';
 import {buildMidiPlaybackPlan, encodeLeadSheetMidi, parseChordSymbolToMidi} from '../shared/score-midi.js';
 
 function readU32(bytes, offset) {
@@ -98,21 +98,25 @@ test('encodeLeadSheetMidi emits valid Standard MIDI File format 1 with meta, mel
 });
 
 test('encodeLeadSheetMidi emits separate Voice 1 (ch 0), Voice 2 (ch 1), and Chords (ch 2) tracks for polyphonic duets', async () => {
-    const {buildLeadSheet} = await import('../shared/score-layout.js');
+    const {buildLeadSheet} = await import('../shared/lead-sheet-engraver.js');
     const duet = buildLeadSheet({
+        version: 2,
+        videoId: 'testvideo01',
+        duration: 4,
         bpm: 120,
         meter: [4, 4],
         key: {root: 7, type: 'major'},
         beats: [0, 0.5, 1.0, 1.5, 2.0],
         downbeats: [0, 2.0],
-        chords: [{bar: 1, beatInBar: 0, start: 0, end: 2.0, symbol: 'G'}],
+        words: [],
+        chords: [{start: 0, end: 2.0, root: 7, quality: 'major'}],
         notes: [
             {id: 1, start: 0.0, end: 0.9, pitch: 71.0, durBeats: 2.0, voice: 1},
             {id: 2, start: 0.0, end: 0.9, pitch: 67.0, durBeats: 2.0, voice: 2},
             {id: 3, start: 1.0, end: 1.9, pitch: 74.0, durBeats: 2.0, voice: 1},
             {id: 4, start: 1.0, end: 1.9, pitch: 69.0, durBeats: 2.0, voice: 2},
         ],
-    }, {voiceMode: 'both'});
+    }, {lyricLines: [], scaleSnap: 'soft', voiceMode: 'both'});
     const plan = buildMidiPlaybackPlan(duet);
     assert.equal(plan.hasMultipleVoices, true);
     assert.equal(plan.melody.filter(n => n.voice === 1).length, 2);

@@ -339,7 +339,7 @@ test('Cairo fitLyric + paintLineScoreBelow renders visible staff pixels for sing
 test('Cairo paintLeadSheetPage renders crisp white-paper multi-system lead sheet cleanly', () => {
     const script = `
         import Cairo from 'cairo';
-        import {sampleLeadSheetForPreview} from './shared/score-layout.js';
+        import {sampleLeadSheetForPreview} from './shared/lead-sheet-engraver.js';
         import {paintLeadSheetPage} from './shared/score-painter.js';
 
         const sheet = sampleLeadSheetForPreview({harmony: 'both', barsPerSystem: 4});
@@ -457,7 +457,7 @@ test('Cairo fitLyric contentFit+maxLines and paintLeadSheetPage paging/dimension
         import Cairo from 'cairo';
         import PangoCairo from 'gi://PangoCairo';
         import {fitLyric} from './shared/text-layout.js';
-        import {sampleLeadSheetForPreview} from './shared/score-layout.js';
+        import {sampleLeadSheetForPreview} from './shared/lead-sheet-engraver.js';
         import {computeAutoBarsPerSystem, computeLeadSheetDimensions, paintLeadSheetPage} from './shared/score-painter.js';
 
         const surface = new Cairo.ImageSurface(Cairo.Format.ARGB32, 1200, 500);

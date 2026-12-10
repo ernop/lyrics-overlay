@@ -9,7 +9,7 @@ import PangoCairo from 'gi://PangoCairo';
 
 import {
     MIDDLE_STAFF_STEP, STAFF_BOTTOM_STEP, STAFF_TOP_STEP,
-    computeAutoBarsPerSystem, layoutSystemLyrics, planLeadSheetPage,
+    computeAutoBarsPerSystem, layoutSystemLyrics, planLeadSheetPage, tupletMarkPositions,
 } from './score-layout.js';
 
 export {computeAutoBarsPerSystem, planLeadSheetPage};
@@ -1192,7 +1192,12 @@ function paintLeadSheetSystem(cr, leadSheet, sys, {
                 lowestInkY = Math.max(lowestInkY, hy + sp * 0.5);
             }
         }
-        measurePlans.push({m, mx0, mx1, mw, innerL, innerR, innerW, placed, beamTipY});
+        const tupletMarks = tupletMarkPositions(placed, beamTipY, {yForStep, stemLen, sp});
+        for (const mark of tupletMarks) {
+            highestInkY = Math.min(highestInkY, mark.y - sp * 0.8);
+            lowestInkY = Math.max(lowestInkY, mark.y + sp * 0.8);
+        }
+        measurePlans.push({m, mx0, mx1, mw, innerL, innerR, innerW, placed, beamTipY, tupletMarks});
     }
 
     // Dynamic, collision-free vertical bands anchored outside actual system ink!
@@ -1296,7 +1301,7 @@ function paintLeadSheetSystem(cr, leadSheet, sys, {
     // 5. Measure-by-measure engraving: barlines, measure numbers, chord symbols, notes, rests, ties, lyrics.
     const allPlacedNotes = [];
     for (let mi = 0; mi < mCount; mi++) {
-        const {m, mx0, mx1, innerL, innerW, placed, beamTipY} = measurePlans[mi];
+        const {m, mx0, mx1, innerL, innerW, placed, beamTipY, tupletMarks} = measurePlans[mi];
 
         if (showMeasureNumbers) {
             const barTag = m.multiRest > 0 ? `${m.barNumber}\u2013${m.barEnd}` : String(m.barNumber);
@@ -1510,6 +1515,27 @@ function paintLeadSheetSystem(cr, leadSheet, sys, {
                 cr.fill();
             }
             cr.restore();
+        }
+
+        // Eighth-triplet groups.
+        for (const mark of tupletMarks) {
+            const ink = (leadSheet.hasMultipleVoices && mark.voice === 2) ? COLOR_PAPER_VOICE2 : COLOR_BLACK;
+            const size = Math.max(9, sp * 1.25);
+            drawText(cr, '3', mark.x, mark.y - size * 0.62, size, ink, {bold: true, align: 'center'});
+            if (mark.bracket) {
+                const gap = size * 0.55;
+                cr.save();
+                cr.setSourceRGB(...ink);
+                cr.setLineWidth(1.1);
+                cr.moveTo(mark.x0, mark.y + mark.hook);
+                cr.lineTo(mark.x0, mark.y);
+                cr.lineTo(mark.x - gap, mark.y);
+                cr.moveTo(mark.x + gap, mark.y);
+                cr.lineTo(mark.x1, mark.y);
+                cr.lineTo(mark.x1, mark.y + mark.hook);
+                cr.stroke();
+                cr.restore();
+            }
         }
 
         // Optional moving red playhead hairline inside the active measure.

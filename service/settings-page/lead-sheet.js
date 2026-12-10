@@ -9,15 +9,18 @@
 // desktop Lead Sheet live.
 
 import {SCALES, pitchClassNames} from '/shared/scales.js';
+import {isLeadSheetError, parseChordSymbol} from '/shared/lead-sheet.js';
+import {buildLeadSheet, sampleLeadSheetForPreview} from '/shared/lead-sheet-engraver.js';
+import {isProducerError} from '/shared/lead-sheet-producer.js';
 import {
     MIDDLE_STAFF_STEP, STAFF_BOTTOM_STEP, STAFF_TOP_STEP,
-    applyScoreEdits, buildLeadSheet, findActiveLeadSheetPosition,
-    layoutSystemLyrics, sampleLeadSheetForPreview,
+    applyScoreEdits, findActiveLeadSheetPosition, layoutSystemLyrics, tupletMarkPositions,
 } from '/shared/score-layout.js';
 import {buildMidiPlaybackPlan, encodeLeadSheetMidi} from '/shared/score-midi.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
-const DURATION_STEPS = [0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4];
+// Lengths in beats the [ / ] keys step through: the lead sheet's eighth grid.
+const DURATION_STEPS = [0.5, 1, 1.5, 2, 3, 4];
 const METER_CHOICES = [[4, 4], [3, 4], [6, 8], [2, 4]];
 
 function el(tag, attrs = {}, ...children) {
@@ -363,7 +366,12 @@ function renderSystemSvg(leadSheet, sys, {
                 lowestInkY = Math.max(lowestInkY, hy + sp * 0.5);
             }
         }
-        measurePlans.push({m, mx0, mx1, mw, innerL, innerR, innerW, placed, beamTipY});
+        const tupletMarks = tupletMarkPositions(placed, beamTipY, {yForStep, stemLen, sp});
+        for (const mark of tupletMarks) {
+            highestInkY = Math.min(highestInkY, mark.y - sp * 0.8);
+            lowestInkY = Math.max(lowestInkY, mark.y + sp * 0.8);
+        }
+        measurePlans.push({m, mx0, mx1, mw, innerL, innerR, innerW, placed, beamTipY, tupletMarks});
     }
 
     const showNoteLabels = noteNames !== 'off' || showSnapMoves;
@@ -473,7 +481,7 @@ function renderSystemSvg(leadSheet, sys, {
     const allPlacedNotes = [];
     const measureMeta = [];
     for (let mi = 0; mi < mCount; mi++) {
-        const {m, mx0, mx1, innerL, innerW, placed, beamTipY} = measurePlans[mi];
+        const {m, mx0, mx1, innerL, innerW, placed, beamTipY, tupletMarks} = measurePlans[mi];
         measureMeta.push({barNumber: m.barNumber, innerL, innerW});
 
         // Measure number (pure black; click to audition MIDI from this bar).
@@ -746,6 +754,26 @@ function renderSystemSvg(leadSheet, sys, {
                 }));
             }
         }
+
+        // Eighth-triplet groups.
+        for (const mark of tupletMarks) {
+            const label = svgEl('text', {
+                x: mark.x, y: mark.y, 'text-anchor': 'middle', 'dominant-baseline': 'central',
+                'font-size': Math.max(10, sp * 1.25).toFixed(1), 'font-weight': '700', 'font-style': 'italic',
+                fill: (leadSheet.hasMultipleVoices && mark.voice === 2) ? '#1e3a8a' : '#000000',
+                class: 'ls-tuplet',
+            });
+            label.textContent = '3';
+            notesLayer.append(label);
+            if (mark.bracket) {
+                const gap = sp * 0.7;
+                const {x, y, x0, x1, hook} = mark;
+                notesLayer.append(svgEl('path', {
+                    d: `M${x0},${y + hook} L${x0},${y} L${x - gap},${y} M${x + gap},${y} L${x1},${y} L${x1},${y + hook}`,
+                    fill: 'none', stroke: label.getAttribute('fill'), 'stroke-width': '1.1',
+                }));
+            }
+        }
     }
 
     // Multi-tier / shrink-to-fit system lyrics (ZERO truncation, ZERO overlap!).
@@ -807,6 +835,7 @@ export function createLeadSheetModal({model, call, command, set, showBanner, vie
     let configOpen = false;
     let payload = null;
     let leadSheet = null;
+    let leadSheetError = null;
     let isSample = false;
     let followPlayback = true;
     let selectedNoteId = null;
@@ -1543,8 +1572,16 @@ export function createLeadSheetModal({model, call, command, set, showBanner, vie
             type: 'text', class: 'ls-chord-input', value: currentSymbol || '',
             placeholder: 'e.g. G#m, F#7, B', 'aria-label': `Chord at bar ${barNumber}`,
         });
+        const problem = el('div', {class: 'ls-chord-problem', role: 'alert', hidden: 'hidden'});
         const apply = sym => {
             const clean = String(sym ?? '').trim();
+            // The sheet holds chords, not free text: refuse what it cannot read, here, before saving.
+            if (clean && !parseChordSymbol(clean)) {
+                problem.textContent = `"${clean}" is not a chord symbol the sheet can show. Try a root and a quality, like F#m7 or Bb/D.`;
+                problem.hidden = false;
+                input.focus();
+                return;
+            }
             closeChordPopup();
             mutateEdits(ed => {
                 ed.chordOverrides = {...(ed.chordOverrides ?? {}), [key]: clean};
@@ -1565,6 +1602,7 @@ export function createLeadSheetModal({model, call, command, set, showBanner, vie
                 el('button', {type: 'submit', class: 'compact primary'}, 'Set'),
                 el('button', {type: 'button', class: 'compact danger', onClick: () => apply('')}, 'Clear'),
             ),
+            problem,
             el('div', {class: 'ls-chord-picks'}, ...quickPicks),
         );
         form.addEventListener('submit', ev => {
@@ -1678,21 +1716,27 @@ export function createLeadSheetModal({model, call, command, set, showBanner, vie
         const showChords = vals['score-show-chords'] !== false;
         const showLyrics = vals['score-show-lyrics'] !== false;
         const showSnapMoves = Boolean(vals['score-show-snap-moves']);
-        const fallbackKey = !payload?.score?.key && !payload?.score?.edits?.keyOverride
-            ? (model.state?.key ?? null)
-            : null;
 
+        leadSheetError = null;
         if (payload?.score?.notes?.length) {
             isSample = false;
-            leadSheet = buildLeadSheet(payload.score, {
-                lyricLines: payload.lyricsLines ?? [],
-                ...(fallbackKey ? {keyOverride: fallbackKey} : {}),
-                scaleSnap,
-                harmony,
-                voiceMode,
-                barsPerSystem,
-                showChords,
-            });
+            try {
+                leadSheet = buildLeadSheet(payload.score, {
+                    lyricLines: payload.lyricsLines ?? [],
+                    scaleSnap,
+                    harmony,
+                    voiceMode,
+                    barsPerSystem,
+                    showChords,
+                });
+            } catch (error) {
+                if (!isProducerError(error) && !isLeadSheetError(error))
+                    throw error;
+                // A record the producer cannot read (an older extractor's): shown with a re-extract button below.
+                leadSheet = null;
+                leadSheetError = error.message;
+                trackEvent?.('lead_sheet.layout_error', {target: payload?.videoId ?? undefined, meta: {error: error.message.slice(0, 200)}});
+            }
             titleEl.textContent = payload.title || payload.videoId || 'Piano Lead Sheet';
         } else {
             isSample = true;
@@ -1728,6 +1772,18 @@ export function createLeadSheetModal({model, call, command, set, showBanner, vie
             systemsWrap.append(el('div', {class: 'ls-paper-banner'},
                 payload.message || 'Extracting piano lead sheet\u2026',
             ));
+        } else if (leadSheetError) {
+            const extractAgain = el('button', {
+                type: 'button', class: 'compact primary',
+                onClick: async () => {
+                    await command({op: 'generateScore', force: true, quality: 'standard'});
+                    refreshScore(true);
+                },
+            }, 'Extract melody again');
+            systemsWrap.append(el('div', {class: 'ls-paper-banner', role: 'alert'},
+                el('span', {}, `This lead sheet cannot be drawn: ${leadSheetError}.`),
+                extractAgain,
+            ));
         } else if (isSample && payload?.active && payload?.status !== 'ready') {
             const extractNow = el('button', {
                 type: 'button', class: 'compact primary',
@@ -1739,6 +1795,27 @@ export function createLeadSheetModal({model, call, command, set, showBanner, vie
             systemsWrap.append(el('div', {class: 'ls-paper-banner'},
                 el('span', {}, payload.message || 'No lead sheet extracted for the current song yet (showing sample below).'),
                 extractNow,
+            ));
+        }
+
+        const ignoredChords = editable ? (leadSheet?.ignoredChordOverrides ?? []) : [];
+        if (ignoredChords.length) {
+            const removeThem = el('button', {
+                type: 'button', class: 'compact primary',
+                onClick: () => mutateEdits(ed => {
+                    const kept = {...(ed.chordOverrides ?? {})};
+                    for (const key of ignoredChords)
+                        delete kept[key];
+                    ed.chordOverrides = kept;
+                }),
+            }, 'Remove them');
+            const where = ignoredChords.map(key => {
+                const m = /^(\d+):(\d+(?:\.\d+)?)$/u.exec(key);
+                return m ? `bar ${m[1]} beat ${Number(m[2]) + 1}` : key;
+            }).join(', ');
+            systemsWrap.append(el('div', {class: 'ls-paper-banner', role: 'alert'},
+                el('span', {}, `${ignoredChords.length === 1 ? 'A chord edit is' : `${ignoredChords.length} chord edits are`} not shown: not a chord symbol, or outside the song (${where}).`),
+                removeThem,
             ));
         }
 

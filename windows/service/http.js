@@ -10,7 +10,9 @@ import path from 'node:path';
 import {PAGE_COMMAND_OPS} from '../../service/core.js';
 import {isReportError, parseCommandResult, parseGone, parseReport} from '../../service/report-schema.js';
 import {orderMonitors} from '../../shared/overlay-geometry.js';
-import {buildLeadSheet} from '../../shared/score-layout.js';
+import {isLeadSheetError} from '../../shared/lead-sheet.js';
+import {buildLeadSheet} from '../../shared/lead-sheet-engraver.js';
+import {isProducerError} from '../../shared/lead-sheet-producer.js';
 import {encodeLeadSheetMidi} from '../../shared/score-midi.js';
 import {isSettingsError} from './settings-store.js';
 
@@ -109,7 +111,7 @@ export function loadStaticFiles(projectDir) {
     add('/settings.js', 'service/settings-page/settings.js', 'text/javascript; charset=utf-8');
     add('/preview.js', 'service/settings-page/preview.js', 'text/javascript; charset=utf-8');
     add('/lead-sheet.js', 'service/settings-page/lead-sheet.js', 'text/javascript; charset=utf-8');
-    for (const name of ['lyrics-status.js', 'overlay-geometry.js', 'pitch-layout.js', 'scales.js', 'score-layout.js', 'score-midi.js', 'text-ink.js'])
+    for (const name of ['lead-sheet.js', 'lead-sheet-engraver.js', 'lead-sheet-producer.js', 'lyrics-status.js', 'overlay-geometry.js', 'pitch-layout.js', 'scales.js', 'score-layout.js', 'score-midi.js', 'text-ink.js'])
         add(`/shared/${name}`, `shared/${name}`, 'text/javascript; charset=utf-8');
     add('/favicon.svg', 'firefox/icon.svg', 'image/svg+xml');
     return files;
@@ -366,12 +368,19 @@ export function startHttp({port, hostname, files, core, browser, addon, settings
                         return;
                     }
                     const vals = settings.values();
-                    const sheet = buildLeadSheet(payload.score, {
-                        lyricLines: payload.lyricsLines ?? [],
-                        scaleSnap: vals['score-scale-snap'] ?? 'soft',
-                        harmony: vals['score-harmony'] ?? 'off',
-                        voiceMode: vals['score-voices'] ?? 'both',
-                    });
+                    let sheet;
+                    try {
+                        sheet = buildLeadSheet(payload.score, {
+                            lyricLines: payload.lyricsLines ?? [],
+                            scaleSnap: vals['score-scale-snap'],
+                            harmony: vals['score-harmony'],
+                            voiceMode: vals['score-voices'],
+                        });
+                    } catch (error) {
+                        if (isProducerError(error) || isLeadSheetError(error))
+                            throw new RequestError(422, `lead sheet cannot be made from this score: ${error.message}`);
+                        throw error;
+                    }
                     const bytes = encodeLeadSheetMidi(sheet, {title: payload.title || 'Lead Sheet'});
                     if (!bytes) {
                         respondJson(res, 404, {error: 'score has no notes to export'});
@@ -441,6 +450,7 @@ export function startHttp({port, hostname, files, core, browser, addon, settings
             if (res.writableEnded)
                 return;
             if (error instanceof RequestError) {
+                log(`${urlPath} (${error.status}): ${error.message}`);
                 respondJson(res, error.status, {error: error.message});
             } else if (isReportError(error) || isSettingsError(error)) {
                 log(`refused ${urlPath}: ${error.message}`);

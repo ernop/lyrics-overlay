@@ -15,8 +15,9 @@ import {
 } from '/shared/overlay-geometry.js';
 import {labeledLines, noteLines} from '/shared/pitch-layout.js';
 import {keyName, noteLabel, pitchClassNames, scalePitchClasses} from '/shared/scales.js';
+import {sampleLeadSheetForPreview} from '/shared/lead-sheet-engraver.js';
 import {
-    STAFF_BOTTOM_STEP, STAFF_TOP_STEP, layoutSystemLyrics, planLeadSheetPage, sampleLeadSheetForPreview,
+    STAFF_BOTTOM_STEP, STAFF_TOP_STEP, layoutSystemLyrics, planLeadSheetPage,
 } from '/shared/score-layout.js';
 import {hexColor, parseHexColor, resolveRingColors, resolveTextColor} from '/shared/text-ink.js';
 

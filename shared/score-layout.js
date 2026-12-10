@@ -950,33 +950,9 @@ export function sampleScoreForPreview() {
 }
 
 // ---------------------------------------------------------------------------
-// Measure-based Piano Lead Sheet engine (full song -> numbered bars -> systems)
+// Lead-sheet page helpers. The page itself is engraved from the canonical
+// lead sheet by shared/lead-sheet-engraver.js.
 // ---------------------------------------------------------------------------
-
-function barBeatsForMeter(meter) {
-    const num = Math.max(2, Math.min(12, Math.round(Number(meter?.[0]) || 4)));
-    const den = Number(meter?.[1]) === 8 ? 8 : 4;
-    // Quarter-note beats per measure (e.g. 4/4 -> 4, 3/4 -> 3, 2/4 -> 2, 6/8 -> 3).
-    return den === 8 ? num * 0.5 : num;
-}
-
-function quantizeGrid(v, step = 0.25) {
-    return Math.round(v / step) * step;
-}
-
-function splitLyricTokens(text) {
-    const cleaned = String(text ?? '').trim();
-    if (!cleaned)
-        return [];
-    if (CJK_CHAR.test(cleaned) && !/\s/u.test(cleaned)) {
-        const chars = [...cleaned].filter(ch => !/^[\p{P}\p{S}]$/u.test(ch));
-        const chunks = [];
-        for (let i = 0; i < chars.length; i += 2)
-            chunks.push(chars.slice(i, i + 2).join(''));
-        return chunks;
-    }
-    return cleaned.split(/\s+/u).filter(Boolean);
-}
 
 /**
  * Non-destructively applies user `score.edits` (tempo ½×/2×, meter, key, clef,
@@ -1032,7 +1008,6 @@ export function applyScoreEdits(rawScore) {
             start,
             end,
             ...(durBeats !== null ? {durBeats} : {}),
-            ...(Number.isFinite(Number(ov?.beat)) ? {beatOverride: Number(ov.beat)} : {}),
             edited: Boolean(ov),
         });
     }
@@ -1049,7 +1024,6 @@ export function applyScoreEdits(rawScore) {
             start,
             end,
             pitch,
-            ...(Number.isFinite(Number(added.beat)) ? {beatOverride: Number(added.beat)} : {}),
             ...(Number.isFinite(Number(added.durBeats)) ? {durBeats: Number(added.durBeats)} : {}),
             added: true,
             edited: true,
@@ -1115,593 +1089,51 @@ export function buildBeatTimeMap(beats, bpm, duration) {
     return {grid, spb, timeToBeat, beatToTime};
 }
 
-function packRestSpan(startBeatInBar, durBeats, barBeats) {
-    const rests = [];
-    let pos = quantizeGrid(startBeatInBar);
-    let rem = quantizeGrid(durBeats);
-    let guard = 0;
-    while (rem >= 0.24 && guard++ < 16) {
-        let pick = 0.25;
-        let fig = {figure: 'sixteenth', dots: 0};
-        const onBarStart = Math.abs(pos) < 0.01;
-        const onBeat = Math.abs(pos - Math.round(pos)) < 0.01;
-        const onHalf = Math.abs(pos) < 0.01 || (barBeats >= 4 && Math.abs(pos - 2) < 0.01);
-        if (onBarStart && rem >= barBeats - 0.01) {
-            pick = barBeats;
-            fig = {figure: 'whole', dots: 0, wholeBar: true};
-        } else if (onHalf && rem >= 2 - 0.01) {
-            pick = 2;
-            fig = {figure: 'half', dots: 0};
-        } else if (onBeat && rem >= 1.5 - 0.01 && Math.abs((pos + 1.5) - barBeats) < 0.01 && barBeats === 3) {
-            pick = 1.5;
-            fig = {figure: 'quarter', dots: 1};
-        } else if (onBeat && rem >= 1 - 0.01) {
-            pick = 1;
-            fig = {figure: 'quarter', dots: 0};
-        } else if (Math.abs(pos * 2 - Math.round(pos * 2)) < 0.01 && rem >= 0.5 - 0.01) {
-            pick = 0.5;
-            fig = {figure: 'eighth', dots: 0};
-        } else {
-            pick = 0.25;
-            fig = {figure: 'sixteenth', dots: 0};
-        }
-        rests.push({
-            kind: 'rest',
-            beatInBar: pos,
-            beats: pick,
-            figure: fig.figure,
-            dots: fig.dots,
-            wholeBar: Boolean(fig.wholeBar),
-        });
-        pos = quantizeGrid(pos + pick);
-        rem = quantizeGrid(rem - pick);
-    }
-    return rests;
-}
-
-function splitNoteDurationForBar(startInBar, durBeats, barBeats) {
-    // Keep 4/4 beaming/readability clean: split notes that awkwardly cross the middle
-    // of a 4/4 bar unless they start on beat 0 (whole/dotted-half) or beat 1 (syncopated half).
-    const parts = [];
-    const mid = barBeats === 4 ? 2 : (barBeats === 3 ? null : null);
-    if (mid !== null && startInBar > 0.01 && startInBar < mid && startInBar + durBeats > mid + 0.01) {
-        const isCleanSyncopation = Math.abs(startInBar - 1) < 0.01 && Math.abs(durBeats - 2) < 0.01;
-        if (!isCleanSyncopation) {
-            const left = quantizeGrid(mid - startInBar);
-            const right = quantizeGrid(durBeats - left);
-            parts.push(...decomposeRhythm(left, false), ...decomposeRhythm(right, false));
-            return parts;
-        }
-    }
-    return decomposeRhythm(durBeats, false);
-}
-
 /**
- * Builds a complete, measure-by-measure Piano Lead Sheet layout for a song:
- * numbered bars, chord symbols above the staff, melody notes with ties across
- * barlines, beat-grouped beams, per-bar accidentals, aligned lyrics underneath,
- * and systems (`barsPerSystem` measures per staff line).
+ * Where each eighth-triplet group's "3" goes, for both painters: centred over
+ * the group, just beyond its beam or stems on the stem side. A group that is
+ * not one beam (a quarter and an eighth, or a rest) also gets a bracket from
+ * `x0` to `x1`, its ends hooked `hook` toward the notes, since a bare "3"
+ * would not show which notes it covers.
+ * @param {{item: any, x: number}[]} placed the measure's placed items
+ * @param {Map<any, {y0: number, y1: number}>} beamTips beam outer edges by `beamGroup`
+ * @param {{yForStep: (step: number) => number, stemLen: number, sp: number}} geometry
+ * @returns {{x: number, y: number, voice: number, bracket: boolean, x0: number, x1: number, hook: number}[]}
+ *     `y` is the centre of the mark and the height of the bracket
  */
-export function buildLeadSheet(rawScore, {
-    lyricLines = [],
-    keyOverride = null,
-    scaleSnap = 'soft',
-    harmony = 'off',
-    voiceMode = 'both',
-    barsPerSystem = 6,
-    showChords = true,
-} = {}) {
-    const score = applyScoreEdits(rawScore);
-    if (!score || !score.notes.length)
-        return null;
-
-    const effectiveKey = score.key ?? keyOverride ?? null;
-    const keySig = keySignatureFor(effectiveKey);
-    const autoClef = chooseClef(score.medianMidi, score.notes);
-    const clef = score.clefOverride === 'treble'
-        ? 'treble'
-        : (score.clefOverride === 'treble-8vb' ? 'treble-8vb' : autoClef.clef);
-    const octaveShift = clef === 'treble-8vb' ? 1 : 0;
-    const meter = score.meter;
-    const barBeats = barBeatsForMeter(meter);
-    const spb = 60 / Math.max(30, Math.min(240, score.bpm || 120));
-    const maxNoteEnd = score.notes.reduce((m, n) => Math.max(m, n.end), 0);
-    const duration = Math.max(Number(score.duration) || 0, maxNoteEnd + spb);
-    const {timeToBeat, beatToTime} = buildBeatTimeMap(score.beats, score.bpm, duration);
-
-    // Anchor downbeat 0 on the first downbeat (or beat 0), shifted by user `beatShift`.
-    let anchorBeat = 0;
-    if (Array.isArray(score.downbeats) && score.downbeats.length)
-        anchorBeat = Math.round(timeToBeat(score.downbeats[0]));
-    anchorBeat += score.beatShift;
-
-    const firstNoteBeat = timeToBeat(score.notes[0].start);
-    let originBeat = anchorBeat;
-    while (originBeat > firstNoteBeat + 0.05)
-        originBeat -= barBeats;
-    while (originBeat + barBeats <= firstNoteBeat - 0.1)
-        originBeat += barBeats;
-
-    // Convert notes to quantized song-beat coordinates relative to `originBeat`,
-    // preserving multi-voice labels (`voice: 1` upper, `voice: 2` lower harmony).
-    const allQNotes = score.notes.map(n => {
-        const rawBeat = n.beatOverride !== undefined ? n.beatOverride : (timeToBeat(n.start) - originBeat);
-        const startBeat = Math.max(0, quantizeGrid(rawBeat));
-        const rawDur = Number.isFinite(n.durBeats)
-            ? n.durBeats
-            : Math.max(0.25, timeToBeat(n.end) - timeToBeat(n.start));
-        const durBeats = Math.max(0.25, Math.min(barBeats * 2, quantizeGrid(rawDur)));
-        const voice = Number(n.voice) === 2 ? 2 : 1;
-        return {
-            id: String(n.id),
-            start: n.start,
-            end: n.end,
-            pitch: n.pitch,
-            voice,
-            startBeat,
-            durBeats,
-            edited: Boolean(n.edited),
-            added: Boolean(n.added),
-            lyric: '',
-        };
-    });
-
-    const sourceHasMultipleVoices = allQNotes.some(n => n.voice === 2);
-    const normVoiceMode = voiceMode === 'top' || voiceMode === 'bottom' ? voiceMode : 'both';
-
-    // Filter voices cleanly according to user preference while keeping solo passages intact.
-    let qNotes;
-    if (!sourceHasMultipleVoices || normVoiceMode === 'both') {
-        qNotes = allQNotes;
-    } else if (normVoiceMode === 'top') {
-        qNotes = allQNotes.filter(n => n.voice === 1);
-    } else {
-        const v2Notes = allQNotes.filter(n => n.voice === 2);
-        const overlapsV2 = n => v2Notes.some(v2 =>
-            Math.min(n.startBeat + n.durBeats, v2.startBeat + v2.durBeats)
-            - Math.max(n.startBeat, v2.startBeat) >= 0.12);
-        qNotes = allQNotes.filter(n => n.voice === 2 || !overlapsV2(n));
+export function tupletMarkPositions(placed, beamTips, {yForStep, stemLen, sp}) {
+    const groups = new Map();
+    for (const p of placed) {
+        if (p.item.tuplet)
+            groups.set(p.item.tuplet, [...(groups.get(p.item.tuplet) ?? []), p]);
     }
-    if (!qNotes.length)
-        qNotes = allQNotes;
-
-    // Resolve overlaps independently within each voice so simultaneous harmony notes stay stacked!
-    for (const v of [1, 2]) {
-        const stream = qNotes.filter(n => n.voice === v);
-        stream.sort((a, b) => a.startBeat - b.startBeat || a.start - b.start);
-        for (let i = 0; i + 1 < stream.length; i++) {
-            const cur = stream[i];
-            const nxt = stream[i + 1];
-            if (nxt.startBeat <= cur.startBeat)
-                nxt.startBeat = quantizeGrid(cur.startBeat + 0.25);
-            if (cur.startBeat + cur.durBeats > nxt.startBeat)
-                cur.durBeats = Math.max(0.25, quantizeGrid(nxt.startBeat - cur.startBeat));
+    const marks = [];
+    for (const group of groups.values()) {
+        const notes = group.filter(g => g.item.kind === 'note');
+        const up = notes.length ? notes[0].item.stemDir > 0 : true;
+        let edge = up ? yForStep(STAFF_TOP_STEP) : yForStep(STAFF_BOTTOM_STEP);
+        for (const g of notes) {
+            const beam = beamTips.get(g.item.beamGroup);
+            const ny = yForStep(g.item.writtenStep);
+            const tip = beam
+                ? (up ? Math.min(beam.y0, beam.y1) : Math.max(beam.y0, beam.y1))
+                : ny - (up ? 1 : -1) * (g.item.stem ? stemLen : sp * 0.6);
+            edge = up ? Math.min(edge, tip) : Math.max(edge, tip);
         }
-    }
-    qNotes.sort((a, b) => a.startBeat - b.startBeat || a.voice - b.voice || b.pitch - a.pitch);
-    const hasMultipleVoices = qNotes.some(n => n.voice === 2) && qNotes.some(n => n.voice === 1);
-
-    // Attach lyrics directly beneath notes on the primary vocal timeline (never double-printed on Voice 2).
-    const lyricTargets = hasMultipleVoices ? qNotes.filter(n => n.voice === 1) : qNotes;
-    const cleanLines = Array.isArray(lyricLines)
-        ? lyricLines.filter(l => l && Number.isFinite(l.time) && String(l.text ?? '').trim())
-        : [];
-    if (cleanLines.length) {
-        for (let li = 0; li < cleanLines.length; li++) {
-            const line = cleanLines[li];
-            const nextTime = li + 1 < cleanLines.length ? cleanLines[li + 1].time : (duration + 2);
-            const winStart = line.time - 0.22;
-            const winEnd = Math.min(nextTime - 0.06, line.time + 14);
-            const notesInWin = lyricTargets.filter(n => !n.lyric && n.start >= winStart && n.start < winEnd);
-            const tokens = splitLyricTokens(line.text);
-            if (!notesInWin.length || !tokens.length)
-                continue;
-            if (tokens.length <= notesInWin.length) {
-                for (let ti = 0; ti < tokens.length; ti++) {
-                    const ni = tokens.length === 1
-                        ? 0
-                        : Math.round((ti / (tokens.length - 1)) * (notesInWin.length - 1));
-                    const target = notesInWin[ni];
-                    target.lyric = target.lyric ? `${target.lyric} ${tokens[ti]}` : tokens[ti];
-                }
-            } else {
-                const perNote = tokens.length / notesInWin.length;
-                for (let ni = 0; ni < notesInWin.length; ni++) {
-                    const lo = Math.round(ni * perNote);
-                    const hi = Math.max(lo + 1, Math.round((ni + 1) * perNote));
-                    const chunk = tokens.slice(lo, hi).join(' ');
-                    if (chunk)
-                        notesInWin[ni].lyric = chunk;
-                }
-            }
-        }
-    } else if (Array.isArray(score.words) && score.words.length) {
-        const usedNotes = new Set();
-        for (const w of score.words) {
-            const word = String(w.word ?? '').trim();
-            if (!word)
-                continue;
-            const mid = (Number(w.start) + Number(w.end)) * 0.5;
-            let best = null;
-            let bestDist = 0.45;
-            for (const n of lyricTargets) {
-                if (usedNotes.has(n.id))
-                    continue;
-                const d = Math.abs(n.start - mid);
-                if (d < bestDist) {
-                    bestDist = d;
-                    best = n;
-                }
-            }
-            if (best) {
-                best.lyric = word;
-                usedNotes.add(best.id);
-            }
-        }
-    }
-
-    const lastBeat = qNotes.reduce((m, n) => Math.max(m, n.startBeat + n.durBeats), barBeats);
-    const totalBars = Math.max(1, Math.ceil(lastBeat / barBeats));
-
-    // Bucket note slices into measures (splitting notes that cross barlines with ties).
-    const barBuckets = Array.from({length: totalBars}, () => []);
-    for (const n of qNotes) {
-        let cursor = n.startBeat;
-        let rem = n.durBeats;
-        let pieceIdx = 0;
-        while (rem >= 0.24) {
-            const barIdx = Math.floor(cursor / barBeats);
-            if (barIdx < 0 || barIdx >= totalBars)
-                break;
-            const beatInBar = quantizeGrid(cursor - barIdx * barBeats);
-            const room = quantizeGrid(barBeats - beatInBar);
-            const take = Math.min(rem, room);
-            const tieToNext = rem - take >= 0.24;
-            barBuckets[barIdx].push({
-                noteId: n.id,
-                voice: n.voice,
-                pieceIdx,
-                beatInBar,
-                durBeats: take,
-                start: beatToTime(originBeat + cursor),
-                end: beatToTime(originBeat + cursor + take),
-                rawStart: n.start,
-                rawEnd: n.end,
-                pitch: n.pitch,
-                lyric: pieceIdx === 0 ? n.lyric : '',
-                tieFromPrev: pieceIdx > 0,
-                tieToNext,
-                edited: n.edited,
-                added: n.added,
-            });
-            cursor = quantizeGrid(cursor + take);
-            rem = quantizeGrid(rem - take);
-            pieceIdx++;
-        }
-    }
-
-    // Bucket chords into measures and apply user chordOverrides.
-    const barChords = Array.from({length: totalBars}, () => new Map());
-    let openingChord = '';
-    for (const c of score.chords) {
-        if (!c || !c.symbol)
-            continue;
-        const t = Number(c.start);
-        if (!Number.isFinite(t))
-            continue;
-        const relBeat = timeToBeat(t) - originBeat;
-        const snapped = Math.round(relBeat);
-        if (snapped < 0) {
-            // Remember the latest chord sounding before bar 1 so bar 1 beat 0 inherits it.
-            openingChord = String(c.symbol);
-            continue;
-        }
-        const barIdx = Math.floor(snapped / barBeats);
-        if (barIdx < 0 || barIdx >= totalBars)
-            continue;
-        const beatInBar = snapped - barIdx * barBeats;
-        if (!barChords[barIdx].has(beatInBar))
-            barChords[barIdx].set(beatInBar, String(c.symbol));
-    }
-    if (openingChord && totalBars > 0 && !barChords[0].has(0))
-        barChords[0].set(0, openingChord);
-    for (const [keyStr, sym] of Object.entries(score.chordOverrides ?? {})) {
-        const parts = keyStr.split(':');
-        const barNum = Math.round(Number(parts[0]));
-        const beatInBar = parts.length > 1 ? Math.round(Number(parts[1])) : 0;
-        const barIdx = barNum - 1;
-        if (barIdx < 0 || barIdx >= totalBars || beatInBar < 0 || beatInBar >= barBeats)
-            continue;
-        if (!sym)
-            barChords[barIdx].delete(beatInBar);
-        else
-            barChords[barIdx].set(beatInBar, sym);
-    }
-
-    // Build engraved measure objects with per-bar accidentals, rests, harmony, and beat-grouped beams.
-    const rawMeasures = [];
-    let lastChordSym = '';
-    for (let barIdx = 0; barIdx < totalBars; barIdx++) {
-        const barNumber = barIdx + 1;
-        const barStartBeat = originBeat + barIdx * barBeats;
-        const startTime = beatToTime(barStartBeat);
-        const endTime = beatToTime(barStartBeat + barBeats);
-        const pieces = barBuckets[barIdx];
-        const barAccidental = new Map();
-        const items = [];
-        const polyMeasure = pieces.some(p => p.voice === 2) && pieces.some(p => p.voice === 1);
-        const primaryPieces = polyMeasure ? pieces.filter(p => p.voice === 1) : pieces;
-        const secondaryPieces = polyMeasure ? pieces.filter(p => p.voice === 2) : [];
-
-        const emitPieces = (list, {emitRests, forcedStemDir}) => {
-            let cursor = 0;
-            for (const p of list) {
-                if (emitRests && p.beatInBar - cursor >= 0.24)
-                    items.push(...packRestSpan(cursor, p.beatInBar - cursor, barBeats));
-                const rawMidi = Math.round(p.pitch);
-                const midi = snapPitchToScale(p.pitch, p.durBeats, effectiveKey, scaleSnap);
-                const snapDelta = midi - rawMidi;
-                const snapCents = Math.round((midi - p.pitch) * 100);
-                const spelled = spellMidi(midi, keySig, octaveShift);
-                const rawSpelled = snapDelta !== 0 ? spellMidi(rawMidi, keySig, octaveShift) : spelled;
-                const accKey = `${spelled.octave}:${spelled.letter}`;
-                const curAlter = barAccidental.has(accKey) ? barAccidental.get(accKey) : keySig.defaultAlter[spelled.letter];
-                let accidental = null;
-                if (!p.tieFromPrev && spelled.alter !== curAlter) {
-                    accidental = spelled.alter === 1 ? 'sharp' : spelled.alter === -1 ? 'flat' : 'natural';
-                    barAccidental.set(accKey, spelled.alter);
-                }
-
-                const harmonies = [];
-                if (p.voice === 1 && (harmony === 'above' || harmony === 'both')) {
-                    const hMidi = computeHarmonyMidi(midi, effectiveKey, +1);
-                    if (hMidi !== null)
-                        harmonies.push({direction: 'above', ...spellMidi(hMidi, keySig, octaveShift)});
-                }
-                if (p.voice === 1 && (harmony === 'below' || harmony === 'both')) {
-                    const hMidi = computeHarmonyMidi(midi, effectiveKey, -1);
-                    if (hMidi !== null)
-                        harmonies.push({direction: 'below', ...spellMidi(hMidi, keySig, octaveShift)});
-                }
-
-                const figs = splitNoteDurationForBar(p.beatInBar, p.durBeats, barBeats);
-                let subBeat = p.beatInBar;
-                const totalFigBeats = figs.reduce((s, f) => s + f.beats, 0) || p.durBeats;
-                let elapsed = 0;
-                for (let fi = 0; fi < figs.length; fi++) {
-                    const fig = figs[fi];
-                    const frac0 = elapsed / totalFigBeats;
-                    const frac1 = (elapsed + fig.beats) / totalFigBeats;
-                    elapsed += fig.beats;
-                    const itemStart = p.start + frac0 * (p.end - p.start);
-                    const itemEnd = p.start + frac1 * (p.end - p.start);
-                    items.push({
-                        kind: 'note',
-                        id: `${p.noteId}:${p.pieceIdx}:${fi}`,
-                        noteId: p.noteId,
-                        voice: p.voice,
-                        barNumber,
-                        beatInBar: subBeat,
-                        beats: fig.beats,
-                        start: itemStart,
-                        end: itemEnd,
-                        rawStart: p.rawStart,
-                        rawEnd: p.rawEnd,
-                        midi,
-                        rawPitch: p.pitch,
-                        rawMidi,
-                        rawWrittenStep: rawSpelled.writtenStep,
-                        rawNoteName: rawSpelled.noteName,
-                        snapDelta,
-                        snapCents,
-                        writtenStep: spelled.writtenStep,
-                        noteName: spelled.noteName,
-                        degree: scaleDegreeLabel(midi, effectiveKey),
-                        accidental: fi === 0 ? accidental : null,
-                        figure: fig.figure,
-                        dots: fig.dots,
-                        flags: fig.flags,
-                        hollow: fig.hollow,
-                        stem: fig.stem,
-                        stemDir: forcedStemDir ?? (spelled.writtenStep >= MIDDLE_STAFF_STEP ? -1 : 1),
-                        headShiftX: 0,
-                        beamGroup: null,
-                        tieFromPrev: (fi === 0 && p.tieFromPrev) || fi > 0,
-                        tieToNext: (fi + 1 < figs.length) || p.tieToNext,
-                        lyric: fi === 0 ? p.lyric : '',
-                        harmonies,
-                        edited: p.edited,
-                        added: p.added,
-                    });
-                    subBeat = quantizeGrid(subBeat + fig.beats);
-                }
-                cursor = quantizeGrid(p.beatInBar + p.durBeats);
-            }
-            if (emitRests && barBeats - cursor >= 0.24)
-                items.push(...packRestSpan(cursor, barBeats - cursor, barBeats));
-        };
-
-        emitPieces(primaryPieces, {emitRests: true, forcedStemDir: polyMeasure ? 1 : null});
-        if (secondaryPieces.length)
-            emitPieces(secondaryPieces, {emitRests: false, forcedStemDir: -1});
-
-        // Apply classical horizontal second-interval collision offset between simultaneous Voice 1 & Voice 2.
-        if (polyMeasure) {
-            const v1Notes = items.filter(it => it.kind === 'note' && it.voice === 1);
-            const v2Notes = items.filter(it => it.kind === 'note' && it.voice === 2);
-            for (const n2 of v2Notes) {
-                const clash = v1Notes.find(n1 =>
-                    Math.abs(n1.beatInBar - n2.beatInBar) < 0.05 && Math.abs(n1.writtenStep - n2.writtenStep) <= 1);
-                if (clash)
-                    n2.headShiftX = 1;
-            }
-        }
-
-        // Group consecutive flagged notes strictly within beat groups and within the same voice.
-        const beatGroupSize = meter[1] === 8 ? 1.5 : (barBeats === 4 ? 2 : 1);
-        let nextBeamId = 1;
-        const beamVoice = (voiceFilter, forcedDir) => {
-            let run = [];
-            let runGroupIdx = -1;
-            const flushBeam = () => {
-                if (run.length >= 2) {
-                    const avgStep = run.reduce((s, it) => s + it.writtenStep, 0) / run.length;
-                    const dir = forcedDir ?? (avgStep >= MIDDLE_STAFF_STEP ? -1 : 1);
-                    const gid = nextBeamId++;
-                    for (const it of run) {
-                        it.beamGroup = gid;
-                        it.stemDir = dir;
-                    }
-                }
-                run = [];
-                runGroupIdx = -1;
-            };
-            for (const it of items) {
-                if (it.kind === 'note' && (voiceFilter === null || it.voice === voiceFilter)) {
-                    if (it.flags >= 1) {
-                        const gIdx = Math.floor((it.beatInBar + 0.001) / beatGroupSize);
-                        if (run.length && (gIdx !== runGroupIdx || run.length >= 4))
-                            flushBeam();
-                        runGroupIdx = gIdx;
-                        run.push(it);
-                    } else {
-                        flushBeam();
-                    }
-                } else if (it.kind === 'rest' && (voiceFilter === null || voiceFilter === 1)) {
-                    flushBeam();
-                }
-            }
-            flushBeam();
-        };
-        if (polyMeasure) {
-            beamVoice(1, 1);
-            beamVoice(2, -1);
-        } else {
-            beamVoice(null, null);
-        }
-
-        // Collect chords for this bar (deduplicating back-to-back repeats unless explicitly overridden).
-        const chordEntries = [...barChords[barIdx].entries()].sort((a, b) => a[0] - b[0]);
-        const chords = [];
-        for (const [beatInBar, symbol] of chordEntries) {
-            const overrideKey = `${barNumber}:${beatInBar}`;
-            const isForced = overrideKey in (score.chordOverrides ?? {}) || (beatInBar === 0 && String(barNumber) in (score.chordOverrides ?? {}));
-            if (symbol !== lastChordSym || isForced) {
-                chords.push({beatInBar, symbol, barNumber, key: overrideKey});
-                lastChordSym = symbol;
-            }
-        }
-
-        const hasNotes = pieces.length > 0;
-        let visualWeight = hasNotes ? 1.0 : 0.85;
-        let minStep = STAFF_BOTTOM_STEP;
-        let maxStep = STAFF_TOP_STEP;
-        for (const it of items) {
-            if (it.kind === 'note') {
-                visualWeight += 0.28 + (it.accidental ? 0.14 : 0) + ((it.lyric?.length ?? 0) > 6 ? 0.12 : 0);
-                minStep = Math.min(minStep, it.writtenStep);
-                maxStep = Math.max(maxStep, it.writtenStep);
-                for (const h of (it.harmonies ?? [])) {
-                    minStep = Math.min(minStep, h.writtenStep);
-                    maxStep = Math.max(maxStep, h.writtenStep);
-                }
-            } else if (it.kind === 'rest' && !it.wholeBar) {
-                visualWeight += 0.14;
-            }
-        }
-        visualWeight = Math.max(0.85, Math.min(3.2, visualWeight));
-        rawMeasures.push({
-            barNumber,
-            barEnd: barNumber,
-            multiRest: 0,
-            startTime,
-            endTime,
-            barBeats,
-            hasNotes,
-            visualWeight,
-            minStep,
-            maxStep,
-            chords,
-            items,
+        const xs = group.map(g => g.x);
+        const oneBeam = notes.length === group.length && notes[0].item.beamGroup !== null
+            && notes.every(g => g.item.beamGroup === notes[0].item.beamGroup);
+        marks.push({
+            x: (Math.min(...xs) + Math.max(...xs)) / 2,
+            y: edge + (up ? -1 : 1) * sp * 0.95,
+            voice: group[0].item.voice === 2 ? 2 : 1,
+            bracket: !oneBeam,
+            x0: Math.min(...xs) - sp * 0.6,
+            x1: Math.max(...xs) + sp * 0.6,
+            hook: (up ? 1 : -1) * sp * 0.5,
         });
     }
-
-    // Compress 4+ consecutive completely empty bars into a multi-bar rest.
-    // Only break a rest run on chord changes when chord symbols are actually shown.
-    const isEmptyForRest = m => !m.hasNotes && (!showChords || m.chords.length === 0);
-    const measures = [];
-    for (let i = 0; i < rawMeasures.length;) {
-        if (isEmptyForRest(rawMeasures[i])) {
-            let j = i;
-            while (j < rawMeasures.length && isEmptyForRest(rawMeasures[j]))
-                j++;
-            const runLen = j - i;
-            if (runLen >= 4) {
-                measures.push({
-                    barNumber: rawMeasures[i].barNumber,
-                    barEnd: rawMeasures[j - 1].barNumber,
-                    multiRest: runLen,
-                    startTime: rawMeasures[i].startTime,
-                    endTime: rawMeasures[j - 1].endTime,
-                    barBeats,
-                    hasNotes: false,
-                    visualWeight: 1.0,
-                    minStep: STAFF_BOTTOM_STEP,
-                    maxStep: STAFF_TOP_STEP,
-                    chords: [],
-                    items: [{kind: 'multirest', count: runLen, beatInBar: 0, beats: barBeats}],
-                });
-                i = j;
-                continue;
-            }
-        }
-        measures.push(rawMeasures[i]);
-        i++;
-    }
-
-    // Group into systems (`barsPerSystem` measures per staff line, 1..12).
-    const perSystem = Math.max(1, Math.min(12, Math.round(Number(barsPerSystem) || 6)));
-    const systems = [];
-    for (let i = 0; i < measures.length; i += perSystem) {
-        const slice = measures.slice(i, i + perSystem);
-        let minStep = STAFF_BOTTOM_STEP;
-        let maxStep = STAFF_TOP_STEP;
-        for (const m of slice) {
-            minStep = Math.min(minStep, m.minStep ?? STAFF_BOTTOM_STEP);
-            maxStep = Math.max(maxStep, m.maxStep ?? STAFF_TOP_STEP);
-        }
-        systems.push({
-            index: systems.length,
-            firstBar: slice[0].barNumber,
-            lastBar: slice[slice.length - 1].barEnd,
-            startTime: slice[0].startTime,
-            endTime: slice[slice.length - 1].endTime,
-            minStep,
-            maxStep,
-            measures: slice,
-        });
-    }
-
-    return {
-        clef,
-        octaveShift,
-        key: effectiveKey,
-        keyLabel: effectiveKey ? keyName(effectiveKey) : '',
-        keySig,
-        bpm: Math.round(score.bpm),
-        meter,
-        barBeats,
-        totalBars,
-        duration,
-        noteCount: qNotes.length,
-        chordCount: measures.reduce((s, m) => s + m.chords.length, 0),
-        voiceCount: sourceHasMultipleVoices ? 2 : 1,
-        hasMultipleVoices,
-        voiceMode: normVoiceMode,
-        edited: score.edited,
-        measures,
-        systems,
-    };
+    return marks;
 }
 
 /**
@@ -1743,52 +1175,6 @@ export function findActiveLeadSheetPosition(leadSheet, mediaTime) {
         }
     }
     return {systemIndex: sysIdx, measureIndex, barNumber, activeNoteId, activeItemId, measureProgress};
-}
-
-/**
- * Sample 8-measure (2-system) G-major piano lead sheet for Settings & idle preview.
- */
-export function sampleLeadSheetForPreview({scaleSnap = 'soft', harmony = 'off', barsPerSystem = 4} = {}) {
-    const raw = {
-        bpm: 84,
-        meter: [3, 4],
-        key: {root: 7, type: 'major', margin: 0.3},
-        medianMidi: 67,
-        duration: 18.0,
-        beats: Array.from({length: 28}, (_, i) => i * (60 / 84)),
-        downbeats: Array.from({length: 9}, (_, i) => i * 3 * (60 / 84)),
-        notes: [
-            {id: 1, start: 0.0, end: 0.71, pitch: 62, durBeats: 1.0},
-            {id: 2, start: 0.71, end: 2.14, pitch: 67, durBeats: 2.0},
-            {id: 3, start: 2.14, end: 2.50, pitch: 71, durBeats: 0.5},
-            {id: 4, start: 2.50, end: 2.86, pitch: 67, durBeats: 0.5},
-            {id: 5, start: 2.86, end: 4.29, pitch: 71, durBeats: 2.0},
-            {id: 6, start: 4.29, end: 5.00, pitch: 69, durBeats: 1.0},
-            {id: 7, start: 5.00, end: 6.43, pitch: 67, durBeats: 2.0},
-            {id: 8, start: 6.43, end: 7.14, pitch: 64, durBeats: 1.0},
-            {id: 9, start: 7.14, end: 8.57, pitch: 62, durBeats: 2.0},
-            {id: 10, start: 8.57, end: 9.29, pitch: 62, durBeats: 1.0},
-            {id: 11, start: 9.29, end: 10.71, pitch: 67, durBeats: 2.0},
-            {id: 12, start: 10.71, end: 11.07, pitch: 71, durBeats: 0.5},
-            {id: 13, start: 11.07, end: 11.43, pitch: 67, durBeats: 0.5},
-            {id: 14, start: 11.43, end: 12.86, pitch: 71, durBeats: 2.0},
-            {id: 15, start: 12.86, end: 13.57, pitch: 69, durBeats: 1.0},
-            {id: 16, start: 13.57, end: 15.71, pitch: 74, durBeats: 3.0},
-        ],
-        chords: [
-            {bar: 1, beatInBar: 0, start: 0.71, end: 5.0, symbol: 'G'},
-            {bar: 3, beatInBar: 0, start: 5.0, end: 7.14, symbol: 'C'},
-            {bar: 4, beatInBar: 0, start: 7.14, end: 9.29, symbol: 'G'},
-            {bar: 5, beatInBar: 0, start: 9.29, end: 11.43, symbol: 'G'},
-            {bar: 6, beatInBar: 0, start: 11.43, end: 13.57, symbol: 'Em'},
-            {bar: 7, beatInBar: 0, start: 13.57, end: 16.0, symbol: 'D7'},
-        ],
-    };
-    const lyricLines = [
-        {time: 0.0, text: 'A- ma- zing grace how sweet the sound'},
-        {time: 8.5, text: 'that saved a wretch like me'},
-    ];
-    return buildLeadSheet(raw, {lyricLines, scaleSnap, harmony, barsPerSystem});
 }
 
 /**

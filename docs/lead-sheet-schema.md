@@ -12,7 +12,7 @@ Node and browsers). Tests: `tests/lead-sheet.test.mjs`.
 |-------|-------|-------|
 | Analysis record | seconds, float MIDI, raw detections | `service/generate-score.py` (`version: 2`) |
 | Lead sheet | bars and ticks, whole MIDI notes, levels | `shared/lead-sheet.js` (this doc) |
-| Engraving | clef, spelled notes, beams, systems | `shared/score-layout.js` `buildLeadSheet()` |
+| Engraving | clef, spelled notes, beams, systems | `shared/lead-sheet-engraver.js` `buildLeadSheet()` |
 
 - The **analysis record** stays the extractor's output and the base for user
   `edits` (docs/architecture.md, "White-paper Piano Lead Sheet"). It is
@@ -184,7 +184,8 @@ Tests: `tests/lead-sheet-producer.test.mjs`.
   semitones closer; pitch snapped to the key (`snapPitchToScale`, the
   `scaleSnap` mode); start and length from the note's seconds; onsets on
   straight eighths, or eighth triplets when sixteenth-grid error (over
-  both voices) exceeds triplet-grid error by 15 %; two notes on one grid point
+  both voices) exceeds triplet-grid error by 15 % (x/8 meters always
+  straight eighths); two notes on one grid point
   keep the longer; each note ends where the next begins (gaps under one
   grid step close) and lasts at most two bars.
 - **Chords:** each detected chord on its nearest beat, qualities `major`,
@@ -196,18 +197,62 @@ Tests: `tests/lead-sheet-producer.test.mjs`.
   outside the sheet or a symbol `parseChordSymbol` cannot read is listed
   in `report.ignoredChordOverrides`.
 - **Lyrics:** each lyric line's words are timed against the vocal's
-  Whisper words (`alignDisplayWordsToAudio`); with a melody a word goes
-  on the note starting nearest to it (from 0.45 s before to 0.3 s after),
-  in order; a word with no note is sung with the word before it
+  Whisper words (`alignDisplayWordsToAudio`). With a melody, a word
+  Whisper heard goes on the note starting nearest to it (from 0.45 s
+  before to 0.3 s after), in order; the words of a line it did not hear
+  are spread evenly over that line's free notes between their heard
+  neighbours; a word left without a note is sung with the word before it
   (`report.unplacedWords`). Without a melody words sit on the eighth
   grid. With no lyric lines (the song has none), the vocal's transcribed
-  words are the lyrics. Whole words, no hyphenated syllables yet.
+  words are the lyrics, all counted as heard. Whole words, no hyphenated
+  syllables yet. On 41 real songs with synced lyrics (2026-12-10), 26.6 %
+  of lyric entries still hold more than one word and 61.5 % of melody
+  notes carry a lyric: most words with no note of their own sit where the
+  melody extraction found no new onset.
 - **Left hand (L3):** each chord in root position, root between E2 and
   D#3, at most four notes inside an octave, struck again at every bar
   line it crosses.
 - **Key and tempo:** the (overridden) key's root, written major when its
   scale has a major third and minor otherwise; tempo in quarter notes
   from the record's BPM.
+
+## Drawing the sheet (the engraver)
+
+`shared/lead-sheet-engraver.js` `buildLeadSheet(record, {lyricLines,
+scaleSnap, harmony, voiceMode, barsPerSystem, showChords})` runs the
+producer and engraves its sheet and `secondVoice` into the layout the
+painters draw: the desktop score window and the MIDI export through
+`shared/score-painter.js` and `shared/score-midi.js`, the settings page's
+sheet editor through `service/settings-page/lead-sheet.js`. Nothing else
+writes notation: bar numbers, note lengths, chord positions and lyrics are
+the sheet's.
+
+- **Figures:** a note or rest whose start and length are on the eighth
+  grid is written as plain or dotted figures, split at the bar's beat
+  groups and tied across bar lines; on the triplet grid it is written as
+  eighth-triplet figures (a triplet eighth, or a quarter for two of them)
+  marked by beat (`tuplet` = `"bar:beat:voice"`). Each triplet group gets
+  a "3" over its beam or stems, with a bracket when it is not one beam.
+  Anything else is a producer bug and throws.
+- **6/8 and other x/8 meters:** a bar is `meter[0]` eighths (72 ticks in
+  6/8), the beat group a dotted quarter, `barBeats` in quarter notes (3).
+- **Voices:** "Vocal voices" both/top/bottom picks the melody and/or the
+  second voice; where only one voice sings, both "top" and "bottom" show
+  it, so a passage is never blank.
+- **Lyrics** sit on the drawn note at their tick (voice 1 first), else the
+  nearest drawn note within a beat; `unplacedLyrics` counts the rest.
+- **Chords** are drawn from the sheet in the key's spelling; each carries
+  its edit key (`"bar:quarters"`), which the sheet editor writes back as a
+  chord override. Overrides the producer ignored are listed in
+  `ignoredChordOverrides`; the editor offers to remove them.
+- **Notes** keep `noteId` = the record note id, so the editor's pitch,
+  delete and length edits go to the analysis record.
+- **Errors:** a record the producer refuses (not version 2, no key or
+  beats) throws a producer error; the desktop window shows "Lead sheet
+  unavailable" with the reason, the settings page offers "Extract melody
+  again", the MIDI route answers 422.
+
+Tests: `tests/lead-sheet-engraver.test.mjs`, `tests/score-layout.test.mjs`.
 
 ## Not in version 1
 
