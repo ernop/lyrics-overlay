@@ -161,7 +161,10 @@ powershell -ExecutionPolicy Bypass -File windows\install.ps1 -InstallAddon
   strictly manual and anonymous (no account needed).
 - Offline Japanese furigana and optional local audio timing run on this
   computer; temporary audio is deleted immediately and lyric text is never
-  written to logs.
+  written to logs. Melody extraction keeps each song's isolated lead vocal
+  (about 5 MB, in `~/.local/state/lyrics-overlay/vocals/`) so the sheet's
+  words can be re-timed to other lyrics; delete that folder to remove
+  them.
 - Microphone and playback-key audio stay in memory and open only while music is
   playing with the pitch panel enabled.
 

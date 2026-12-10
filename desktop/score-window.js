@@ -395,6 +395,12 @@ export class ScoreWindow {
         this._layoutLbl.get_style_context().add_class('score-win-val');
         bar.pack_start(this._layoutLbl, true, true, 4);
 
+        // The words were timed to other lyrics than the ones now chosen; the
+        // sheet editor ("Editor & MIDI") has the one-tap "Re-time words".
+        this._wordsLbl = new Gtk.Label({label: '', xalign: 0, no_show_all: true});
+        this._wordsLbl.get_style_context().add_class('score-win-val');
+        bar.pack_start(this._wordsLbl, false, false, 4);
+
         this._onTopBtn = new Gtk.Button({label: 'On top'});
         this._onTopBtn.get_style_context().add_class('score-tb-btn');
         this._onTopBtn.set_tooltip_text('Keep Piano Lead Sheet above other windows');
@@ -454,6 +460,14 @@ export class ScoreWindow {
         const isAuto = barsVal === 0 || Boolean(this._lastPainted?.reflowed ?? plan.reflowed);
         const prefix = isAuto ? 'Auto \u00b7 ' : '';
         this._layoutLbl.set_label(`${prefix}${shownBars} bars \u00d7 ${shownRows} rows`);
+
+        const words = this._payload?.wordTiming ?? null;
+        const wordsNote = words?.state === 'retiming' ? 'Re-timing words\u2026'
+            : words?.state === 'stale' ? 'Words timed to other lyrics: Re-time words in Editor & MIDI'
+                : '';
+        this._wordsLbl.set_label(wordsNote);
+        this._wordsLbl.set_tooltip_text(words?.state === 'stale' ? `${words.reason}${words.error ? ` Re-timing failed: ${words.error}` : ''}` : null);
+        this._wordsLbl.set_visible(Boolean(wordsNote));
     }
 
     _releasePinnedBarsIfNeeded(nextScale) {

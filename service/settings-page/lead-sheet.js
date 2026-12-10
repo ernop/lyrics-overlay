@@ -1308,6 +1308,37 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
         saveErrorBar.hidden = !reason;
     }
 
+    // The sheet's words were timed to other lyrics than the ones now chosen
+    // (service: wordTiming); one tap times them again from the kept vocal.
+    const wordsText = el('span', {});
+    let wordsRefusal = '';
+    const retimeBtn = el('button', {
+        type: 'button', class: 'compact primary',
+        onClick: async () => {
+            retimeBtn.disabled = true;
+            try {
+                const answer = await call('POST', '/api/command', {op: 'retimeWords', videoId: payload?.videoId ?? null});
+                wordsRefusal = answer?.ok === false ? String(answer.error ?? 'Re-timing was refused') : '';
+            } catch (error) {
+                wordsRefusal = error.message;
+            }
+            await refreshScore(true);
+        },
+    }, 'Re-time words');
+    const wordsBar = el('div', {class: 'ls-paper-banner ls-save-error ls-words-stale', role: 'status', hidden: 'hidden'}, wordsText, retimeBtn);
+    function syncWordsBar() {
+        const words = payload?.wordTiming ?? null;
+        const shown = isSample ? null : words;
+        const problem = wordsRefusal || shown?.error || '';
+        wordsText.textContent = shown?.state === 'retiming' ? 'Re-timing the sheet\'s words to the chosen lyrics\u2026'
+            : shown?.state === 'stale' ? `${shown.reason}${problem ? ` Re-timing failed: ${problem}` : ''}`
+                : (problem ? `Re-timing failed: ${problem}` : '');
+        wordsBar.hidden = !wordsText.textContent;
+        retimeBtn.hidden = shown?.state !== 'stale';
+        retimeBtn.disabled = false;
+        retimeBtn.textContent = problem ? 'Retry re-timing' : 'Re-time words';
+    }
+
     // White sheet-music paper container
     const paperHeader = el('div', {class: 'ls-paper-head'});
     const systemsWrap = el('div', {class: 'ls-systems-wrap'});
@@ -1328,6 +1359,7 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
     songToolbar,
     inspectorBar,
     saveErrorBar,
+    wordsBar,
     body);
 
     const backdrop = el('div', {class: 'modal-backdrop', hidden: 'hidden'}, dialog);
@@ -1959,8 +1991,10 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
                 || (next.score?.editedAt ?? null) !== lastFetchedEditedAt
                 || Boolean(next.score) !== Boolean(payload?.score)
                 || (next.score?.notes?.length ?? 0) !== (payload?.score?.notes?.length ?? 0)
+                || (next.score?.wordsAt ?? null) !== (payload?.score?.wordsAt ?? null)
                 || (next.lyricsLines?.length ?? 0) !== (payload?.lyricsLines?.length ?? 0);
             if (next.videoId !== lastFetchedVideo) {
+                wordsRefusal = '';
                 selectedNoteId = null;
                 selectedBar = null;
                 undoStack = [];
@@ -1970,6 +2004,7 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
             lastFetchedVideo = next.videoId;
             lastFetchedStatus = next.status;
             lastFetchedEditedAt = next.score?.editedAt ?? null;
+            syncWordsBar();
             if (changed)
                 rebuildAndRender();
             else

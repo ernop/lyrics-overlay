@@ -54,7 +54,7 @@ const SAMPLE_SCORE = {
     ],
 };
 
-function makeHarness({generateScore, scoreEnabled = false, onSearch = null} = {}) {
+function makeHarness({generateScore, retimeWords, scoreEnabled = false, onSearch = null} = {}) {
     let now = 1_700_000_000_000;
     const saved = {videos: new Map(), searches: new Map(), scores: new Map(), budget: null};
     const states = [];
@@ -69,6 +69,7 @@ function makeHarness({generateScore, scoreEnabled = false, onSearch = null} = {}
         saveBudget: state => { saved.budget = state; },
         loadScore: id => (saved.scores.has(id) ? structuredClone(saved.scores.get(id)) : null),
         saveScore: rec => saved.scores.set(rec.videoId, structuredClone(rec)),
+        leadVocalPath: id => `/state/vocals/${id}.flac`,
     };
     let nextHandle = 1;
     const pending = [];
@@ -103,6 +104,7 @@ function makeHarness({generateScore, scoreEnabled = false, onSearch = null} = {}
         },
         log: () => {},
         generateScore,
+        retimeWords,
         scoreEnabled,
     });
     const flush = () => new Promise(resolve => setImmediate(resolve));
@@ -181,6 +183,128 @@ test('the extractor gets the synced reference lines on the video clock, so it ca
         {time: Math.round((10 - offset) * 1000) / 1000, text: 'Amazing grace, how sweet the sound'},
         {time: Math.round((16 - offset) * 1000) / 1000, text: 'That saved a wretch like me'},
     ]);
+});
+
+// Words are aligned to the lyrics at extraction; choosing other lyrics or
+// moving them leaves those times behind (docs/product.md, "Words are
+// re-timed to the lyrics on screen").
+test('a score keeps what its words were aligned to, says when the lyrics moved, and re-times them from the kept vocal', async () => {
+    const heardWords = [{word: 'Amazing', start: 10.1, end: 11.5}, {word: 'grace', start: 11.6, end: 13.0}];
+    const extractions = [];
+    const retimes = [];
+    const h = makeHarness({
+        scoreEnabled: false,
+        generateScore: args => {
+            extractions.push(args);
+            return {promise: Promise.resolve({...structuredClone(SAMPLE_SCORE), heardWords}), cancel: () => {}};
+        },
+        retimeWords: args => {
+            let resolve;
+            retimes.push({args, resolve: result => resolve(result)});
+            return {promise: new Promise(r => { resolve = r; }), cancel: () => {}};
+        },
+    });
+    h.report(10.5, true);
+    await h.flush();
+    await h.flush();
+    h.core.command({op: 'generateScore', force: true});
+    await h.flush();
+    assert.equal(extractions[0].leadVocalPath, '/state/vocals/grace001.flac', 'the extraction keeps the lead vocal');
+    const stored = h.saved.scores.get('grace001');
+    assert.deepEqual(stored.alignedLines, extractions[0].lyricLines);
+    assert.deepEqual(stored.heardWords, heardWords);
+    const timing = () => h.core.state().score.wordTiming;
+    assert.deepEqual(timing(), {state: 'current', reason: '', error: ''});
+    const drawn = h.core.scorePayload().score;
+    assert.ok(drawn.words.length && !('heardWords' in drawn) && !('alignedLines' in drawn), 'the views get the words, not the re-timing inputs');
+
+    // One nudge (0.5 s) stays inside the aligner's 1 s margin; two do not.
+    h.core.command({op: 'tooSlow'});
+    assert.equal(timing().state, 'current');
+    h.core.command({op: 'tooSlow'});
+    assert.deepEqual(timing(), {state: 'stale', reason: 'The lyrics moved 1.0 s since the words were timed.', error: ''});
+    assert.equal(h.core.scorePayload().wordTiming.state, 'stale');
+
+    assert.deepEqual(h.core.command({op: 'retimeWords'}), {ok: true});
+    assert.equal(timing().state, 'retiming');
+    assert.deepEqual(retimes[0].args.lyricLines, [
+        {time: 9, text: 'Amazing grace, how sweet the sound'},
+        {time: 15, text: 'That saved a wretch like me'},
+    ]);
+    assert.deepEqual([retimes[0].args.leadVocalPath, retimes[0].args.heardWords], ['/state/vocals/grace001.flac', heardWords]);
+    assert.deepEqual(h.core.command({op: 'retimeWords'}), {ok: true}, 'a second press while it runs changes nothing');
+    assert.equal(retimes.length, 1);
+    const retimed = [{word: 'Amazing', start: 9.4, end: 10.9}];
+    retimes[0].resolve({ok: true, words: retimed, lyricAlignment: {lines: 2, aligned: 2, unaligned: {}}});
+    await h.flush();
+    assert.deepEqual(h.saved.scores.get('grace001').words, retimed);
+    assert.deepEqual(h.saved.scores.get('grace001').alignedLines, retimes[0].args.lyricLines);
+    assert.equal(timing().state, 'current');
+
+    // A failed re-timing stays visible with its reason until the next try.
+    h.core.command({op: 'tooFast'});
+    h.core.command({op: 'tooFast'});
+    h.core.command({op: 'retimeWords'});
+    retimes[1].resolve({ok: false, error: 'the kept lead vocal is missing; extract the melody again'});
+    await h.flush();
+    assert.deepEqual(timing(), {
+        state: 'stale',
+        reason: 'The lyrics moved 1.0 s since the words were timed.',
+        error: 'the kept lead vocal is missing; extract the melody again',
+    });
+    assert.deepEqual(h.saved.scores.get('grace001').words, retimed, 'a failed re-timing keeps the words it had');
+});
+
+test('re-timing to lyrics without timing takes the transcript, and is refused where it cannot run', async () => {
+    const heardWords = [{word: 'Amazing', start: 10.1, end: 11.5}];
+    let retimerCalls = 0;
+    let extraction = null;
+    const h = makeHarness({
+        scoreEnabled: false,
+        generateScore: () => {
+            extraction = {resolve: null};
+            return {promise: new Promise(r => { extraction.resolve = r; }), cancel: () => {}};
+        },
+        retimeWords: () => {
+            retimerCalls++;
+            return {promise: new Promise(() => {}), cancel: () => {}};
+        },
+    });
+    h.report(10.5, true);
+    await h.flush();
+    await h.flush();
+    assert.equal(h.core.command({op: 'retimeWords'}).error, 'No extracted score for this song yet');
+    h.core.command({op: 'generateScore', force: true});
+    assert.equal(h.core.command({op: 'retimeWords'}).error, 'No extracted score for this song yet');
+    extraction.resolve({...structuredClone(SAMPLE_SCORE), heardWords});
+    await h.flush();
+    h.core.command({op: 'generateScore', force: true});
+    assert.equal(h.core.command({op: 'retimeWords'}).error, 'The melody is being extracted; its words are timed with it.');
+    extraction.resolve({...structuredClone(SAMPLE_SCORE), heardWords});
+    await h.flush();
+
+    // Untimed lyrics of the owner's own: nothing to align, so the words are Whisper's.
+    assert.equal(h.core.command({op: 'saveEditedLyrics', text: 'Amazing grace\nHow sweet the sound'}).ok, true);
+    assert.deepEqual(h.core.state().score.wordTiming, {state: 'stale', reason: 'The words were timed to lyrics this song no longer uses.', error: ''});
+    assert.deepEqual(h.core.command({op: 'retimeWords'}), {ok: true});
+    assert.equal(retimerCalls, 0);
+    assert.deepEqual(h.saved.scores.get('grace001').words, heardWords);
+    assert.equal(h.core.state().score.wordTiming.state, 'current');
+
+    // A score from before the extractor kept what re-timing needs.
+    const old = structuredClone(h.saved.scores.get('grace001'));
+    delete old.alignedLines;
+    delete old.heardWords;
+    h.saved.scores.set('grace001', old);
+    const fresh = makeHarness({scoreEnabled: false, generateScore: () => ({promise: new Promise(() => {}), cancel: () => {}}), retimeWords: () => {
+        retimerCalls++;
+        return {promise: new Promise(() => {}), cancel: () => {}};
+    }});
+    fresh.saved.scores.set('grace001', old);
+    fresh.report(10.5, true);
+    await fresh.flush();
+    assert.equal(fresh.core.state().score.wordTiming, null);
+    assert.equal(fresh.core.command({op: 'retimeWords'}).error, 'This melody was extracted before words could be re-timed; extract it again.');
 });
 
 test('a generator that throws instead of failing through its promise does not leave scoring busy', async () => {

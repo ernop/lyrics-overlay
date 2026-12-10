@@ -51,6 +51,10 @@ function compareSessionRankDesc(a, b) {
     return b.tabId - a.tabId;
 }
 export const SCORE_ERROR_RECHECK_MS = 10 * 60 * 1000;
+// The aligner looks for a line's words from ALIGN_PAD_SECONDS (1 s) before
+// its time (generate-score.py), so lyrics moved by less than that still had
+// their words inside the windows they were timed in; more offers re-timing.
+export const RETIME_SHIFT_SECONDS = 1.0;
 export const DEFAULT_MAX_GENERATE_DURATION_SECONDS = 900;
 // Above MIN_ACCEPT_SCORE (0.58) so an auto-timed set wins over untimed LRCLIB
 // text, below strong LRCLIB timed matches so a later LRCLIB timed match wins.
@@ -425,8 +429,25 @@ export const PAGE_COMMAND_OPS = new Set([
     'tooFast', 'tooSlow', 'resetOffset', 'choose', 'reject',
     'searchAgain', 'lookUp', 'searchQuery', 'importLyrics', 'saveEditedLyrics',
     'generate', 'generateFromScratch', 'cancelGenerate',
-    'generateScore', 'cancelScore', 'refreshAll', 'analyzeSong', 'editScore',
+    'generateScore', 'cancelScore', 'refreshAll', 'analyzeSong', 'editScore', 'retimeWords',
 ]);
+
+/** A score as the views get it: what only re-timing its words reads stays in the service. */
+function drawnScore({alignedLines: _lines, heardWords: _heard, ...drawn}) {
+    return drawn;
+}
+
+/**
+ * Whether a score's words still belong to the lyrics: `aligned` are the lines
+ * its words were aligned to, `current` the ones an alignment would use now
+ * (both on the video's clock). Null when they still match.
+ */
+export function staleWordsReason(aligned, current) {
+    if (aligned.length !== current.length || aligned.some((line, i) => line.text !== current[i].text))
+        return current.length ? 'The words were timed to other lyrics.' : 'The words were timed to lyrics this song no longer uses.';
+    const shift = Math.max(0, ...aligned.map((line, i) => Math.abs(current[i].time - line.time)));
+    return shift >= RETIME_SHIFT_SECONDS ? `The lyrics moved ${shift.toFixed(1)} s since the words were timed.` : null;
+}
 
 export class LyricsCore {
     /**
@@ -439,6 +460,8 @@ export class LyricsCore {
      *   generate?: (request: {videoId: string, identity: object, plainLyrics: string,
      *                         onStage: (stage: string) => void}) => {promise: Promise<object>, cancel: () => void},
      *   maxGenerateDurationSeconds?: number,
+     *   retimeWords?: (request: {videoId: string, leadVocalPath: string, lyricLines: object[], heardWords: object[],
+     *                            onStage: (stage: string) => void}) => {promise: Promise<object>, cancel: () => void},
      *   furigana?: {cached(text: string): Array<[string, string]>|null,
      *               annotate(text: string): Promise<Array<[string, string]>|null>,
      *               warm(lines: string[]): Promise<boolean>},
@@ -472,6 +495,8 @@ export class LyricsCore {
         this._running = null;
         this._generating = null;
         this._scoring = null;
+        this._retiming = null; // {videoId, lines, handle}
+        this._retimeError = null; // {videoId, error}: the last failed re-timing, shown until the next try
         this._generateSeq = 0;
         this._customSeq = 0;
         this._userRequestedNow = null;
@@ -833,6 +858,8 @@ export class LyricsCore {
                 : (command.edits && typeof command.edits === 'object' ? command.edits : {});
             return this.editScore({videoId: targetId, edits: merged});
         }
+        case 'retimeWords':
+            return this._retimeWords(command.videoId || session?.videoId);
         case 'cancelScore': {
             if (this._pendingRefreshAll?.videoId === session?.videoId)
                 this._pendingRefreshAll = null;
@@ -921,7 +948,7 @@ export class LyricsCore {
         this._scores.set(targetId, updated);
         this._deps.store.saveScore?.(updated);
         this._refresh();
-        return {ok: true, score: updated};
+        return {ok: true, score: drawnScore(updated)};
     }
 
     /**
@@ -1789,14 +1816,25 @@ export class LyricsCore {
         return selectReferenceLyrics(record, record ? this._effective(record) : null);
     }
 
+    /**
+     * The synced lyric lines the extractor aligns words to, on the video's
+     * clock: the reference set, moved by the offset when it is the set on
+     * screen (the offset belongs to that set).
+     */
+    _alignmentLines(record) {
+        const candidate = this._referenceLyricsFor(record);
+        const offset = candidate && candidate === this._effective(record) ? Number(record.offsetSeconds) || 0 : 0;
+        return referenceLyricLines(candidate, offset);
+    }
+
     _startScore(videoId, identity, {force, quality = 'standard', freshAudio = false, activateLyrics = false}) {
         const startedAt = this._deps.clock.now();
         const record = this._video(videoId);
-        const refCandidate = this._referenceLyricsFor(record);
-        const refPlain = referencePlainLyrics(refCandidate);
-        // The offset belongs to the lyric set on screen; it moves the reference
-        // lines only when they are that set.
-        const refOffset = refCandidate && refCandidate === this._effective(record) ? Number(record.offsetSeconds) || 0 : 0;
+        const refPlain = referencePlainLyrics(this._referenceLyricsFor(record));
+        const alignedLines = this._alignmentLines(record);
+        // A new extraction times the words itself.
+        if (this._retiming?.videoId === videoId)
+            this._cancelRetime('the melody is being extracted again');
         const job = {
             videoId,
             label: describeIdentity(identity) || videoId,
@@ -1816,6 +1854,7 @@ export class LyricsCore {
                 elapsedMs: this._deps.clock.now() - startedAt,
                 quality: job.quality,
                 activateLyrics: job.activateLyrics,
+                alignedLines,
             });
         };
         let handle;
@@ -1824,7 +1863,8 @@ export class LyricsCore {
                 videoId,
                 identity,
                 plainLyrics: refPlain,
-                lyricLines: referenceLyricLines(refCandidate, refOffset),
+                lyricLines: alignedLines,
+                leadVocalPath: this._deps.store.leadVocalPath(videoId),
                 force: Boolean(force),
                 freshAudio: Boolean(freshAudio),
                 quality: job.quality,
@@ -1847,7 +1887,7 @@ export class LyricsCore {
         handle.promise.then(finish, error => finish({ok: false, error: error.message}));
     }
 
-    _finishScore(videoId, identity, result, {elapsedMs, quality = 'standard', activateLyrics = false}) {
+    _finishScore(videoId, identity, result, {elapsedMs, quality = 'standard', activateLyrics = false, alignedLines}) {
         const {store, clock, log} = this._deps;
         const now = clock.now();
         if (result?.cancelled)
@@ -1888,8 +1928,15 @@ export class LyricsCore {
             chords: Array.isArray(result.chords) ? result.chords : [],
             notes,
             words: Array.isArray(result.words) ? result.words : [],
+            // What re-timing the words needs: the lines they were aligned to
+            // and Whisper's own words, for lines the aligner cannot read.
+            alignedLines,
+            ...(Array.isArray(result.heardWords) ? {heardWords: result.heardWords} : {}),
+            wordsAt: now,
             edits: preservedEdits,
         };
+        if (this._retimeError?.videoId === videoId)
+            this._retimeError = null;
         this._scores.set(videoId, record);
         store.saveScore?.(record);
 
@@ -1937,6 +1984,107 @@ export class LyricsCore {
             : '';
         log(`score ${videoId}: ready (${record.quality}), ${record.notes.length} notes${voiceNote}, ${record.chords.length} chords, ${record.bpm} BPM${lyricNote}${alignNote}${harmonyNote}${karaokeNote}, ${elapsedMs} ms`);
         this._refresh();
+    }
+
+    // ----- re-timing a score's words to the lyrics now on screen
+
+    _cancelRetime(reason) {
+        const active = this._retiming;
+        if (!active)
+            return;
+        this._retiming = null;
+        this._deps.log(`score ${active.videoId}: re-timing words cancelled (${reason})`);
+        active.handle.cancel();
+    }
+
+    _retimeWords(videoId) {
+        if (!videoId)
+            return {ok: false, error: 'No active video'};
+        if (!this._deps.retimeWords)
+            return {ok: false, error: 'vocal sheet music extraction is not configured'};
+        const score = this._score(videoId);
+        if (!score || score.status !== 'ready')
+            return {ok: false, error: 'No extracted score for this song yet'};
+        if (this._scoring?.videoId === videoId)
+            return {ok: false, error: 'The melody is being extracted; its words are timed with it.'};
+        if (this._retiming)
+            return this._retiming.videoId === videoId ? {ok: true} : {ok: false, error: "Another song's words are being re-timed."};
+        if (!Array.isArray(score.alignedLines) || !Array.isArray(score.heardWords))
+            return {ok: false, error: 'This melody was extracted before words could be re-timed; extract it again.'};
+        const lines = this._alignmentLines(this._video(videoId));
+        const startedAt = this._deps.clock.now();
+        if (this._retimeError?.videoId === videoId)
+            this._retimeError = null;
+        // Without synced lyrics the words are Whisper's, as an extraction gives them.
+        if (!lines.length) {
+            this._finishRetime(videoId, lines, {ok: true, words: score.heardWords}, 0);
+            return {ok: true};
+        }
+        const job = {videoId, lines, handle: null};
+        this._retiming = job;
+        const finish = result => {
+            if (this._retiming !== job)
+                return;
+            this._retiming = null;
+            this._finishRetime(videoId, lines, result, this._deps.clock.now() - startedAt);
+        };
+        try {
+            job.handle = this._deps.retimeWords({
+                videoId,
+                leadVocalPath: this._deps.store.leadVocalPath(videoId),
+                lyricLines: lines,
+                heardWords: score.heardWords,
+                onStage: () => {},
+            });
+        } catch (error) {
+            finish({ok: false, error: error.message});
+            return {ok: true};
+        }
+        job.handle.promise.then(finish, error => finish({ok: false, error: error.message}));
+        this._refresh();
+        return {ok: true};
+    }
+
+    _finishRetime(videoId, lines, result, elapsedMs) {
+        const {log, clock, store} = this._deps;
+        if (result?.cancelled)
+            return;
+        const score = this._score(videoId);
+        if (!score || score.status !== 'ready') {
+            log(`score ${videoId}: re-timed words dropped, the score is no longer ready`);
+            return;
+        }
+        if (!result?.ok || !Array.isArray(result.words)) {
+            const error = String(result?.error || 'the word re-timer gave no words');
+            this._retimeError = {videoId, error};
+            log(`score ${videoId}: re-timing words failed (${error}), ${elapsedMs} ms`);
+            this._refresh();
+            return;
+        }
+        const updated = {...score, words: result.words, alignedLines: lines, wordsAt: clock.now()};
+        this._scores.set(videoId, updated);
+        store.saveScore?.(updated);
+        const alignment = result.lyricAlignment;
+        const alignNote = alignment
+            ? `aligned in ${alignment.aligned} of ${alignment.lines} lyric lines${Object.entries(alignment.unaligned ?? {}).map(([why, n]) => `, ${n} not (${why})`).join('')}`
+            : 'taken from the transcript (no synced lyrics)';
+        log(`score ${videoId}: words re-timed, ${alignNote}, ${elapsedMs} ms`);
+        this._refresh();
+    }
+
+    /**
+     * Whether a ready score's words still belong to the lyrics an alignment
+     * would use now. Null for a score extracted before this was recorded
+     * (the stored-song re-extraction brings those up to date).
+     */
+    _wordTiming(videoId, score) {
+        if (this._retiming?.videoId === videoId)
+            return {state: 'retiming', reason: '', error: ''};
+        if (!Array.isArray(score.alignedLines))
+            return null;
+        const reason = staleWordsReason(score.alignedLines, this._alignmentLines(this._video(videoId)));
+        const error = this._retimeError?.videoId === videoId ? this._retimeError.error : '';
+        return {state: reason ? 'stale' : 'current', reason: reason ?? '', error};
     }
 
     _scoreState(session) {
@@ -2013,6 +2161,7 @@ export class LyricsCore {
             chordCount: Array.isArray(existing.chords) ? existing.chords.length : 0,
             voiceCount: countScoreVoices(existing),
             edited: Boolean(existing.edits && Object.keys(existing.edits).length),
+            ...(existing.status === 'ready' ? {wordTiming: this._wordTiming(session.videoId, existing)} : {}),
             ...(background ? {background} : {}),
         };
     }
@@ -2036,7 +2185,7 @@ export class LyricsCore {
         }
         const st = this._scoreState(session);
         const existing = this._score(session.videoId);
-        const readyScore = existing?.status === 'ready' ? existing : null;
+        const readyScore = existing?.status === 'ready' ? drawnScore(existing) : null;
         const lyricsLines = Array.isArray(lines) && lines.length
             ? lines.filter(l => l.text).map(l => ({time: Math.round((l.time - offsetSeconds) * 1000) / 1000, text: l.text}))
             : [];
@@ -2053,6 +2202,7 @@ export class LyricsCore {
                 stage: st.stage,
                 message: st.message,
                 score: readyScore,
+                wordTiming: st.wordTiming ?? null,
                 lyricsLines,
             },
             clock: {mediaTime, rate, playing, sentAtMs: now},

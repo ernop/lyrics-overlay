@@ -525,7 +525,9 @@ Active when `scoreGenerator` is configured in `settings.json` and either
      optional GPU gate reservation).
   3. Persists the JSON score (including stable per-note `id`, `chords`, and
      user `edits`) under `~/.local/state/lyrics-overlay/scores/<videoId>.json`
-     via `store.saveScore()`.
+     via `store.saveScore()`, and keeps the lead vocal as 16 kHz mono FLAC
+     in `vocals/<videoId>.flac` next to it (`--keep-lead-vocal`, about
+     5 MB a song) for re-timing its words (below).
 - **Lyric words on the vocal** (`_align_lyric_words`): when the reference
   lyrics are synced, the record's `words` are those lyric words, timed by
   forced alignment against the isolated lead vocal (torchaudio `MMS_FA`, a
@@ -554,6 +556,25 @@ Active when `scoreGenerator` is configured in `settings.json` and either
   either way: its `segments` make the vocal-fused lyric candidate and its
   language picks GAME's. Why: docs/benchmark.md, "Why lyric words go
   unheard" and "Forced alignment".
+- **Re-timing words**: the score record keeps `alignedLines` (the
+  reference lines its words were aligned to, on the video's clock, `[]`
+  without synced lyrics), `heardWords` (Whisper's words) and `wordsAt`.
+  The service compares `alignedLines` with the lines an alignment would
+  use now (`_alignmentLines`: the reference set, moved by the offset when
+  it is the set on screen): other lines or texts, or any line moved by
+  `RETIME_SHIFT_SECONDS` (1 s, the aligner's `ALIGN_PAD_SECONDS`) or
+  more, make the ready score's `wordTiming` `{state: "stale", reason}`
+  (`current`, `retiming`; `error` keeps the last failed try's reason).
+  It is in `state.score` and in the score payload, which carries the
+  record without `alignedLines` and `heardWords`. The `retimeWords`
+  command (settings page, sheet editor) runs `generate-score.py
+  --retime-words <{lines, heardWords}> --lead-vocal <flac>` through the
+  GPU gate with a 3 GB, 2-minute reservation: the aligner only, with
+  Whisper's words kept for lines in scripts it cannot read; without
+  synced lyrics the words become `heardWords` at once. A score without
+  `alignedLines` predates this and has no `wordTiming`; the command
+  refuses it and asks for a new extraction. A new extraction of the song
+  cancels a running re-timing.
 - **Failures**: `device: "cuda"` without CUDA stops the run (only `auto`
   chooses); a second-voice extraction error keeps the lead and is
   reported as `harmonyErrors` and in the service log. The lead-vocal

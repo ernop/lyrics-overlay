@@ -761,11 +761,9 @@ from scratch when they are not.
   for the aligner: Japanese by the furigana reader's readings, Chinese in
   pinyin, Korean, Cyrillic and Greek by transliteration (2026-12-10);
   scripts not read (Arabic, Thai) keep Whisper's words. Consequences: the
-  timing belongs to the lyric set chosen
-  when the melody was extracted, so after choosing a different set,
-  extracting the melody again re-times the words; the first extraction on
-  a computer downloads the aligner (`scripts/install-score.sh` fetches it
-  ahead). Measurements: docs/benchmark.md, "Forced alignment".
+  timing belongs to the lyric set chosen when the melody was extracted
+  (re-timed on request, below); the first extraction on a computer
+  downloads the aligner (`scripts/install-score.sh` fetches it ahead). Measurements: docs/benchmark.md, "Forced alignment".
 - **A failed lead-vocal split fails the run (owner, 2026-12-10).** The
   extractor splits the lead singer from backing singers with a karaoke
   model, trying a second model when the first fails. When both fail, the
@@ -775,3 +773,13 @@ from scratch when they are not.
   failed while the second worked is logged and recorded
   (`karaokeErrors`), like a failed second voice (`harmonyErrors`), which
   keeps the lead.
+- **Words are re-timed to the lyrics on screen (owner, 2026-12-10).** The
+  sheet's words are timed to the lyric set and offset in use when the
+  melody was extracted. After choosing another set, or moving the lyrics
+  by a second or more, the settings page, the sheet editor and the
+  desktop sheet window say so, and one tap on "Re-time words" times them
+  again in seconds. For that the extractor keeps each song's lead vocal
+  (16 kHz FLAC, about 5 MB a song, under the service's state folder);
+  Ernest chose this over re-extracting the melody (about 100 s of GPU) or
+  leaving the words stale. A move under a second keeps the words: the
+  aligner looks for each line from a second before its time.

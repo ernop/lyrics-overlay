@@ -785,9 +785,12 @@ print(json.dumps({"kwargs": seen_kwargs[0], "promptKwargs": seen_kwargs[1], "ric
 import json, pathlib, sys
 args = sys.argv[1:]
 lyrics = json.loads(pathlib.Path(args[args.index("--lyrics-file") + 1]).read_text(encoding="utf-8")) if "--lyrics-file" in args else None
+retime = json.loads(pathlib.Path(args[args.index("--retime-words") + 1]).read_text(encoding="utf-8")) if "--retime-words" in args else None
 with open(${JSON.stringify(argvLog)}, "a", encoding="utf-8") as fh:
-    fh.write(json.dumps({"args": args, "lyrics": lyrics}) + "\\n")
-if "--whisper-model" in args:
+    fh.write(json.dumps({"args": args, "lyrics": lyrics, "retime": retime}) + "\\n")
+if retime is not None:
+    print(json.dumps({"ok": True, "words": [{"start": 1.5, "end": 2.0, "word": "Real"}], "lyricAlignment": {"lines": 1, "aligned": 1, "unaligned": {}}}))
+elif "--whisper-model" in args:
     print(json.dumps({"ok": True, "videoId": "v1", "quality": "standard", "duration": 10.0, "bpm": 120.0, "meter": [4, 4], "beats": [0], "downbeats": [0], "key": {"root": 0, "type": "major"}, "notes": [{"id": "n1", "start": 0.5, "end": 1.0, "midi": 60, "conf": 0.9, "voice": 0}], "chords": []}))
 else:
     print(json.dumps({"ok": True, "language": "en", "language_probability": 0.25, "duration": 10.0, "device": "cpu", "segments": [
@@ -798,19 +801,21 @@ else:
         fs.writeFileSync(driver, `
 import GLib from 'gi://GLib';
 import {createLyricGenerator, validateGeneratorConfig} from ${JSON.stringify(`file://${path.join(root, 'service', 'lyric-generator.js')}`)};
-import {createScoreGenerator, validateScoreGeneratorConfig} from ${JSON.stringify(`file://${path.join(root, 'service', 'score-generator.js')}`)};
+import {createScoreGenerator, createWordRetimer, validateScoreGeneratorConfig} from ${JSON.stringify(`file://${path.join(root, 'service', 'score-generator.js')}`)};
 
 const loop = new GLib.MainLoop(null, false);
 const lCfg = validateGeneratorConfig({command: [${JSON.stringify(fakeCmd)}]}, 's.json');
 const sCfg = validateScoreGeneratorConfig({command: [${JSON.stringify(fakeCmd)}]}, 's.json');
 const lGen = createLyricGenerator({config: lCfg, projectDir: ${JSON.stringify(root)}, runtimeDir: ${JSON.stringify(tmp)}, ytarchiveUrl: null, log: () => {}});
 const sGen = createScoreGenerator({config: sCfg, projectDir: ${JSON.stringify(root)}, runtimeDir: ${JSON.stringify(tmp)}, ytarchiveUrl: null, log: () => {}});
+const retimer = createWordRetimer({config: sCfg, projectDir: ${JSON.stringify(root)}, runtimeDir: ${JSON.stringify(tmp)}, log: () => {}});
 const ident = {artist: 'Acoustic Duo', title: 'Quiet Guitar Piece', durationSeconds: 10};
 Promise.all([
     lGen({videoId: 'v1', identity: ident, plainLyrics: '', force: true}).promise,
     sGen({videoId: 'v1', identity: ident, plainLyrics: '', force: true}).promise,
     lGen({videoId: 'v2', identity: ident, plainLyrics: 'Real line one\\nReal line two', force: true}).promise,
-    sGen({videoId: 'v2', identity: ident, plainLyrics: 'Real line one', lyricLines: [{time: 1.5, text: 'Real line one'}], force: true}).promise,
+    sGen({videoId: 'v2', identity: ident, plainLyrics: 'Real line one', lyricLines: [{time: 1.5, text: 'Real line one'}], leadVocalPath: '/kept/v2.flac', force: true}).promise,
+    retimer({videoId: 'v2', leadVocalPath: '/kept/v2.flac', lyricLines: [{time: 1.5, text: 'Real line one'}], heardWords: [{start: 1.4, end: 2.1, word: 'Real'}]}).promise,
 ]).then(results => {
     print(JSON.stringify(results));
     loop.quit();
@@ -823,9 +828,14 @@ loop.run();
         assert.equal(gjsRes[0].skip, true);
         // The four generators run at once, so their log lines arrive in any order.
         const calls = fs.readFileSync(argvLog, 'utf8').trim().split('\n').map(l => JSON.parse(l));
-        assert.equal(calls.length, 4);
+        assert.equal(calls.length, 5);
+        const retimeCall = calls.find(({retime}) => retime);
+        assert.deepEqual(retimeCall.retime, {lines: [{time: 1.5, text: 'Real line one'}], heardWords: [{start: 1.4, end: 2.1, word: 'Real'}]});
+        assert.deepEqual(retimeCall.args.slice(retimeCall.args.indexOf('--lead-vocal'), retimeCall.args.indexOf('--lead-vocal') + 2), ['--lead-vocal', '/kept/v2.flac']);
+        assert.equal(gjsRes[4].ok, true, 'the re-timer returns the extractor result');
+        assert.equal(fs.readdirSync(tmp).some(name => name.startsWith('retime-')), false, 'the re-time hand-off file is deleted');
         const call = (kind, videoId) => {
-            const found = calls.filter(({args}) => args.includes(`--video-id=${videoId}`) && args.includes('--whisper-model') === (kind === 'score'));
+            const found = calls.filter(({args, retime}) => !retime && args.includes(`--video-id=${videoId}`) && args.includes('--whisper-model') === (kind === 'score'));
             assert.equal(found.length, 1, `one ${kind} call for ${videoId}`);
             return found[0];
         };
@@ -834,6 +844,8 @@ loop.run();
         assert.equal(call('lyric', 'v2').args.includes('--prompt-file'), true, 'lyric generator includes prompt with plainLyrics');
         assert.deepEqual(call('score', 'v2').lyrics, {prompt: 'Real line one', lines: [{time: 1.5, text: 'Real line one'}]},
             'score generator hands over the prompt and the synced lines');
+        assert.equal(call('score', 'v2').args[call('score', 'v2').args.indexOf('--keep-lead-vocal') + 1], '/kept/v2.flac');
+        assert.equal(call('score', 'v1').args.includes('--keep-lead-vocal'), false);
 
         // A result followed by a failing exit is not trusted, and a lyrics
         // file that cannot be written ends the run as a failure.

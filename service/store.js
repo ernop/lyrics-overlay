@@ -6,6 +6,8 @@
 //   archive-outbox.json     videos with something ytarchive has not taken yet
 //   keys/<videoId>.json     chroma heard so far for the song's key (song-key.js)
 //   scores/<videoId>.json   extracted lead-vocal melody score (score-generator.js)
+//   vocals/<videoId>.flac   the score's lead vocal, 16 kHz mono, kept for re-timing
+//                           its words (written by generate-score.py)
 
 import GLib from 'gi://GLib';
 import Gio from 'gi://Gio';
@@ -22,7 +24,7 @@ export function expandHome(path) {
 export class JsonStore {
     constructor(stateDir) {
         this._root = expandHome(stateDir);
-        for (const dir of [this._root, this._path('videos'), this._path('searches'), this._path('archive'), this._path('keys'), this._path('scores')]) {
+        for (const dir of [this._root, this._path('videos'), this._path('searches'), this._path('archive'), this._path('keys'), this._path('scores'), this._path('vocals')]) {
             if (GLib.mkdir_with_parents(dir, 0o700) !== 0)
                 throw new Error(`cannot create ${dir}`);
         }
@@ -30,6 +32,11 @@ export class JsonStore {
 
     get root() {
         return this._root;
+    }
+
+    /** Where a song's lead vocal is kept; the extractor writes it, the re-timer reads it. */
+    leadVocalPath(videoId) {
+        return this._path('vocals', `${videoId}.flac`);
     }
 
     _path(...parts) {

@@ -308,6 +308,29 @@ def _convert_wav(src: Path, dst: Path, env: dict[str, str], *, rate: int = 44100
     return dst
 
 
+# The kept lead vocal: what the aligner reads, so the words can be timed again
+# to other lyrics without a new extraction (docs/product.md, "Words are
+# re-timed to the lyrics on screen"). 16 kHz mono FLAC, about 5 MB a song.
+KEPT_LEAD_VOCAL_RATE = 16000
+
+
+def _keep_lead_vocal(lead_wav: Path, target: Path, env: dict[str, str]) -> None:
+    ffmpeg = shutil.which("ffmpeg", path=env["PATH"])
+    if not ffmpeg:
+        raise RuntimeError("ffmpeg is not installed")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    partial = target.with_name(f".{target.name}.partial.flac")
+    code, _out, err = _run_cancellable(
+        [ffmpeg, "-nostdin", "-y", "-v", "error", "-i", str(lead_wav), "-ac", "1",
+         "-ar", str(KEPT_LEAD_VOCAL_RATE), "-sample_fmt", "s16", "-c:a", "flac", str(partial)],
+        env=env,
+    )
+    if code != 0:
+        partial.unlink(missing_ok=True)
+        raise RuntimeError(f"keeping the lead vocal failed: {_last_error_line(err, code)[:180]}")
+    os.replace(partial, target)
+
+
 def _decode_mono_float32(audio_path: Path, env: dict[str, str], rate: int):
     import numpy as np
 
@@ -1098,16 +1121,68 @@ def _read_lyrics_file(path: str) -> tuple[str, list[dict]]:
     [{"time": seconds on the video's clock, "text": line}]}. A file it cannot
     read or that breaks this shape is a fault to report, not a song without lyrics."""
     data = json.loads(Path(path).read_text(encoding="utf-8"))
-    prompt, lines = data["prompt"], data["lines"]
-    if not isinstance(prompt, str) or not isinstance(lines, list):
-        raise ValueError("lyrics file: prompt must be text and lines a list")
+    prompt = data["prompt"]
+    if not isinstance(prompt, str):
+        raise ValueError("lyrics file: prompt must be text")
+    return prompt.strip()[:1200], _checked_lyric_lines(data["lines"], "lyrics file")
+
+
+def _is_number(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _checked_lyric_lines(lines, what: str) -> list[dict]:
+    if not isinstance(lines, list):
+        raise ValueError(f"{what}: lines must be a list")
     for line in lines:
-        time = line.get("time") if isinstance(line, dict) else None
-        if not (isinstance(time, (int, float)) and not isinstance(time, bool) and math.isfinite(time) and isinstance(line.get("text"), str)):
-            raise ValueError("lyrics file: each line needs a finite numeric time and text")
+        if not (isinstance(line, dict) and _is_number(line.get("time")) and isinstance(line.get("text"), str)):
+            raise ValueError(f"{what}: each line needs a finite numeric time and text")
     if any(b["time"] < a["time"] for a, b in zip(lines, lines[1:])):
-        raise ValueError("lyrics file: lines must be in time order")
-    return prompt.strip()[:1200], [line for line in lines if line["text"].strip()]
+        raise ValueError(f"{what}: lines must be in time order")
+    return [line for line in lines if line["text"].strip()]
+
+
+def _read_retime_file(path: str) -> tuple[list[dict], list[dict]]:
+    """The service's re-time hand-off: {"lines": the lyric lines now on the
+    video's clock, "heardWords": Whisper's words from the extraction}."""
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    heard = data["heardWords"]
+    if not isinstance(heard, list) or not all(
+            isinstance(w, dict) and _is_number(w.get("start")) and _is_number(w.get("end")) and isinstance(w.get("word"), str)
+            for w in heard):
+        raise ValueError("re-time file: heardWords must be words with a finite start, end and text")
+    return _checked_lyric_lines(data["lines"], "re-time file"), heard
+
+
+def _device_for(device_arg: str) -> str:
+    import torch
+
+    if device_arg == "cuda" and not torch.cuda.is_available():
+        raise RuntimeError("device cuda was asked for, but CUDA is not available")
+    return "cuda" if device_arg == "cuda" or (device_arg == "auto" and torch.cuda.is_available()) else "cpu"
+
+
+def _timed_words(lead_wav: Path, env: dict[str, str], lines: list[dict], heard_words: list[dict], device: str) -> tuple[list[dict], dict | None]:
+    """The song's words and how its lyric lines aligned: lyric words aligned
+    to the lead vocal, Whisper's words where the aligner cannot read a line,
+    and Whisper's words alone when the song has no synced lyrics."""
+    if not lines:
+        return heard_words, None
+    aligned, unaligned = _align_lyric_words(lead_wav, env, lines, device)
+    reasons: dict[str, int] = {}
+    for reason in unaligned.values():
+        reasons[reason] = reasons.get(reason, 0) + 1
+    return _lyric_line_words(lines, aligned, unaligned, heard_words), {
+        "lines": len(lines), "aligned": len(lines) - len(unaligned), "unaligned": reasons}
+
+
+def _retime_words(lead_vocal: Path, env: dict[str, str], lines: list[dict], heard_words: list[dict], device_arg: str) -> dict:
+    if not lead_vocal.is_file():
+        raise RuntimeError("the kept lead vocal is missing; extract the melody again")
+    t0 = time.monotonic()
+    words, alignment = _timed_words(lead_vocal, env, lines, heard_words, _device_for(device_arg))
+    return {"ok": True, "words": words, **({"lyricAlignment": alignment} if alignment else {}),
+            "timings": {"align": round(time.monotonic() - t0, 2)}}
 
 
 def _extract_melody_notes_game(
@@ -1879,14 +1954,11 @@ def _analyze_audio(
     initial_prompt: str = "",
     lyric_lines: list[dict],
     keep_stems: Path | None,
+    keep_lead_vocal: Path | None,
 ) -> dict:
-    import torch
-
     t0 = time.monotonic()
     timings: dict[str, float] = {}
-    if device_arg == "cuda" and not torch.cuda.is_available():
-        raise RuntimeError("device cuda was asked for, but CUDA is not available")
-    device = "cuda" if device_arg == "cuda" or (device_arg == "auto" and torch.cuda.is_available()) else "cpu"
+    device = _device_for(device_arg)
     duration = _probe_duration(audio_path, env)
 
     with tempfile.TemporaryDirectory(prefix="lyrics-score-work-") as work_str:
@@ -1905,6 +1977,8 @@ def _analyze_audio(
             quality=quality,
         )
         timings["separate"] = round(time.monotonic() - ts, 2)
+        if keep_lead_vocal is not None:
+            _keep_lead_vocal(lead_wav, keep_lead_vocal, env)
         if keep_stems is not None:
             keep_stems.mkdir(parents=True, exist_ok=True)
             shutil.copy2(lead_wav, keep_stems / f"{video_id or 'audio'}-lead.wav")
@@ -1922,7 +1996,7 @@ def _analyze_audio(
         # 3. Clean word timestamps + full transcript segments + language detection on isolated lead vocal
         _emit_stage("words")
         ts = time.monotonic()
-        words, segments, language, language_prob = _transcribe_lead_words(
+        heard_words, segments, language, language_prob = _transcribe_lead_words(
             lead_wav,
             env,
             whisper_model=whisper_model,
@@ -1930,16 +2004,10 @@ def _analyze_audio(
             initial_prompt=initial_prompt,
         )
         timings["words"] = round(time.monotonic() - ts, 2)
-        lyric_alignment = None
-        if lyric_lines:
-            ts = time.monotonic()
-            aligned, unaligned = _align_lyric_words(lead_wav, env, lyric_lines, device)
-            words = _lyric_line_words(lyric_lines, aligned, unaligned, words)
+        ts = time.monotonic()
+        words, lyric_alignment = _timed_words(lead_wav, env, lyric_lines, heard_words, device)
+        if lyric_alignment is not None:
             timings["align"] = round(time.monotonic() - ts, 2)
-            reasons: dict[str, int] = {}
-            for reason in unaligned.values():
-                reasons[reason] = reasons.get(reason, 0) + 1
-            lyric_alignment = {"lines": len(lyric_lines), "aligned": len(lyric_lines) - len(unaligned), "unaligned": reasons}
 
         # 4. Discrete singing-voice note extraction with GAME large
         _emit_stage("melody")
@@ -2014,6 +2082,7 @@ def _analyze_audio(
         "chords": chords,
         "notes": notes,
         "words": words,
+        "heardWords": heard_words,
         **({"lyricAlignment": lyric_alignment} if lyric_alignment is not None else {}),
         **({"harmonyErrors": harmony_errors} if harmony_errors else {}),
         **({"karaokeErrors": karaoke_errors} if karaoke_errors else {}),
@@ -2133,11 +2202,40 @@ def main() -> int:
     parser.add_argument("--separator-dir", default=str(_default_separator_dir()))
     parser.add_argument("--gpu-gate-json", default="", help="Optional JSON GPU gate config")
     parser.add_argument("--keep-stems", default="", help="Optional dir to keep lead vocal WAV for debugging")
+    parser.add_argument("--keep-lead-vocal", default="", help="Where to keep the 16 kHz lead vocal (FLAC) for re-timing words")
+    parser.add_argument("--retime-words", default="", help="Re-time words only: JSON {lines, heardWords} from the service; needs --lead-vocal")
+    parser.add_argument("--lead-vocal", default="", help="The kept lead vocal that --retime-words aligns to")
     args = parser.parse_args()
     _pin_device(args.device)
 
     env = _augmented_env()
     keep_stems = Path(args.keep_stems) if args.keep_stems else None
+    keep_lead_vocal = Path(args.keep_lead_vocal) if args.keep_lead_vocal else None
+
+    if args.retime_words:
+        try:
+            if not args.lead_vocal:
+                raise ValueError("--retime-words needs --lead-vocal")
+            lines, heard_words = _read_retime_file(args.retime_words)
+            if args.gpu_gate_json:
+                worker_cmd = [sys.executable, str(Path(__file__).resolve()), "--retime-words", args.retime_words,
+                              "--lead-vocal", args.lead_vocal, "--device", args.device]
+                _emit_stage("gpu-wait")
+                code, stdout, stderr = _run_under_gpu_gate(worker_cmd, json.loads(args.gpu_gate_json), env)
+                if code == 75:
+                    print(json.dumps({"ok": False, "busy": True, "error": "GPU is busy"}), flush=True)
+                    return 0
+                if stdout.strip():
+                    print(stdout.strip(), flush=True)
+                    return 0 if code == 0 else 1
+                raise RuntimeError(_last_error_line(stderr, code))
+            _emit_stage("align")
+            print(json.dumps(_retime_words(Path(args.lead_vocal), env, lines, heard_words, args.device), ensure_ascii=False), flush=True)
+            return 0
+        except Exception as exc:
+            print(json.dumps({"ok": False, "error": str(exc)}), flush=True)
+            return 1
+
     # The service writes this file just before starting the extractor: a file
     # it cannot read is a fault to report, not a song without lyrics.
     initial_prompt, lyric_lines = _read_lyrics_file(args.lyrics_file) if args.lyrics_file else ("", [])
@@ -2162,6 +2260,7 @@ def main() -> int:
                 initial_prompt=initial_prompt,
                 lyric_lines=lyric_lines,
                 keep_stems=keep_stems,
+                keep_lead_vocal=keep_lead_vocal,
             )
             real_stdout.write(json.dumps(result, ensure_ascii=False) + "\n")
             real_stdout.flush()
@@ -2243,6 +2342,8 @@ def main() -> int:
                     worker_cmd.extend(["--lyrics-file", args.lyrics_file])
                 if args.keep_stems:
                     worker_cmd.extend(["--keep-stems", args.keep_stems])
+                if args.keep_lead_vocal:
+                    worker_cmd.extend(["--keep-lead-vocal", args.keep_lead_vocal])
                 _emit_stage("gpu-wait")
                 code, stdout, stderr = _run_under_gpu_gate(worker_cmd, gpu_gate, env)
                 if code == 75:
@@ -2268,6 +2369,7 @@ def main() -> int:
                 initial_prompt=initial_prompt,
                 lyric_lines=lyric_lines,
                 keep_stems=keep_stems,
+                keep_lead_vocal=keep_lead_vocal,
             )
             print(json.dumps(result, ensure_ascii=False), flush=True)
             return 0

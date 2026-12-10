@@ -89,6 +89,8 @@ function makeSeededScore(duration) {
         duration, language: 'en', bpm: 90, meter: [4, 4], key: {root: 0, type: 'major', margin: 1},
         tuningCents: 0, medianMidi: 67, beats, downbeats: beats.filter((_, i) => i % 4 === 0),
         chords, notes, words: [], edits: {},
+        // Timed to lyrics the song no longer has, so the editor offers to re-time its words.
+        alignedLines: [{time: 1, text: 'A line this song no longer uses'}], heardWords: [], wordsAt: Date.now(),
     };
 }
 
@@ -429,6 +431,28 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
     }
     console.log(`lead-sheet editor: ${sheet.value}`);
     await capture(OUT_LEAD_SHEET);
+
+    // 5b. Stale words: the editor says so with "Re-time words", and the Song
+    // panel has the same button. This service has no extractor, so the press
+    // comes back refused, and the editor shows why.
+    const {result: words} = await session.send('script.evaluate', {
+        target: {context},
+        awaitPromise: true,
+        expression: `(async () => {
+            const bar = document.querySelector('.ls-words-stale');
+            const before = bar && !bar.hidden ? bar.textContent : '';
+            const panelButton = [...document.querySelectorAll('button')].some(b => b.textContent === 'Re-time words' && !b.hidden && !b.closest('.ls-modal'));
+            [...bar.querySelectorAll('button')].find(b => b.textContent === 'Re-time words')?.click();
+            for (let i = 0; i < 50 && !bar.textContent.includes('failed'); i++)
+                await new Promise(r => setTimeout(r, 100));
+            return JSON.stringify({before, panelButton, after: bar.hidden ? '' : bar.textContent});
+        })()`,
+    });
+    const stale = JSON.parse(words.value);
+    if (!stale.before.startsWith('The words were timed to lyrics this song no longer uses.') || !stale.panelButton
+        || !stale.after.includes('Re-timing failed: vocal sheet music extraction is not configured'))
+        throw new Error(`the stale-words notice is not shown or not actionable: ${words.value}`);
+    console.log(`lead-sheet editor: stale words offered for re-timing; a refused re-timing is shown`);
 
     // 6. A refused save (a stand-in 400 from the page's own fetch): the editor
     // says why above the paper and takes the edit back off the sheet.

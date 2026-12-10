@@ -1428,6 +1428,11 @@ function buildSongDeck() {
         title: 'Re-check LRCLIB, fetch fresh audio, and rebuild vocal-isolated lyrics + multi-voice lead sheet',
     });
     const cancelScore = pressButton('Cancel melody', () => command({op: 'cancelScore'}), {class: 'compact', hidden: 'hidden'});
+    const retimeWords = pressButton('Re-time words', () => command({op: 'retimeWords'}), {
+        class: 'primary compact',
+        hidden: 'hidden',
+        title: 'Time the sheet\'s words again to the lyrics now chosen, from the kept lead vocal (a few seconds)',
+    });
     const timingButtons = [
         pressButton('Too fast (\u22120.5 s)', () => command({op: 'tooFast'}), {class: 'compact'}),
         pressButton('Too slow (+0.5 s)', () => command({op: 'tooSlow'}), {class: 'compact'}),
@@ -1492,6 +1497,12 @@ function buildSongDeck() {
             detail = detail ? `${detail} \u00b7 Melody: ${sc.message}` : `Melody: ${sc.message}`;
         else if (bgScore?.message)
             detail = detail ? `${detail} \u00b7 Background: ${bgScore.message} (${bgScore.label})` : `Background: ${bgScore.message} (${bgScore.label})`;
+        const words = sc?.wordTiming ?? null;
+        const wordsNote = words?.state === 'retiming' ? 'Re-timing the sheet\'s words\u2026'
+            : words?.state === 'stale' ? `Sheet words: ${words.reason}${words.error ? ` Re-timing failed: ${words.error}` : ''}`
+                : '';
+        if (wordsNote)
+            detail = detail ? `${detail} \u00b7 ${wordsNote}` : wordsNote;
         statusNote.textContent = detail;
         statusNote.hidden = !detail;
 
@@ -1542,6 +1553,9 @@ function buildSongDeck() {
         refineScore.textContent = sc?.quality === 'high' ? 'Refine (HQ \u2713)' : 'Refine (HQ)';
         refreshAllBtn.disabled = !state.active || sc?.status === 'running';
         cancelScore.hidden = !canScore || !scoreRunning;
+        retimeWords.hidden = !(words?.state === 'stale' || words?.state === 'retiming');
+        retimeWords.disabled = words?.state === 'retiming';
+        retimeWords.textContent = words?.state === 'retiming' ? 'Re-timing words\u2026' : (words?.error ? 'Retry re-timing words' : 'Re-time words');
         cancelScore.disabled = !scoreRunning;
         if (sc?.status === 'running')
             extractScore.textContent = 'Extracting melody\u2026';
@@ -1616,7 +1630,7 @@ function buildSongDeck() {
         ...timingButtons);
 
     const actionsBar = el('div', {class: 'deck-actions'},
-        refreshAllBtn, publishBtn, wrong, generate, markMusic, cancelGenerate, cancelScore);
+        refreshAllBtn, retimeWords, publishBtn, wrong, generate, markMusic, cancelGenerate, cancelScore);
 
     const moreTools = fineTuneDrawer('song-tools', 'More song tools', [], [
         el('div', {class: 'deck-actions'}, again, generateFresh, extractScore, refineScore, loadFileBtn, fileInput),

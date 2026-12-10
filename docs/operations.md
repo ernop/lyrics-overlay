@@ -210,8 +210,10 @@ overlay, and the testing lessons behind the rules. What it is for:
   `docs/` without PNG text chunks so an unchanged picture stays the same file.
   The settings-page script also opens the lead-sheet editor on a seeded
   made-up score in eighth triplets and fails when it does not draw it in
-  12/8 at 90 BPM with chords, or when a refused save is not shown and taken
-  back off the sheet; its picture,
+  12/8 at 90 BPM with chords, when the score's stale words are not offered
+  for re-timing (in the editor and the Song panel) or a refused re-timing
+  is not shown, or when a refused save is not shown and taken back off the
+  sheet; its picture,
   `build/e2e-artifacts/lead-sheet-editor.png`, is the only automated look at
   the editor's SVG drawing.
 

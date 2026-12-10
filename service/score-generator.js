@@ -80,6 +80,153 @@ export function validateScoreGeneratorConfig(raw, path) {
 const encoder = new TextEncoder();
 
 /**
+ * Runs one extractor process: writes `input` (when given) to a private JSON
+ * file passed as `inputArg <path>`, streams `stage:` lines to `onStage`, and
+ * resolves to the extractor's JSON result or `{ok: false, error}`.
+ * The input file holds a song's lyrics: a delete that fails for any reason
+ * but "already gone" is logged, never assumed done.
+ */
+function runExtractor({argv, input, inputArg, inputDir, inputName, projectDir, videoId, what, log, onStage}) {
+    const cancellable = new Gio.Cancellable();
+    let cancelled = false;
+    let inputPath = '';
+    let proc = null;
+
+    const cleanupInput = () => {
+        if (!inputPath)
+            return;
+        const path = inputPath;
+        inputPath = '';
+        try {
+            Gio.File.new_for_path(path).delete(null);
+        } catch (error) {
+            if (!error.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND))
+                log(`${what} could not delete its lyrics file for ${videoId}: ${error.message}`);
+        }
+    };
+
+    const launcher = new Gio.SubprocessLauncher({
+        flags: Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE,
+    });
+    launcher.setenv('PATH', augmentedPath(), true);
+    launcher.set_cwd(projectDir);
+
+    const promise = (async () => {
+        try {
+            // Written inside the promise, so a failed write ends the run like
+            // any other failure.
+            if (input) {
+                GLib.mkdir_with_parents(inputDir, 0o700);
+                inputPath = GLib.build_filenamev([inputDir, inputName]);
+                GLib.file_set_contents_full(inputPath, encoder.encode(JSON.stringify(input)),
+                    GLib.FileSetContentsFlags.CONSISTENT, 0o600);
+                argv = [...argv, inputArg, inputPath];
+            }
+            if (cancelled)
+                return {ok: false, cancelled: true, error: 'cancelled'};
+            proc = launcher.spawnv(argv);
+            const stdoutReader = new Gio.DataInputStream({base_stream: proc.get_stdout_pipe()});
+            const stderrReader = new Gio.DataInputStream({base_stream: proc.get_stderr_pipe()});
+            const stderrErrors = [];
+            let payload = null;
+            let badStdout = false;
+
+            const readStderr = (async () => {
+                for (;;) {
+                    const [line] = await stderrReader.read_line_async(GLib.PRIORITY_DEFAULT, cancellable);
+                    if (line === null)
+                        break;
+                    const trimmed = line.trim();
+                    if (trimmed.startsWith('stage:')) {
+                        const stage = trimmed.slice('stage:'.length).trim();
+                        if (!cancelled)
+                            onStage?.(stage);
+                    } else if (trimmed) {
+                        stderrErrors.push(trimmed);
+                        if (stderrErrors.length > 6)
+                            stderrErrors.shift();
+                    }
+                }
+            })().catch(error => {
+                if (!cancelled)
+                    log(`${what} stderr error for ${videoId}: ${error.message}`);
+            });
+
+            const readStdout = (async () => {
+                for (;;) {
+                    const [line] = await stdoutReader.read_line_async(GLib.PRIORITY_DEFAULT, cancellable);
+                    if (line === null)
+                        break;
+                    const trimmed = line.trim();
+                    if (!trimmed)
+                        continue;
+                    try {
+                        payload = JSON.parse(trimmed);
+                    } catch {
+                        badStdout = true;
+                    }
+                }
+            })();
+
+            await Promise.all([readStdout, readStderr]);
+            await proc.wait_async(cancellable);
+
+            if (cancelled)
+                return {ok: false, cancelled: true, error: 'cancelled'};
+
+            const exitOk = proc.get_successful();
+            if (!payload) {
+                if (badStdout)
+                    return {ok: false, error: `invalid ${what} output (exit ${exitOk ? 0 : proc.get_exit_status()})`};
+                const detail = stderrErrors.at(-1) || `exit status ${proc.get_exit_status()}`;
+                return {ok: false, error: `${what} stopped: ${detail}`};
+            }
+
+            if (!payload.ok) {
+                return {
+                    ok: false,
+                    skip: Boolean(payload.skip),
+                    busy: Boolean(payload.busy),
+                    error: String(payload.error || `${what} failed`),
+                };
+            }
+            // A result is trusted only from an extractor that finished cleanly.
+            if (!exitOk)
+                return {ok: false, error: `${what} exited with status ${proc.get_exit_status()} after its result`};
+            return payload;
+        } catch (error) {
+            if (cancelled)
+                return {ok: false, cancelled: true, error: 'cancelled'};
+            log(`${what} error for ${videoId}: ${error.message}`);
+            return {ok: false, error: error.message};
+        } finally {
+            cleanupInput();
+            proc = null;
+        }
+    })();
+
+    return {
+        promise,
+        cancel() {
+            if (cancelled)
+                return;
+            cancelled = true;
+            try {
+                proc?.send_signal(15);
+            } catch {
+                // Process already exited.
+            }
+            cancellable.cancel();
+            cleanupInput();
+        },
+    };
+}
+
+function extractorArgv(config, projectDir) {
+    return config.command.map((part, idx) => (idx <= 1 ? resolvePath(projectDir, part) : part));
+}
+
+/**
  * @param {{config: ReturnType<typeof validateScoreGeneratorConfig>, projectDir: string,
  *          runtimeDir?: string, ytarchiveUrl: string|null, log: (message: string) => void}} options
  */
@@ -89,28 +236,8 @@ export function createScoreGenerator({config, projectDir, runtimeDir = null, yta
     let runSeq = 0;
     const lyricsDir = runtimeDir || GLib.build_filenamev([GLib.get_user_runtime_dir(), 'lyrics-overlay']);
 
-    return ({videoId, identity = null, plainLyrics = '', lyricLines = [], force = false, freshAudio = false, quality = 'standard', onStage}) => {
-        const cancellable = new Gio.Cancellable();
-        let cancelled = false;
-        let lyricsPath = '';
-        let proc = null;
-
-        // The lyrics file holds a song's full lyrics: a delete that fails for
-        // any reason but "already gone" is logged, never assumed done.
-        const cleanupLyrics = () => {
-            if (!lyricsPath)
-                return;
-            const path = lyricsPath;
-            lyricsPath = '';
-            try {
-                Gio.File.new_for_path(path).delete(null);
-            } catch (error) {
-                if (!error.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND))
-                    log(`score generator could not delete the lyrics file for ${videoId}: ${error.message}`);
-            }
-        };
-
-        const argv = config.command.map((part, idx) => (idx <= 1 ? resolvePath(projectDir, part) : part));
+    return ({videoId, identity = null, plainLyrics = '', lyricLines = [], leadVocalPath = '', force = false, freshAudio = false, quality = 'standard', onStage}) => {
+        const argv = extractorArgv(config, projectDir);
         argv.push(
             `--video-id=${videoId}`,
             '--device', config.device,
@@ -118,6 +245,8 @@ export function createScoreGenerator({config, projectDir, runtimeDir = null, yta
             '--quality', quality === 'high' ? 'high' : 'standard',
             '--max-duration', String(force ? 0 : config.maxDurationSeconds),
         );
+        if (leadVocalPath)
+            argv.push('--keep-lead-vocal', leadVocalPath);
         if (freshAudio)
             argv.push('--fresh-audio');
         if (ytarchiveUrl && !freshAudio)
@@ -130,130 +259,53 @@ export function createScoreGenerator({config, projectDir, runtimeDir = null, yta
                 : config.gpuGate;
             argv.push('--gpu-gate-json', JSON.stringify(gate));
         }
-
-        const launcher = new Gio.SubprocessLauncher({
-            flags: Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE,
+        // The reference lyrics: plain text prompts Whisper; synced lines (on
+        // the video's clock) are aligned word by word to the lead vocal.
+        const promptText = String(plainLyrics ?? '').trim();
+        return runExtractor({
+            argv,
+            input: promptText || lyricLines.length ? {prompt: promptText.slice(0, 1200), lines: lyricLines} : null,
+            inputArg: '--lyrics-file',
+            inputDir: lyricsDir,
+            inputName: `score-lyrics-${videoId}-${++runSeq}.json`,
+            projectDir,
+            videoId,
+            what: 'score extractor',
+            log,
+            onStage,
         });
-        launcher.setenv('PATH', augmentedPath(), true);
-        launcher.set_cwd(projectDir);
+    };
+}
 
-        const promise = (async () => {
-            try {
-                // The reference lyrics: plain text prompts Whisper; synced lines
-                // (on the video's clock) are aligned word by word to the lead
-                // vocal. Written inside the promise, so a failed write ends the
-                // run like any other failure.
-                const promptText = String(plainLyrics ?? '').trim();
-                if (promptText || lyricLines.length) {
-                    GLib.mkdir_with_parents(lyricsDir, 0o700);
-                    lyricsPath = GLib.build_filenamev([lyricsDir, `score-lyrics-${videoId}-${++runSeq}.json`]);
-                    GLib.file_set_contents_full(
-                        lyricsPath,
-                        encoder.encode(JSON.stringify({prompt: promptText.slice(0, 1200), lines: lyricLines})),
-                        GLib.FileSetContentsFlags.CONSISTENT,
-                        0o600,
-                    );
-                    argv.push('--lyrics-file', lyricsPath);
-                }
-                if (cancelled)
-                    return {ok: false, cancelled: true, error: 'cancelled'};
-                proc = launcher.spawnv(argv);
-                const stdoutPipe = proc.get_stdout_pipe();
-                const stderrPipe = proc.get_stderr_pipe();
-                const stdoutReader = new Gio.DataInputStream({base_stream: stdoutPipe});
-                const stderrReader = new Gio.DataInputStream({base_stream: stderrPipe});
-                const stderrErrors = [];
-                let payload = null;
-                let badStdout = false;
+/**
+ * Times a song's words again from its kept lead vocal: the aligner only, on
+ * the GPU gate with a small reservation (docs/architecture.md, "Re-timing
+ * words").
+ * @param {{config: ReturnType<typeof validateScoreGeneratorConfig>, projectDir: string,
+ *          runtimeDir?: string, log: (message: string) => void}} options
+ */
+export function createWordRetimer({config, projectDir, runtimeDir = null, log}) {
+    if (!config)
+        return null;
+    let runSeq = 0;
+    const inputDir = runtimeDir || GLib.build_filenamev([GLib.get_user_runtime_dir(), 'lyrics-overlay']);
 
-                const readStderr = (async () => {
-                    for (;;) {
-                        const [line] = await stderrReader.read_line_async(GLib.PRIORITY_DEFAULT, cancellable);
-                        if (line === null)
-                            break;
-                        const trimmed = line.trim();
-                        if (trimmed.startsWith('stage:')) {
-                            const stage = trimmed.slice('stage:'.length).trim();
-                            if (!cancelled)
-                                onStage?.(stage);
-                        } else if (trimmed) {
-                            stderrErrors.push(trimmed);
-                            if (stderrErrors.length > 6)
-                                stderrErrors.shift();
-                        }
-                    }
-                })().catch(error => {
-                    if (!cancelled)
-                        log(`score generator stderr error for ${videoId}: ${error.message}`);
-                });
-
-                const readStdout = (async () => {
-                    for (;;) {
-                        const [line] = await stdoutReader.read_line_async(GLib.PRIORITY_DEFAULT, cancellable);
-                        if (line === null)
-                            break;
-                        const trimmed = line.trim();
-                        if (!trimmed)
-                            continue;
-                        try {
-                            payload = JSON.parse(trimmed);
-                        } catch {
-                            badStdout = true;
-                        }
-                    }
-                })();
-
-                await Promise.all([readStdout, readStderr]);
-                await proc.wait_async(cancellable);
-
-                if (cancelled)
-                    return {ok: false, cancelled: true, error: 'cancelled'};
-
-                const exitOk = proc.get_successful();
-                if (!payload) {
-                    if (badStdout)
-                        return {ok: false, error: `invalid score output (exit ${exitOk ? 0 : proc.get_exit_status()})`};
-                    const detail = stderrErrors.at(-1) || `exit status ${proc.get_exit_status()}`;
-                    return {ok: false, error: `score extractor stopped: ${detail}`};
-                }
-
-                if (!payload.ok) {
-                    return {
-                        ok: false,
-                        skip: Boolean(payload.skip),
-                        busy: Boolean(payload.busy),
-                        error: String(payload.error || 'melody extraction failed'),
-                    };
-                }
-                // A result is trusted only from an extractor that finished cleanly.
-                if (!exitOk)
-                    return {ok: false, error: `score extractor exited with status ${proc.get_exit_status()} after its result`};
-                return payload;
-            } catch (error) {
-                if (cancelled)
-                    return {ok: false, cancelled: true, error: 'cancelled'};
-                log(`score generator error for ${videoId}: ${error.message}`);
-                return {ok: false, error: error.message};
-            } finally {
-                cleanupLyrics();
-                proc = null;
-            }
-        })();
-
-        return {
-            promise,
-            cancel() {
-                if (cancelled)
-                    return;
-                cancelled = true;
-                try {
-                    proc?.send_signal(15);
-                } catch {
-                    // Process already exited.
-                }
-                cancellable.cancel();
-                cleanupLyrics();
-            },
-        };
+    return ({videoId, leadVocalPath, lyricLines, heardWords, onStage}) => {
+        const argv = extractorArgv(config, projectDir);
+        argv.push('--device', config.device, '--lead-vocal', leadVocalPath);
+        if (config.gpuGate)
+            argv.push('--gpu-gate-json', JSON.stringify({...config.gpuGate, what: 'Lyric word re-timing (MMS_FA)', gb: 3, minutes: 2}));
+        return runExtractor({
+            argv,
+            input: {lines: lyricLines, heardWords},
+            inputArg: '--retime-words',
+            inputDir,
+            inputName: `retime-${videoId}-${++runSeq}.json`,
+            projectDir,
+            videoId,
+            what: 'word re-timer',
+            log,
+            onStage,
+        });
     };
 }
