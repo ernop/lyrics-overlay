@@ -145,22 +145,50 @@ keeps the media player:
 The module passes voice-wei's TypeScript settings (`checkJs`,
 `strictFunctionTypes`) as is (checked 2026-12-09).
 
-## From the analysis record (for the producer)
+## From the analysis record (the producer)
 
-The producer (`L1`/`L2`/`L3` reduction, a later step) maps the analysis
-record this way; recorded here so the mapping has one home:
+`shared/lead-sheet-producer.js` `produceLeadSheet(record, {lyricLines,
+song, source, generatedAt})` turns the extractor's analysis record (with
+the owner's `edits` applied by `applyScoreEdits`) and the chosen lyric
+lines into a sheet at the highest level the material allows: L3 with a
+melody and chords, L2 with a melody only, L1 otherwise. It returns
+`{sheet, report}`; the report counts what it changed or could not place
+(never lyric text). Tests: `tests/lead-sheet-producer.test.mjs`.
 
-- bars: from `downbeats` (each bar ends where the next starts; the last
-  ends one bar length later or at `duration`). A pickup exists when the
-  first sung note starts before the first downbeat.
-- chords: `{bar, beatInBar, root, quality}`, with extractor qualities
-  `major`, `minor`, `7` and `m7` mapping to `major`, `minor`, `dominant7` and `minor7`;
-  consecutive repeats merge; silent slots become `no-chord` only where the
-  previous chord would otherwise sound through the silence.
-- melody: voice-1 `notes`, rounded to whole MIDI after scale snapping,
-  positions from `beat`/`durBeats` times 24, overlaps trimmed.
-- lyrics: the fused vocal lyric line words, each moved to the onset of the
-  melody note it is sung on.
+- **Bars:** a bar is `meter[0]` tracker beats (the extractor phase-locks
+  downbeats every `meter[0]` beats; in 6/8 the beats are eighths), one
+  beat is `96 / denominator` ticks. The grid is anchored on the first
+  downbeat plus the owner's `beatShift`, and runs from the bar holding
+  the first chord, note or word to the bar holding the last. Bars before
+  the first note are intro bars (`report.introBars`). No pickups yet.
+- **Melody:** voice 1 only; notes under 60 ms dropped (GAME blips); a
+  note 9 or more semitones from the median of its neighbours (4 each
+  side, within 4 s) moves by octaves when that brings it at least 6
+  semitones closer; pitch snapped softly to the key (`snapPitchToScale`);
+  onsets on straight eighths, or eighth triplets when sixteenth-grid
+  error exceeds triplet-grid error by 15 %; two notes on one grid point
+  keep the longer; each note ends where the next begins (gaps under one
+  grid step close) and lasts at most two bars.
+- **Chords:** each detected chord on its nearest beat, qualities `major`,
+  `minor`, `7`, `m7` → `major`, `minor`, `dominant7`, `minor7`;
+  consecutive repeats merge; a chord sounds until the next one (no
+  `no-chord` is inferred yet). The owner's chord overrides are keyed by
+  the renderer's bar numbers (bar 1 holds the first note) and whole
+  beats; they are moved past the intro bars, an empty symbol removes the
+  chord, and a symbol `parseChordSymbol` cannot read is listed in
+  `report.ignoredChordOverrides`.
+- **Lyrics:** each lyric line's words are timed against the vocal's
+  Whisper words (`alignDisplayWordsToAudio`); with a melody a word goes
+  on the note starting nearest to it (from 0.45 s before to 0.3 s after),
+  in order; a word with no note is sung with the word before it
+  (`report.unplacedWords`). Without a melody words sit on the eighth
+  grid. Whole words, no hyphenated syllables yet.
+- **Left hand (L3):** each chord in root position, root between E2 and
+  D#3, at most four notes inside an octave, struck again at every bar
+  line it crosses.
+- **Key and tempo:** the (overridden) key's root, written major when its
+  scale has a major third and minor otherwise; tempo in quarter notes
+  from the record's BPM.
 
 ## Not in version 1
 

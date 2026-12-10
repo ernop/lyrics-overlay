@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-    CHORD_QUALITIES, LEVELS, TICKS_PER_QUARTER, chordSymbol, isLeadSheetError, reduceToLevel,
+    CHORD_QUALITIES, LEVELS, TICKS_PER_QUARTER, chordSymbol, isLeadSheetError, parseChordSymbol, reduceToLevel,
     ticksPerBar, validateLeadSheet,
 } from '../shared/lead-sheet.js';
 import {l3Sheet} from './fixtures/lead-sheets.mjs';
@@ -140,4 +140,28 @@ test('chord symbols are spelled by the caller', () => {
     assert.equal(chordSymbol({root: 2, quality: 'dominant7', bass: 6}, spell), 'D7/F#');
     assert.equal(chordSymbol({root: null, quality: 'no-chord', bass: null}, spell), 'N.C.');
     assert.ok(LEVELS.length === 3 && Object.keys(CHORD_QUALITIES).includes('half-diminished7'));
+});
+
+test('typed chord symbols read back into root, quality and bass', () => {
+    const read = text => {
+        const chord = parseChordSymbol(text);
+        return chord && [chord.root, chord.quality, chord.bass];
+    };
+    assert.deepEqual(read('F#m7'), [6, 'minor7', null]);
+    assert.deepEqual(read('Bb/D'), [10, 'major', 2]);
+    assert.deepEqual(read('Ebm7b5'), [3, 'half-diminished7', null]);
+    assert.deepEqual(read('Gmaj7'), [7, 'major7', null]);
+    assert.deepEqual(read('GM7'), [7, 'major7', null]);
+    assert.deepEqual(read('Am(add9)'), [9, 'minor', null]);
+    assert.deepEqual(read('C9'), [0, 'dominant7', null]);
+    assert.deepEqual(read('Asus'), [9, 'sus4', null]);
+    assert.deepEqual(read('N.C.'), [null, 'no-chord', null]);
+    assert.equal(read('H#9'), null);
+    assert.equal(read('C/X'), null);
+    // Every symbol chordSymbol writes reads back to the same chord.
+    const names = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'];
+    for (const quality of Object.keys(CHORD_QUALITIES)) {
+        const chord = quality === 'no-chord' ? {root: null, quality, bass: null} : {root: 3, quality, bass: 7};
+        assert.deepEqual(parseChordSymbol(chordSymbol(chord, pc => names[pc])), chord, quality);
+    }
 });

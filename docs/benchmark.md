@@ -179,3 +179,26 @@ A first run scored chords near 65 %: the renderer left the chord root out
 of the piano voicing and put the bass under the detector's 65 Hz floor.
 That was a fault of the test audio, fixed before these numbers.
 
+
+### Producer results (2026-12-10)
+
+`shared/lead-sheet-producer.js` on all 60 stored real analysis records:
+every one becomes a valid L3 sheet. Melody usability, medians and songs
+over the provisional limits, raw lead voice → produced melody:
+
+| Measure | Raw | Produced | Over limit |
+|---------|-----|----------|------------|
+| range | 28 st | 23 st | 43 → 35 |
+| octave leaps | 4.2 % | 0.9 % | 34 → 14 |
+| leaps over a sixth | 7.6 % | 2.3 % | 28 → 5 |
+| out of key | 16 % | 9.3 % | 39 → 28 |
+| longest phrase | 9.0 s | 9.2 s | 21 → 21 |
+
+57 songs got straight eighths, 3 eighth triplets. On the 24 held-out
+synthetic songs the produced sheets score the same chords and key as the
+analysis records they came from (root 0.94, exact 0.90, key 0.79).
+
+The same run exposed an extractor fault the producer cannot fix: 5 of the
+24 held-out songs have wrong bar lines (3 shifted by one to three beats,
+2 read as 2/4 instead of 4/4), downbeat F 0.85 overall. 13 of the 60 real
+songs are stored as 2/4, which is rare in pop and probably the same fault.

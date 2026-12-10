@@ -140,6 +140,55 @@ export function chordSymbol(chord, pitchClassName) {
     return chord.bass === null ? base : `${base}/${pitchClassName(chord.bass)}`;
 }
 
+const LETTER_PC = Object.freeze({C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11});
+
+// Chord-symbol suffixes people type, mapped to the nearest quality. Ninths
+// and added tones fold into their seventh or triad: a simple lead sheet
+// names the chord family. Longest suffixes are tried first.
+const SUFFIX_QUALITY = Object.freeze([
+    ['m7b5', 'half-diminished7'], ['m7-5', 'half-diminished7'], ['ø7', 'half-diminished7'], ['ø', 'half-diminished7'],
+    ['maj9', 'major7'], ['maj7', 'major7'], ['ma7', 'major7'], ['M7', 'major7'], ['Δ7', 'major7'], ['Δ', 'major7'],
+    ['dim7', 'diminished7'], ['o7', 'diminished7'], ['°7', 'diminished7'],
+    ['min7', 'minor7'], ['m9', 'minor7'], ['m7', 'minor7'], ['-7', 'minor7'],
+    ['min6', 'minor6'], ['m6', 'minor6'], ['madd9', 'minor'], ['min', 'minor'], ['m', 'minor'], ['-', 'minor'],
+    ['sus2', 'sus2'], ['sus4', 'sus4'], ['sus', 'sus4'],
+    ['dim', 'diminished'], ['o', 'diminished'], ['°', 'diminished'], ['aug', 'augmented'], ['+', 'augmented'],
+    ['add9', 'major'], ['add2', 'major'], ['13', 'dominant7'], ['11', 'dominant7'], ['9', 'dominant7'], ['7', 'dominant7'],
+    ['6', 'major6'], ['5', 'power'], ['', 'major'],
+]);
+
+function parsePitchClass(letter, accidental) {
+    const base = LETTER_PC[letter.toUpperCase()];
+    if (accidental === '#' || accidental === '♯')
+        return (base + 1) % 12;
+    if (accidental === 'b' || accidental === '♭')
+        return (base + 11) % 12;
+    return base;
+}
+
+/**
+ * Reads a typed chord symbol ("F#m7", "Bb/D", "N.C.") into {root, quality, bass}.
+ * Returns null when the text is not a chord this format can hold.
+ * @param {string} text
+ */
+export function parseChordSymbol(text) {
+    const raw = String(text ?? '').trim();
+    if (/^(n\.?c\.?|n)$/iu.test(raw))
+        return {root: null, quality: 'no-chord', bass: null};
+    const match = /^([A-Ga-g])([#b♯♭]?)([^/]*)(?:\/([A-Ga-g])([#b♯♭]?))?$/u.exec(raw);
+    if (!match)
+        return null;
+    const suffix = match[3].trim().replace(/[()]/gu, '');
+    const entry = SUFFIX_QUALITY.find(([form]) => form === suffix);
+    if (!entry)
+        return null;
+    return {
+        root: parsePitchClass(match[1], match[2]),
+        quality: entry[1],
+        bass: match[4] ? parsePitchClass(match[4], match[5]) : null,
+    };
+}
+
 function validateSong(song, path) {
     object(song, path, ['title', 'artist']);
     textOrNull(song.title, `${path}.title`, MAX_TEXT);

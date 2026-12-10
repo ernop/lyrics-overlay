@@ -1076,7 +1076,7 @@ export function applyScoreEdits(rawScore) {
     };
 }
 
-function buildBeatTimeMap(beats, bpm, duration) {
+export function buildBeatTimeMap(beats, bpm, duration) {
     const spb = 60 / Math.max(30, Math.min(240, bpm || 120));
     const grid = beats.length >= 2
         ? beats.slice().sort((a, b) => a - b)

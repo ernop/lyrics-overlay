@@ -1,0 +1,355 @@
+// Turns the extractor's analysis record (service/generate-score.py,
+// version 2) plus the chosen lyric lines into a canonical lead sheet
+// (shared/lead-sheet.js) at the highest level the material supports.
+// The rules are in docs/lead-sheet-schema.md, "From the analysis record".
+// Never logs lyric text; the report carries counts and positions only.
+
+import {CHORD_QUALITIES, TICKS_PER_QUARTER, parseChordSymbol, validateLeadSheet} from './lead-sheet.js';
+import {
+    alignDisplayWordsToAudio, applyScoreEdits, buildBeatTimeMap, parseDisplayWords, snapPitchToScale,
+} from './score-layout.js';
+
+const RECORD_QUALITIES = Object.freeze({major: 'major', minor: 'minor', '7': 'dominant7', 'm7': 'minor7'});
+/** Scale ids with a major third are written as major keys, the rest as minor. */
+const MAJOR_THIRD_SCALES = new Set(['major', 'lydian', 'mixolydian', 'major-pentatonic']);
+
+/** GAME reports blips this short that nobody sang. */
+const MIN_NOTE_SECONDS = 0.06;
+/** Octave folding: a note this far from its neighbours' median is suspect... */
+const OCTAVE_SUSPECT_SEMITONES = 9;
+/** ...and moved by octaves only when that brings it this much closer. */
+const OCTAVE_GAIN_SEMITONES = 6;
+const NEIGHBOUR_NOTES = 4;
+const NEIGHBOUR_SECONDS = 4;
+/** A sung word starts within this window around its note's start. */
+const WORD_BEFORE_NOTE_SECONDS = 0.45;
+const WORD_AFTER_NOTE_SECONDS = 0.3;
+const MAX_SYLLABLE_TEXT = 64;
+/** Left-hand chord roots sit from E2 to D#3; the voicing stays inside an octave. */
+const LEFT_HAND_LOWEST_ROOT = 40;
+
+class ProducerError extends Error {}
+
+function fail(message) {
+    throw new ProducerError(`lead-sheet producer: ${message}`);
+}
+
+function median(values) {
+    const sorted = [...values].sort((a, b) => a - b);
+    const mid = Math.floor(sorted.length / 2);
+    return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+function checkRecord(record) {
+    if (!record || record.version !== 2)
+        fail('analysis record must be version 2');
+    for (const field of ['beats', 'downbeats', 'chords', 'notes'])
+        if (!Array.isArray(record[field]))
+            fail(`analysis record has no ${field} list`);
+    if (!record.downbeats.length || record.beats.length < 2)
+        fail('analysis record has no beat grid');
+    if (!record.key)
+        fail('analysis record has no key');
+}
+
+/**
+ * Straight eighths or eighth triplets (in beats). The feel is judged on fine
+ * grids, sixteenths against triplets as the extractor does: compared with
+ * eighths, sixteenth onsets would always sit nearer a triplet point.
+ */
+function chooseGrid(onsetBeats) {
+    let straight = 0;
+    let triplet = 0;
+    for (const beat of onsetBeats) {
+        straight += Math.abs(beat - Math.round(beat * 4) / 4);
+        triplet += Math.abs(beat - Math.round(beat * 3) / 3);
+    }
+    return onsetBeats.length && triplet * 1.15 < straight ? 1 / 3 : 1 / 2;
+}
+
+/** Moves isolated notes an octave (or two) back toward their neighbours. */
+function foldOctaves(notes, report) {
+    const pitches = notes.map(note => note.pitch);
+    return notes.map((note, i) => {
+        const neighbours = [];
+        for (let j = Math.max(0, i - NEIGHBOUR_NOTES); j <= Math.min(notes.length - 1, i + NEIGHBOUR_NOTES); j++) {
+            if (j !== i && Math.abs(notes[j].start - note.start) < NEIGHBOUR_SECONDS)
+                neighbours.push(pitches[j]);
+        }
+        if (neighbours.length < 2)
+            return note;
+        const local = median(neighbours);
+        const away = note.pitch - local;
+        if (Math.abs(away) < OCTAVE_SUSPECT_SEMITONES)
+            return note;
+        const folded = note.pitch - 12 * Math.round(away / 12);
+        if (Math.abs(folded - local) > Math.abs(away) - OCTAVE_GAIN_SEMITONES)
+            return note;
+        report.octaveFolded++;
+        return {...note, pitch: folded};
+    });
+}
+
+function leftHandVoicing(chord) {
+    const bass = LEFT_HAND_LOWEST_ROOT + ((chord.root - LEFT_HAND_LOWEST_ROOT % 12 + 12) % 12);
+    return CHORD_QUALITIES[chord.quality].intervals.map(iv => bass + iv).filter(midi => midi - bass <= 12).slice(0, 4);
+}
+
+/**
+ * @param {any} record analysis record, version 2, with optional user `edits`
+ * @param {{
+ *   lyricLines?: {time: number, text: string}[],
+ *   song: {title: string|null, artist: string|null},
+ *   source: object,
+ *   generatedAt: string,
+ *   generator?: string,
+ * }} options
+ * @returns {{sheet: any, report: object}}
+ */
+export function produceLeadSheet(record, {lyricLines = [], song, source, generatedAt, generator = 'lyrics-overlay lead-sheet producer'}) {
+    checkRecord(record);
+    const score = applyScoreEdits(record);
+    const [beatsPerBar, denominator] = score.meter;
+    const ticksPerBeat = TICKS_PER_QUARTER * 4 / denominator;
+    const duration = Number(record.duration) || 0;
+    const {timeToBeat, beatToTime} = buildBeatTimeMap(score.beats, score.bpm, duration);
+    const report = {
+        droppedShortNotes: 0, mergedNotes: 0, octaveFolded: 0, scaleSnapped: 0,
+        unplacedWords: 0, ignoredChordOverrides: [], introBars: 0, gridTicks: 0,
+    };
+
+    // The renderer's bar 1 holds the first note (score-layout.js buildLeadSheet);
+    // chord overrides are keyed by its bar numbers.
+    const anchorBeat = Math.round(timeToBeat(score.downbeats[0])) + score.beatShift;
+    const alignDown = beat => anchorBeat + Math.floor((beat + 0.05 - anchorBeat) / beatsPerBar) * beatsPerBar;
+
+    // Melody: lead voice, blips dropped, octave slips folded, snapped to the key.
+    let lead = score.notes.filter(note => (Number(note.voice) || 1) === 1 && note.end - note.start >= MIN_NOTE_SECONDS);
+    report.droppedShortNotes = score.notes.filter(note => (Number(note.voice) || 1) === 1).length - lead.length;
+    const rendererOriginBeat = lead.length ? alignDown(timeToBeat(lead[0].start)) : null;
+    lead = foldOctaves(lead, report);
+    const grid = chooseGrid(lead.map(note => note.beatOverride !== undefined
+        ? note.beatOverride
+        : timeToBeat(note.start) - anchorBeat));
+    report.gridTicks = Math.round(grid * ticksPerBeat);
+    const snap = beat => Math.round(beat / grid) * grid;
+    let melody = lead.map(note => {
+        const onset = snap(note.beatOverride !== undefined ? rendererOriginBeat + note.beatOverride : timeToBeat(note.start));
+        const length = Number.isFinite(note.durBeats) ? note.durBeats : timeToBeat(note.end) - timeToBeat(note.start);
+        const midi = snapPitchToScale(note.pitch, length, score.key, 'soft');
+        if (midi !== Math.round(note.pitch))
+            report.scaleSnapped++;
+        return {id: `m-${note.id}`, onset, end: onset + Math.max(grid, snap(length)), midi, start: note.start, length};
+    }).sort((a, b) => a.onset - b.onset || b.length - a.length);
+    melody = melody.filter((note, i) => {
+        const keep = i === 0 || note.onset > melody[i - 1].onset;
+        if (!keep)
+            report.mergedNotes++;
+        return keep;
+    });
+    melody.forEach((note, i) => {
+        const next = melody[i + 1];
+        // One voice: a note ends where the next starts; a gap under one grid step is closed.
+        if (next && (note.end > next.onset || next.onset - note.end < grid))
+            note.end = next.onset;
+        note.end = Math.min(note.end, note.onset + 2 * beatsPerBar);
+    });
+
+    // Lyric words, timed against the vocal's Whisper words.
+    const lines = lyricLines.filter(line => Number.isFinite(line.time) && String(line.text ?? '').trim())
+        .sort((a, b) => a.time - b.time);
+    const words = [];
+    lines.forEach((line, i) => {
+        const end = i + 1 < lines.length ? lines[i + 1].time : Math.max(duration, line.time + 4);
+        const timed = alignDisplayWordsToAudio(parseDisplayWords(line.text), score.words ?? [], line.time, end);
+        timed.forEach((word, k) => words.push({text: word.text, start: word.start, lineEnd: k === timed.length - 1}));
+    });
+
+    // Chords on the beat, in the lead-sheet vocabulary.
+    const chordBeats = [];
+    for (const chord of score.chords) {
+        const quality = RECORD_QUALITIES[chord.quality];
+        if (!quality)
+            fail(`analysis chord quality "${chord.quality}" has no lead-sheet quality`);
+        chordBeats.push({beat: Math.round(timeToBeat(chord.start)), root: chord.root, quality, bass: null});
+    }
+
+    // Bars: from the bar holding the first chord, note or word to the one holding the last.
+    const contentStarts = [...chordBeats.map(c => c.beat), ...melody.map(n => n.onset), ...words.map(w => timeToBeat(w.start))];
+    const contentEnds = [...melody.map(n => n.end), ...words.map(w => timeToBeat(w.start) + 1)];
+    if (chordBeats.length)
+        contentEnds.push(chordBeats.at(-1).beat + 1);
+    if (!contentStarts.length)
+        fail('analysis record has no chords, notes or lyrics to write');
+    const firstBarBeat = alignDown(Math.min(...contentStarts));
+    const lastBarBeat = alignDown(Math.max(...contentEnds) - 0.1);
+    const barCount = Math.round((lastBarBeat - firstBarBeat) / beatsPerBar) + 1;
+    if (rendererOriginBeat !== null)
+        report.introBars = Math.round((rendererOriginBeat - firstBarBeat) / beatsPerBar);
+    const bars = [];
+    for (let k = 0; k < barCount; k++) {
+        const startBeat = firstBarBeat + k * beatsPerBar;
+        // Extrapolating before the first tracked beat can fall before 0 s.
+        const startSeconds = Math.max(0, beatToTime(startBeat));
+        bars.push({
+            number: k + 1,
+            startSeconds: Math.round(startSeconds * 1000) / 1000,
+            endSeconds: Math.round(beatToTime(startBeat + beatsPerBar) * 1000) / 1000,
+        });
+    }
+    const position = beat => {
+        const rel = beat - firstBarBeat;
+        const bar = Math.floor(rel / beatsPerBar + 1e-9);
+        return {bar: bar + 1, tick: Math.round((rel - bar * beatsPerBar) * ticksPerBeat)};
+    };
+    const absTicks = beat => Math.round((beat - firstBarBeat) * ticksPerBeat);
+
+    // Chord overrides (renderer bar numbers, whole beats) replace or remove detected chords.
+    const chordAt = new Map();
+    for (const chord of chordBeats)
+        if (chord.beat >= firstBarBeat && !chordAt.has(chord.beat))
+            chordAt.set(chord.beat, chord);
+    for (const [key, symbol] of Object.entries(score.chordOverrides ?? {})) {
+        const [barText, beatText = '0'] = key.split(':');
+        const beat = rendererOriginBeat === null
+            ? null
+            : rendererOriginBeat + (Number(barText) - 1) * beatsPerBar + Number(beatText);
+        if (beat === null || !Number.isFinite(beat) || beat < firstBarBeat) {
+            report.ignoredChordOverrides.push(key);
+            continue;
+        }
+        if (!symbol) {
+            chordAt.delete(beat);
+            continue;
+        }
+        const parsed = parseChordSymbol(symbol);
+        if (!parsed) {
+            report.ignoredChordOverrides.push(key);
+            continue;
+        }
+        chordAt.set(beat, {beat, ...parsed});
+    }
+    const chords = [];
+    for (const chord of [...chordAt.values()].sort((a, b) => a.beat - b.beat)) {
+        const prev = chords.at(-1);
+        if (prev && prev.root === chord.root && prev.quality === chord.quality && prev.bass === chord.bass)
+            continue;
+        if (chord.beat >= firstBarBeat + barCount * beatsPerBar)
+            continue;
+        chords.push(chord);
+    }
+
+    const melodyOut = melody.map(note => ({
+        id: note.id, ...position(note.onset), durationTicks: absTicks(note.end) - absTicks(note.onset), midi: note.midi,
+    }));
+
+    // Lyrics: on a melody note's start when there is a melody, else on the
+    // eighth grid. A word with no note of its own is sung with the word
+    // before it (or, at the start, the word after).
+    const placed = [];
+    let nextNote = 0;
+    let carried = null;
+    for (const word of words) {
+        if (word.text.length > MAX_SYLLABLE_TEXT) {
+            report.unplacedWords++;
+            continue;
+        }
+        let beat = null;
+        if (!melody.length) {
+            beat = Math.max(firstBarBeat, Math.round(timeToBeat(word.start) * 2) / 2);
+        } else {
+            let best = -1;
+            for (let i = nextNote; i < melody.length; i++) {
+                const offset = melody[i].start - word.start;
+                if (offset > WORD_AFTER_NOTE_SECONDS)
+                    break;
+                if (offset >= -WORD_BEFORE_NOTE_SECONDS && (best < 0 || Math.abs(offset) < Math.abs(melody[best].start - word.start)))
+                    best = i;
+            }
+            if (best >= 0) {
+                beat = melody[best].onset;
+                nextNote = best + 1;
+            } else {
+                report.unplacedWords++;
+            }
+        }
+        if (beat === null) {
+            if (placed.length)
+                placed.at(-1).parts.push(word);
+            else
+                carried = [...(carried ?? []), word];
+            continue;
+        }
+        placed.push({beat, parts: [...(carried ?? []), word]});
+        carried = null;
+    }
+    placed.sort((a, b) => a.beat - b.beat);
+    const lyricsOut = [];
+    for (const entry of placed) {
+        const prev = lyricsOut.at(-1);
+        const parts = prev && prev.beat === entry.beat ? [...prev.parts, ...entry.parts] : entry.parts;
+        const kept = [];
+        for (const part of parts) {
+            if ([...kept, part].map(w => w.text).join(' ').length > MAX_SYLLABLE_TEXT)
+                report.unplacedWords++;
+            else
+                kept.push(part);
+        }
+        if (prev && prev.beat === entry.beat)
+            prev.parts = kept;
+        else
+            lyricsOut.push({beat: entry.beat, parts: kept});
+    }
+
+    // L3 left hand: each chord, re-struck at every bar line it crosses.
+    const accompaniment = [];
+    if (melodyOut.length) {
+        const endBeat = firstBarBeat + barCount * beatsPerBar;
+        chords.forEach((chord, i) => {
+            if (chord.quality === 'no-chord')
+                return;
+            const stop = i + 1 < chords.length ? chords[i + 1].beat : endBeat;
+            let from = chord.beat;
+            while (from < stop) {
+                const barEnd = alignDown(from) + beatsPerBar;
+                const to = Math.min(stop, barEnd);
+                accompaniment.push({
+                    id: `a-${accompaniment.length + 1}`, ...position(from), durationTicks: absTicks(to) - absTicks(from),
+                    hand: 'left', midis: leftHandVoicing(chord),
+                });
+                from = to;
+            }
+        });
+    }
+
+    const keyType = MAJOR_THIRD_SCALES.has(score.key.type) ? 'major' : 'minor';
+    const level = !melodyOut.length ? 'L1' : accompaniment.length ? 'L3' : 'L2';
+    const sheet = validateLeadSheet({
+        format: 'lead-sheet',
+        version: 1,
+        level,
+        song,
+        source,
+        provenance: {generator, generatedAt},
+        pickupTicks: 0,
+        bars,
+        meters: [{bar: 1, numerator: beatsPerBar, denominator}],
+        keys: [{bar: 1, root: score.key.root, type: keyType}],
+        tempos: [{bar: 1, quarterNotesPerMinute: Math.round(score.bpm * 4 / denominator * 10) / 10}],
+        sections: [],
+        chords: chords.map(chord => ({...position(chord.beat), root: chord.root, quality: chord.quality, bass: chord.bass})),
+        lyrics: lyricsOut.map(entry => ({
+            ...position(entry.beat),
+            text: entry.parts.map(w => w.text).join(' '),
+            hyphenToNext: false,
+            lineEnd: entry.parts.some(w => w.lineEnd),
+        })),
+        melody: melodyOut,
+        accompaniment,
+    });
+    return {sheet, report};
+}
+
+export function isProducerError(error) {
+    return error instanceof ProducerError;
+}
