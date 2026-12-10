@@ -714,3 +714,9 @@ from scratch when they are not.
   other tools, and ytarchive is off unless `ytarchiveUrl` is set. MIT
   license. The history starts at the public release; the private history
   before it was dropped.
+- **One canonical lead-sheet document (2026-12-09).** Lead sheets for voice
+  and piano come in three cumulative levels: L1 chords, lyrics and bar
+  grid; L2 adds a singable vocal melody; L3 adds a simple playable piano
+  accompaniment. One versioned document holds every layer up to its level
+  and is shared byte-for-byte with voice-wei; the format and the reasons
+  for its shape are in docs/lead-sheet-schema.md.

@@ -520,6 +520,10 @@ Active when `scoreGenerator` is configured in `settings.json` and either
   3. Persists the JSON score (including stable per-note `id`, `chords`, and
      user `edits`) under `~/.local/state/lyrics-overlay/scores/<videoId>.json`
      via `store.saveScore()`.
+- **Canonical lead-sheet document**: the analysis record above is
+  measurement; the shared, versioned notation contract (levels L1/L2/L3,
+  bars and ticks, used by voice-wei) is `shared/lead-sheet.js`, described
+  in docs/lead-sheet-schema.md.
 - **Decoupled D-Bus signal, vocal-fused lyrics, floating window & in-sheet
   live config**: `LineChanged` stays pure `{text, key, ruby?}` for
   `desktop/lyric-window.js` (which renders constant-size wrapped lyrics inside
