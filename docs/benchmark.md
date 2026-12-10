@@ -316,27 +316,27 @@ script and keep Whisper's words; 25 had too short a window (below):
 | Measure | Whisper | Aligned |
 |---------|---------|---------|
 | Lyric words with a time from the vocal | 82.6 % | 99.0 % |
-| Words on a note of their own (34 songs) | 85.8 % | 89.8 % |
-| Lyric entries holding more than one word | 12.7 % | 9.9 % |
-| Melody notes with a lyric | 66.9 % | 68.6 % |
+| Words on a note of their own (35 songs) | 85.8 % | 89.7 % |
+| Lyric entries holding more than one word | 12.7 % | 9.5 % |
+| Melody notes with a lyric | 66.9 % | 68.8 % |
 
 With no labelled word times, two checks that use neither method's output:
 
 - Where a line starts after at least 150 ms of quiet, the lead vocal's
   loudness rise (-30 dB of the song's peak) marks the first word's start.
-  Aligned starts land within 0.2 s of it for 68 % of 530 such words,
+  Aligned starts land within 0.2 s of it for 73 % of 518 such words,
   Whisper's for 9 %: Whisper starts a line a median 0.63 s early. The
-  aligned start is the closer one for 412 words, Whisper's for 99.
+  aligned start is the closer one for 412 words, Whisper's for 87.
 - A sung word starts a note: aligned starts lie within 0.15 s of a GAME
-  note start for 78.5 % of the 7,156 words both methods time, Whisper's
+  note start for 78.9 % of the 7,156 words both methods time, Whisper's
   for 67.6 %. Aligned starts shifted by 0.3 s score 56-57 %, so the check
   is above chance.
 
 Inside a line there is no quiet to mark a start. There the onset nearest
 the midpoint of the two times (librosa spectral flux) sides with the
-aligned start for 2,993 words and with Whisper's for 1,892; Whisper runs
-a median 0.19 s before that onset, the aligner 0.11 s after it. The two
-timings put a word on the same note only 33 % of the time, so this
+aligned start for 2,976 words and with Whisper's for 1,886; Whisper runs
+a median 0.18 s before that onset, the aligner 0.10 s after it. The two
+timings put a word on the same note only 34 % of the time, so this
 changes most lyric placements on the sheet.
 
 Windows. Aligning the whole song in one pass instead of line by line put
@@ -349,11 +349,40 @@ Whisper did not hear either (the words both methods time are the same
 7,156 with or without the rule), and allowing the overlap scored the
 same or within 3 points on every measure above.
 
-What keeps an aligned word off a note of its own (721 of 7,093 words):
-crowding faster than the grid or the melody (381), crowding with a free
-note start within 1 s (153), a held note (71), the nearest note start
-0.3-1.0 s away (58), a note start the producer dropped (27). Words of
-lines Whisper did not hear were the largest cause before (375).
+Line ends. The star token costs nothing on any frame (its log-probability
+is 0), so it can take any sound at a line's edges. A line's last word,
+when sung unclearly, was often placed on the next line's opening sound;
+the next line, which must start after it, then started late. Of the
+line-first words more than 0.2 s after the loudness onset, the previous
+line's last word ran past that onset for 89 of 152. Each line is now
+aligned with the next line's first word after it, which is then dropped.
+With the onset searched from the line time and Whisper's start (so the
+reference is the same for both), line-first words within 0.2 s of it
+went from 58 % to 63 % of 433, and late ones from 152 to 122; no measure
+above got worse. Aligning the whole next line instead let words drift
+into it (lyric words matched fell to 98.1 %). A cost on the star changed
+nothing: the blank, near free on most frames, fills the same gaps.
+
+What keeps an aligned word off a note of its own (745 of 7,253 words):
+crowding faster than the grid or the melody (399), crowding with a free
+note start within 1 s (123), the nearest note start 0.3-1.0 s away (76),
+a held note (70), a line with fewer free notes than words (37), a note
+start the producer dropped (27). Words of lines Whisper did not hear
+were the largest cause before (375).
+
+#### Word-to-note window (2026-12-10)
+
+The producer lets a word take a note starting from 0.45 s before it to
+0.3 s after it, set when words came from Whisper, which starts them
+early. Aligned starts sit close to note starts: of 8,190 aligned words,
+the nearest note start lies within 0.1 s for 59 % (half that by chance),
+centred 0-50 ms after the word. Swept over 30 windows (0.1-0.6 s before,
+0.1-0.45 s after), the share of line-first words on the note nearest the
+loudness onset stays at 78-80 % of the words placed; narrower windows
+only place fewer words, and a word without a note is stacked onto the
+one before. The window stays. Of the line-first words on the wrong note,
+75 of 79 were aligned more than 0.2 s late, which the line-end change
+above addresses; 3 came from the matching.
 
 The confidence (`score`, mean letter probability) does not separate good
 from bad times: words under 0.25 sit near a note start as often as the

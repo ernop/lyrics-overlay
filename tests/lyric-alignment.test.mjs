@@ -34,8 +34,8 @@ print(json.dumps([gs._romanize_lyric_word(w, alphabet) for w in ["CafÃ©", "Donâ€
 });
 
 // A made-up emission at 50 frames a second: blank everywhere, except one frame
-// per letter where that letter is certain (or has the given log-probability).
-// Each word's letters start at a set time.
+// per letter where that letter is certain (or has the given log-probability,
+// and the blank the second one given). Each word's letters start at a set time.
 const EMISSION = `
 import torch
 from torchaudio.pipelines import MMS_FA as bundle
@@ -44,11 +44,13 @@ spf = 0.02
 args = json.loads(sys.stdin.read())
 em = torch.full((int(args["seconds"] / spf), len(d)), -12.0)
 em[:, 0] = 0.0
+em[:, d["*"]] = 0.0  # as in MMS_FA: the star costs nothing on any frame
 for start, word, *clarity in args["sung"]:
+    letter, blank = (clarity + [-12.0])[:2] if clarity else (0.0, -12.0)
     for i, ch in enumerate(word):
         f = round(start / spf) + 2 * i
-        em[f, 0] = -12.0
-        em[f, d[ch]] = clarity[0] if clarity else 0.0
+        em[f, 0] = blank
+        em[f, d[ch]] = letter
 words, unaligned = gs._align_lines_to_emission(em, spf, args["lines"], d)
 print(json.dumps({"words": words, "unaligned": unaligned}))
 `;
@@ -87,6 +89,21 @@ test('lines sharing a time are one passage, no audio is used twice, and punctuat
     assert.deepEqual(out.words.map(w => w.word), ['Down', 'the', 'road', 'road']);
     const starts = out.words.map(w => w.start);
     [1.2, 1.6, 2.0, 3.0].forEach((want, i) => assert.ok(Math.abs(starts[i] - want) <= 0.04, `word ${i} at ${starts[i]}, sung at ${want}`));
+});
+
+test("a line's last word does not take the next line's opening sound", {skip: needsVenv}, async () => {
+    const lines = [
+        {time: 1.0, text: 'Go home'},
+        {time: 2.0, text: 'Home again'},
+    ];
+    // Line 1's "home" is sung unclearly at 1.5 s (weak letters, and frames
+    // the aligner may pass over cheaply); line 2's "home" at 2.0 s is clear
+    // and lies inside line 1's window too.
+    const sung = [[1.2, 'go'], [1.5, 'home', -2.0, -0.5], [2.0, 'home'], [2.4, 'again']];
+    const out = await runPython(EMISSION, JSON.stringify({seconds: 5, lines, sung}));
+    assert.deepEqual(out.words.map(w => w.word), ['Go', 'home', 'Home', 'again']);
+    const starts = out.words.map(w => w.start);
+    [1.2, 1.5, 2.0, 2.4].forEach((want, i) => assert.ok(Math.abs(starts[i] - want) <= 0.04, `word ${i} at ${starts[i]}, sung at ${want}`));
 });
 
 test('the emission is chunked on whole 20 ms frames, so frame k is at k * 20 ms anywhere in the song', {skip: needsVenv}, async () => {

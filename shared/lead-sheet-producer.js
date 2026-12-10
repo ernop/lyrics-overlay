@@ -23,9 +23,9 @@ const OCTAVE_SUSPECT_SEMITONES = 9;
 const OCTAVE_GAIN_SEMITONES = 6;
 const NEIGHBOUR_NOTES = 4;
 const NEIGHBOUR_SECONDS = 4;
-/** A sung word starts within this window around its note's start. */
-const WORD_BEFORE_NOTE_SECONDS = 0.45;
-const WORD_AFTER_NOTE_SECONDS = 0.3;
+/** A sung word starts within this window around its note's start (docs/benchmark.md, "Word-to-note window"). */
+export const WORD_BEFORE_NOTE_SECONDS = 0.45;
+export const WORD_AFTER_NOTE_SECONDS = 0.3;
 const MAX_SYLLABLE_TEXT = 64;
 /** Left-hand chord roots sit from E2 to D#3; the voicing stays inside an octave. */
 const LEFT_HAND_LOWEST_ROOT = 40;

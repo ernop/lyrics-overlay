@@ -11,12 +11,8 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 
 import {parseSyncedLyrics} from '../shared/lrc.js';
-import {produceLeadSheet} from '../shared/lead-sheet-producer.js';
+import {produceLeadSheet, WORD_AFTER_NOTE_SECONDS, WORD_BEFORE_NOTE_SECONDS} from '../shared/lead-sheet-producer.js';
 import {alignDisplayWordsToAudio, applyScoreEdits, parseDisplayWords} from '../shared/score-layout.js';
-
-// The producer's window for a word on a note start (shared/lead-sheet-producer.js).
-const WORD_BEFORE_NOTE_SECONDS = 0.45;
-const WORD_AFTER_NOTE_SECONDS = 0.3;
 
 const normalize = text => String(text ?? '').normalize('NFKD').replace(/\p{M}+/gu, '').toLowerCase()
     .replace(/['’`]/gu, '').replace(/[^\p{L}\p{N}]/gu, '');

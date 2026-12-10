@@ -534,8 +534,9 @@ Active when `scoreGenerator` is configured in `settings.json` and either
   `score`). Each line is aligned inside its own window, from its time
   less 1 s, never before the previous line's last word (no audio is timed
   twice), to the next line's time plus 1 s, with a star token on either
-  side for the sound that is not the line; lines sharing one time are one
-  passage. A line is left without times, with its reason counted in
+  side for the sound that is not the line, and the next line's first word
+  aligned after it and dropped, so the line's last word cannot take the
+  next line's opening sound; lines sharing one time are one passage. A line is left without times, with its reason counted in
   `lyricAlignment` and the service log, when it holds a letter of another
   script (Japanese, Cyrillic: Whisper's words inside its window stand for
   it until lyrics are romanized), has no letters (`---`), or has too short

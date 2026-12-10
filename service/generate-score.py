@@ -792,9 +792,12 @@ def _align_lines_to_emission(emission, seconds_per_frame: float, lines: list[dic
     stretch of audio is used twice), to the next line's time plus
     ALIGN_PAD_SECONDS. Lines sharing one time are one passage. A star token
     on either side takes the sound in the window that is not the line.
-    Returns the timed words and, by line index, each line left without
-    times and why: "other script", "no letters" (punctuation only),
-    "window too short"."""
+    The next passage's first word is aligned after the line and dropped:
+    the star costs nothing, so without it the line's last word may take the
+    next line's opening sound, and the next line, which must start after
+    it, then starts late. Returns the timed words and, by line index, each
+    line left without times and why: "other script", "no letters"
+    (punctuation only), "window too short"."""
     import torch
     import torchaudio
 
@@ -807,12 +810,10 @@ def _align_lines_to_emission(emission, seconds_per_frame: float, lines: list[dic
             passages[-1].append(li)
         else:
             passages.append([li])
-    words: list[dict] = []
     unaligned: dict[int, str] = {}
-    prev_end = 0.0
-    for pi, passage in enumerate(passages):
-        time = lines[passage[0]]["time"]
-        targets = []  # (line, raw word, letters)
+    passage_targets = []  # per passage: (line, raw word, letters)
+    for passage in passages:
+        targets = []
         for li in passage:
             raw_words = str(lines[li]["text"]).split()
             romans = [_romanize_lyric_word(w, alphabet) for w in raw_words]
@@ -822,12 +823,20 @@ def _align_lines_to_emission(emission, seconds_per_frame: float, lines: list[dic
                 unaligned[li] = "no letters"
             else:
                 targets.extend((li, raw, r) for raw, r in zip(raw_words, romans) if r)
+        passage_targets.append(targets)
+    words: list[dict] = []
+    prev_end = 0.0
+    for pi, (passage, targets) in enumerate(zip(passages, passage_targets)):
         if not targets:
             continue
+        time = lines[passage[0]]["time"]
         nxt = lines[passages[pi + 1][0]]["time"] if pi + 1 < len(passages) else time + ALIGN_LAST_LINE_SECONDS
         f0 = max(0, math.ceil(max(time - ALIGN_PAD_SECONDS, prev_end) / seconds_per_frame))
         f1 = min(frames, math.ceil((nxt + ALIGN_PAD_SECONDS) / seconds_per_frame))
+        fence = passage_targets[pi + 1][:1] if pi + 1 < len(passages) else []
         tokens = [star] + [dictionary[c] for _, _, r in targets for c in r] + [star]
+        if fence:
+            tokens += [dictionary[c] for c in fence[0][2]] + [star]
         # CTC needs a frame per token plus a blank between repeated letters.
         if f1 - f0 < len(tokens) + sum(a == b for a, b in zip(tokens, tokens[1:])):
             for li in {li for li, _, _ in targets}:
