@@ -1788,12 +1788,9 @@ def main() -> int:
 
     env = _augmented_env()
     keep_stems = Path(args.keep_stems) if args.keep_stems else None
-    initial_prompt = ""
-    if args.prompt_file:
-        try:
-            initial_prompt = Path(args.prompt_file).read_text(encoding="utf-8", errors="ignore").strip()[:1200]
-        except OSError:
-            initial_prompt = ""
+    # The service writes this file just before starting the extractor: a file
+    # it cannot read is a fault to report, not a song without a prompt.
+    initial_prompt = Path(args.prompt_file).read_text(encoding="utf-8").strip()[:1200] if args.prompt_file else ""
 
     if args.analyze_audio:
         real_stdout = sys.stdout

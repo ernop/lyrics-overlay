@@ -268,7 +268,39 @@ without making the melody denser to sing: on 60 real records the
 densest-second, longest-phrase and range scores are unchanged and the
 octave-leap and out-of-key flags drop (15 -> 13, 28 -> 26).
 
-What is left: words of lines Whisper did not hear (its words matched
-90.4 % of lyric words), words whose nearest note start is 0.3-1.0 s away,
-and syllables faster than the eighth grid, which share a note.
+What is left: words of lines Whisper did not hear, words whose nearest
+note start is 0.3-1.0 s away, and syllables faster than the eighth grid,
+which share a note.
+
+`node eval/lyric-placement.mjs --state <the service's stateDir>` prints
+these counts (and nothing of the lyrics) for every analysed song with a
+synced lyric set, so a change can be measured before and after.
+
+#### Why lyric words go unheard (2026-12-10)
+
+`alignDisplayWordsToAudio` matches each lyric line's words to the vocal's
+Whisper words (within 1.5 s of the line, similarity 0.62 or more). On the
+41 songs it matches 87.1 % of 8,682 lyric words; 112 of 1,386 lines get
+no match at all. The misses, by what Whisper heard around the word:
+
+| Unmatched lyric words | Words | Share |
+|-----------------------|-------|-------|
+| Whisper heard other words there | 372 | 33.1 % |
+| whole line: Whisper heard other words | 241 | 21.4 % |
+| whole line: Whisper heard nothing | 160 | 14.2 % |
+| heard differently (similarity 0.40-0.62) | 155 | 13.8 % |
+| a 1-2 letter word Whisper dropped | 147 | 13.1 % |
+| split, joined, digits or out of order | 49 | 4.4 % |
+
+The alignment is not what loses them: Whisper's transcription is. A
+looser match recovers little and wrongly: a similarity floor of 0.5
+matches 98 more words (unmatched 12.9 % -> 11.8 %), but 35 of them land
+more than 0.5 s outside their own line, so it stays at 0.62. Whisper
+gets the known lyrics only as its first window's prompt
+(`initial_prompt` with `condition_on_previous_text` off), so it
+transcribes the rest of the song blind. The words are known; what is
+missing is their times. Forced alignment of the lyric text against the
+isolated vocal (a CTC aligner, `torchaudio.functional.forced_align`,
+installed with the extractor) gives every lyric word a time instead of
+hoping Whisper hears it.
 
