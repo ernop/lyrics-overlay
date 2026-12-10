@@ -788,53 +788,74 @@ def _romanize_lyric_word(word: str, alphabet: set[str]) -> str | None:
 
 def _align_lines_to_emission(emission, seconds_per_frame: float, lines: list[dict], dictionary: dict[str, int]) -> tuple[list[dict], dict]:
     """Aligns each lyric line inside its own window: from its time less
-    ALIGN_PAD_SECONDS (not before the previous line's last word, unless that
-    word ends after this line's time) to the next line's time plus
-    ALIGN_PAD_SECONDS. A star token on either side takes the
-    sound in the window that is not the line. Returns the timed words and, by
-    line index, the lines left unaligned with the reason."""
+    ALIGN_PAD_SECONDS, and never before the previous line's last word (so no
+    stretch of audio is used twice), to the next line's time plus
+    ALIGN_PAD_SECONDS. Lines sharing one time are one passage. A star token
+    on either side takes the sound in the window that is not the line.
+    Returns the timed words and, by line index, each line left without
+    times and why: "other script", "no letters" (punctuation only),
+    "window too short"."""
     import torch
     import torchaudio
 
     alphabet = {k for k in dictionary if len(k) == 1 and (k.isalpha() or k == "'")}
     star = dictionary["*"]
     frames = int(emission.shape[0])
+    passages: list[list[int]] = []
+    for li, line in enumerate(lines):
+        if passages and lines[passages[-1][0]]["time"] == line["time"]:
+            passages[-1].append(li)
+        else:
+            passages.append([li])
     words: list[dict] = []
     unaligned: dict[int, str] = {}
     prev_end = 0.0
-    for li, line in enumerate(lines):
-        raw_words = str(line["text"]).split()
-        romans = [_romanize_lyric_word(w, alphabet) for w in raw_words]
-        if any(r is None for r in romans):
-            unaligned[li] = "other script"
-            continue
-        targets = [(wi, r) for wi, r in enumerate(romans) if r]
+    for pi, passage in enumerate(passages):
+        time = lines[passage[0]]["time"]
+        targets = []  # (line, raw word, letters)
+        for li in passage:
+            raw_words = str(lines[li]["text"]).split()
+            romans = [_romanize_lyric_word(w, alphabet) for w in raw_words]
+            if any(r is None for r in romans):
+                unaligned[li] = "other script"
+            elif not any(romans):
+                unaligned[li] = "no letters"
+            else:
+                targets.extend((li, raw, r) for raw, r in zip(raw_words, romans) if r)
         if not targets:
             continue
-        nxt = lines[li + 1]["time"] if li + 1 < len(lines) else line["time"] + ALIGN_LAST_LINE_SECONDS
-        f0 = max(0, int(max(line["time"] - ALIGN_PAD_SECONDS, min(prev_end, line["time"])) / seconds_per_frame))
-        f1 = min(frames, int(math.ceil((nxt + ALIGN_PAD_SECONDS) / seconds_per_frame)))
-        tokens = [star] + [dictionary[c] for _, r in targets for c in r] + [star]
+        nxt = lines[passages[pi + 1][0]]["time"] if pi + 1 < len(passages) else time + ALIGN_LAST_LINE_SECONDS
+        f0 = max(0, math.ceil(max(time - ALIGN_PAD_SECONDS, prev_end) / seconds_per_frame))
+        f1 = min(frames, math.ceil((nxt + ALIGN_PAD_SECONDS) / seconds_per_frame))
+        tokens = [star] + [dictionary[c] for _, _, r in targets for c in r] + [star]
         # CTC needs a frame per token plus a blank between repeated letters.
         if f1 - f0 < len(tokens) + sum(a == b for a, b in zip(tokens, tokens[1:])):
-            unaligned[li] = "window too short"
+            for li in {li for li, _, _ in targets}:
+                unaligned[li] = "window too short"
             continue
         path, scores = torchaudio.functional.forced_align(
             emission[f0:f1].unsqueeze(0), torch.tensor([tokens], dtype=torch.int32), blank=0)
         spans = torchaudio.functional.merge_tokens(path[0], scores[0].exp())
         k = 1
-        for wi, roman in targets:
+        for li, raw, roman in targets:
             word_spans = spans[k:k + len(roman)]
             k += len(roman)
             frames_in = sum(sp.end - sp.start for sp in word_spans)
             words.append({
                 "start": round((f0 + word_spans[0].start) * seconds_per_frame, 3),
                 "end": round((f0 + word_spans[-1].end) * seconds_per_frame, 3),
-                "word": raw_words[wi],
+                "word": raw,
                 "score": round(sum(sp.score * (sp.end - sp.start) for sp in word_spans) / frames_in, 3),
             })
         prev_end = words[-1]["end"]
     return words, unaligned
+
+
+# MMS_FA is a wav2vec2 model: one frame per 320 samples (20 ms at 16 kHz),
+# each seeing 400 samples. Chunks and context are whole frames, so frame k of
+# the song is at k * 20 ms exactly, with no drift across chunks.
+ALIGN_FRAME_SAMPLES = 320
+ALIGN_RECEPTIVE_SAMPLES = 400
 
 
 def _ctc_emission(model, wave, device: str, sample_rate: int):
@@ -842,17 +863,21 @@ def _ctc_emission(model, wave, device: str, sample_rate: int):
     second of context on each side so memory stays bounded."""
     import torch
 
+    hop = ALIGN_FRAME_SAMPLES
     chunk, ctx = int(ALIGN_CHUNK_SECONDS * sample_rate), int(ALIGN_CONTEXT_SECONDS * sample_rate)
     total = wave.shape[1]
+    if total < sample_rate:
+        raise RuntimeError(f"the lead vocal is {total / sample_rate:.2f} s long, too short to align lyrics to")
     parts = []
     for start in range(0, total, chunk):
         lo, hi = max(0, start - ctx), min(total, start + chunk + ctx)
         with torch.inference_mode():
             em, _ = model(wave[:, lo:hi].to(device))
         em = em[0].float().cpu()
-        rate = em.shape[0] / (hi - lo)
-        a = round((start - lo) * rate)
-        parts.append(em[a:a + round((min(start + chunk, total) - start) * rate)])
+        if em.shape[0] != (hi - lo - ALIGN_RECEPTIVE_SAMPLES) // hop + 1:
+            raise RuntimeError(f"the aligner gave {em.shape[0]} frames for {hi - lo} samples, not one per {hop}")
+        a = (start - lo) // hop
+        parts.append(em[a:a + -(-(min(start + chunk, total) - start) // hop)])
     return torch.cat(parts)
 
 
@@ -868,17 +893,19 @@ def _align_lyric_words(lead_wav: Path, env: dict[str, str], lines: list[dict], d
     finally:
         del model
         _release_gpu()
-    seconds_per_frame = wave.shape[1] / bundle.sample_rate / emission.shape[0]
-    return _align_lines_to_emission(emission, seconds_per_frame, lines, bundle.get_dict())
+    return _align_lines_to_emission(emission, ALIGN_FRAME_SAMPLES / bundle.sample_rate, lines, bundle.get_dict())
 
 
 def _lyric_line_words(lines: list[dict], aligned: list[dict], unaligned: dict[int, str], whisper_words: list[dict]) -> list[dict]:
     """The aligned lyric words, plus Whisper's words inside the windows of
-    lines the aligner could not read (another script), in time order."""
+    lines in another script, which this aligner cannot read, in time order.
+    Lines left unaligned for other reasons get no words."""
     windows = []
-    for li in unaligned:
-        end = lines[li + 1]["time"] if li + 1 < len(lines) else lines[li]["time"] + ALIGN_LAST_LINE_SECONDS
-        windows.append((lines[li]["time"], end))
+    for li, why in unaligned.items():
+        if why != "other script":
+            continue
+        later = [line["time"] for line in lines[li + 1:] if line["time"] > lines[li]["time"]]
+        windows.append((lines[li]["time"], later[0] if later else lines[li]["time"] + ALIGN_LAST_LINE_SECONDS))
     heard = [w for w in whisper_words if any(a <= w["start"] < b for a, b in windows)]
     return sorted(aligned + heard, key=lambda w: w["start"])
 
@@ -892,8 +919,9 @@ def _read_lyrics_file(path: str) -> tuple[str, list[dict]]:
     if not isinstance(prompt, str) or not isinstance(lines, list):
         raise ValueError("lyrics file: prompt must be text and lines a list")
     for line in lines:
-        if not (isinstance(line, dict) and isinstance(line.get("time"), (int, float)) and isinstance(line.get("text"), str)):
-            raise ValueError("lyrics file: each line needs a numeric time and text")
+        time = line.get("time") if isinstance(line, dict) else None
+        if not (isinstance(time, (int, float)) and not isinstance(time, bool) and math.isfinite(time) and isinstance(line.get("text"), str)):
+            raise ValueError("lyrics file: each line needs a finite numeric time and text")
     if any(b["time"] < a["time"] for a, b in zip(lines, lines[1:])):
         raise ValueError("lyrics file: lines must be in time order")
     return prompt.strip()[:1200], [line for line in lines if line["text"].strip()]
@@ -1674,7 +1702,9 @@ def _analyze_audio(
 
     t0 = time.monotonic()
     timings: dict[str, float] = {}
-    device = "cuda" if (device_arg in ("auto", "cuda") and torch.cuda.is_available()) else "cpu"
+    if device_arg == "cuda" and not torch.cuda.is_available():
+        raise RuntimeError("device cuda was asked for, but CUDA is not available")
+    device = "cuda" if device_arg == "cuda" or (device_arg == "auto" and torch.cuda.is_available()) else "cpu"
     duration = _probe_duration(audio_path, env)
 
     with tempfile.TemporaryDirectory(prefix="lyrics-score-work-") as work_str:
@@ -1746,6 +1776,10 @@ def _analyze_audio(
         _emit_stage("harmony")
         ts = time.monotonic()
         harmony_candidates: list[dict] = []
+        # The second voice is an extra: a failure here keeps the lead, but is
+        # reported in the result and the service log, not mistaken for "no
+        # second voice".
+        harmony_errors: list[str] = []
         if backing_wav is not None and backing_wav.exists():
             try:
                 backing_notes = _extract_melody_notes_game(
@@ -1756,13 +1790,14 @@ def _analyze_audio(
                     device=device,
                 )
                 harmony_candidates.extend(backing_notes)
-            except Exception:
-                pass
+            except Exception as exc:
+                harmony_errors.append(f"backing-vocal melody: {type(exc).__name__}: {str(exc)[:200]}")
+                _release_gpu()
         try:
             cqt_harmony = _extract_cqt_secondary_voices(vocals_wav, lead_notes, env)
             harmony_candidates.extend(cqt_harmony)
-        except Exception:
-            pass
+        except Exception as exc:
+            harmony_errors.append(f"harmonic second voice: {type(exc).__name__}: {str(exc)[:200]}")
         raw_notes, voice_count = _assign_polyphonic_voices(lead_notes, harmony_candidates)
         timings["harmony"] = round(time.monotonic() - ts, 2)
 
@@ -1799,6 +1834,7 @@ def _analyze_audio(
         "notes": notes,
         "words": words,
         **({"lyricAlignment": lyric_alignment} if lyric_alignment is not None else {}),
+        **({"harmonyErrors": harmony_errors} if harmony_errors else {}),
         "segments": segments,
         "timings": timings,
     }

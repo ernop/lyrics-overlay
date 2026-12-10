@@ -529,18 +529,27 @@ Active when `scoreGenerator` is configured in `settings.json` and either
 - **Lyric words on the vocal** (`_align_lyric_words`): when the reference
   lyrics are synced, the record's `words` are those lyric words, timed by
   forced alignment against the isolated lead vocal (torchaudio `MMS_FA`, a
-  CTC aligner over romanized letters; each word carries its mean letter
-  probability as `score`). Each line is aligned inside its own window,
-  from its time less 1 s (never before the previous line's last word) to
-  the next line's time plus 1 s, with a star token on either side for the
-  sound that is not the line. A line holding a letter of another script
-  (Japanese, Cyrillic) cannot be read by this aligner: Whisper's words
-  inside that line's window stand for it, and the service log names how
-  many lines were left so (`lyricAlignment` in the result). Without synced
-  lyrics `words` are Whisper's. Whisper still runs either way: its
-  `segments` make the vocal-fused lyric candidate and its language picks
-  GAME's. Why: docs/benchmark.md, "Why lyric words go unheard" and "Forced
-  alignment".
+  CTC aligner over romanized letters, 20 ms frames computed in 30 s chunks
+  on whole frames; each word carries its mean letter probability as
+  `score`). Each line is aligned inside its own window, from its time
+  less 1 s, never before the previous line's last word (no audio is timed
+  twice), to the next line's time plus 1 s, with a star token on either
+  side for the sound that is not the line; lines sharing one time are one
+  passage. A line is left without times, with its reason counted in
+  `lyricAlignment` and the service log, when it holds a letter of another
+  script (Japanese, Cyrillic: Whisper's words inside its window stand for
+  it until lyrics are romanized), has no letters (`---`), or has too short
+  a window. Without synced lyrics `words` are Whisper's. Whisper still runs
+  either way: its `segments` make the vocal-fused lyric candidate and its
+  language picks GAME's. Why: docs/benchmark.md, "Why lyric words go
+  unheard" and "Forced alignment".
+- **Failures**: `device: "cuda"` without CUDA stops the run (only `auto`
+  chooses); a second-voice extraction error keeps the lead and is
+  reported as `harmonyErrors` and in the service log. The score generator
+  writes the lyrics file inside its run, so a failed write fails the run;
+  trusts a result only from an extractor that exited cleanly; and logs a
+  lyrics file it could not delete. A generator that throws instead of
+  failing through its promise still ends the job.
 - **Canonical lead-sheet document**: the analysis record above is
   measurement; the shared, versioned notation contract (levels L1/L2/L3,
   bars and ticks, used by voice-wei) is `shared/lead-sheet.js`, described

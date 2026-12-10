@@ -834,6 +834,40 @@ loop.run();
         assert.equal(call('lyric', 'v2').args.includes('--prompt-file'), true, 'lyric generator includes prompt with plainLyrics');
         assert.deepEqual(call('score', 'v2').lyrics, {prompt: 'Real line one', lines: [{time: 1.5, text: 'Real line one'}]},
             'score generator hands over the prompt and the synced lines');
+
+        // A result followed by a failing exit is not trusted, and a lyrics
+        // file that cannot be written ends the run as a failure.
+        const exitThree = path.join(tmp, 'exit-three.py');
+        fs.writeFileSync(exitThree, `#!/usr/bin/env python3
+import json, sys
+print(json.dumps({"ok": True, "videoId": "v3", "notes": [{"id": "n1", "start": 0.5, "end": 1.0, "midi": 60}]}))
+sys.exit(3)
+`, {mode: 0o755});
+        const blocked = path.join(tmp, 'not-a-dir');
+        fs.writeFileSync(blocked, '');
+        const failDriver = path.join(tmp, 'fail-driver.js');
+        fs.writeFileSync(failDriver, `
+import GLib from 'gi://GLib';
+import {createScoreGenerator, validateScoreGeneratorConfig} from ${JSON.stringify(`file://${path.join(root, 'service', 'score-generator.js')}`)};
+const loop = new GLib.MainLoop(null, false);
+const ident = {artist: 'Acoustic Duo', title: 'Quiet Guitar Piece', durationSeconds: 10};
+const exitGen = createScoreGenerator({config: validateScoreGeneratorConfig({command: [${JSON.stringify(exitThree)}]}, 's.json'), projectDir: ${JSON.stringify(root)}, runtimeDir: ${JSON.stringify(tmp)}, ytarchiveUrl: null, log: () => {}});
+const blockedGen = createScoreGenerator({config: validateScoreGeneratorConfig({command: [${JSON.stringify(fakeCmd)}]}, 's.json'), projectDir: ${JSON.stringify(root)}, runtimeDir: ${JSON.stringify(path.join(blocked, 'sub'))}, ytarchiveUrl: null, log: () => {}});
+Promise.all([
+    exitGen({videoId: 'v3', identity: ident, force: true}).promise,
+    blockedGen({videoId: 'v4', identity: ident, plainLyrics: 'Real line one', force: true}).promise,
+]).then(results => {
+    print(JSON.stringify(results));
+    loop.quit();
+});
+loop.run();
+`);
+        const {stdout: failOut} = await execFileAsync('gjs', ['-m', failDriver], {timeout: 10_000});
+        const [exited, unwritable] = JSON.parse(failOut);
+        assert.equal(exited.ok, false);
+        assert.match(exited.error, /exited with status 3/u);
+        assert.equal(unwritable.ok, false, 'a lyrics file that cannot be written fails the run');
+        assert.ok(unwritable.error);
     } finally {
         fs.rmSync(tmp, {recursive: true, force: true});
     }

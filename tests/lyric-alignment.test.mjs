@@ -34,7 +34,8 @@ print(json.dumps([gs._romanize_lyric_word(w, alphabet) for w in ["Café", "Don�
 });
 
 // A made-up emission at 50 frames a second: blank everywhere, except one frame
-// per letter where that letter is certain. Each word's letters start at a set time.
+// per letter where that letter is certain (or has the given log-probability).
+// Each word's letters start at a set time.
 const EMISSION = `
 import torch
 from torchaudio.pipelines import MMS_FA as bundle
@@ -43,11 +44,11 @@ spf = 0.02
 args = json.loads(sys.stdin.read())
 em = torch.full((int(args["seconds"] / spf), len(d)), -12.0)
 em[:, 0] = 0.0
-for start, word in args["sung"]:
+for start, word, *clarity in args["sung"]:
     for i, ch in enumerate(word):
         f = round(start / spf) + 2 * i
         em[f, 0] = -12.0
-        em[f, d[ch]] = 0.0
+        em[f, d[ch]] = clarity[0] if clarity else 0.0
 words, unaligned = gs._align_lines_to_emission(em, spf, args["lines"], d)
 print(json.dumps({"words": words, "unaligned": unaligned}))
 `;
@@ -70,12 +71,55 @@ test('each lyric line is aligned inside its own window, and a line in another sc
     assert.ok(out.words.every(w => w.score >= 0.75), JSON.stringify(out.words.map(w => w.score)));
 });
 
-test('Whisper words fill only the lines the aligner could not read', {skip: needsVenv}, async () => {
+test('lines sharing a time are one passage, no audio is used twice, and punctuation lines are not counted aligned', {skip: needsVenv}, async () => {
+    const lines = [
+        {time: 1.0, text: 'Down the'},
+        {time: 1.0, text: 'road'},
+        {time: 1.9, text: '---'},
+        {time: 1.9, text: 'road'},
+    ];
+    // "road" is sung at 2.0 s and again, less clearly, at 3.0 s. The second
+    // "road" line's time falls before the first "road" ends: it must not take
+    // that audio again, though it is the clearer match.
+    const sung = [[1.2, 'down'], [1.6, 'the'], [2.0, 'road'], [3.0, 'road', -1.0]];
+    const out = await runPython(EMISSION, JSON.stringify({seconds: 6, lines, sung}));
+    assert.deepEqual(out.unaligned, {2: 'no letters'});
+    assert.deepEqual(out.words.map(w => w.word), ['Down', 'the', 'road', 'road']);
+    const starts = out.words.map(w => w.start);
+    [1.2, 1.6, 2.0, 3.0].forEach((want, i) => assert.ok(Math.abs(starts[i] - want) <= 0.04, `word ${i} at ${starts[i]}, sung at ${want}`));
+});
+
+test('the emission is chunked on whole 20 ms frames, so frame k is at k * 20 ms anywhere in the song', {skip: needsVenv}, async () => {
     const out = await runPython(`
-lines = [{"time": 1.0, "text": "Down the road"}, {"time": 4.0, "text": "夜の道"}, {"time": 6.0, "text": "Down again"}]
+import torch
+class Fake:
+    # Each frame carries the song sample it starts at, as wav2vec2 frames it.
+    def __call__(self, w):
+        n = w.shape[1]
+        frames = (n - gs.ALIGN_RECEPTIVE_SAMPLES) // gs.ALIGN_FRAME_SAMPLES + 1
+        first = w[0, 0].item()
+        return torch.tensor([[[first + j * gs.ALIGN_FRAME_SAMPLES] for j in range(frames)]], dtype=torch.float64), None
+song = torch.arange(16000 * 75, dtype=torch.float64).unsqueeze(0)  # 75 s: three chunks
+em = gs._ctc_emission(Fake(), song, "cpu", 16000)
+starts = em[:, 0].tolist()
+try:
+    gs._ctc_emission(Fake(), song[:, :8000], "cpu", 16000)
+    short = "accepted"
+except RuntimeError as exc:
+    short = str(exc)
+print(json.dumps({"frames": len(starts), "drift": max(abs(s - 320 * k) for k, s in enumerate(starts)), "short": short}))
+`);
+    assert.equal(out.drift, 0);
+    assert.ok(out.frames >= 75 * 50 - 1 && out.frames <= 75 * 50, `${out.frames} frames for 75 s`);
+    assert.match(out.short, /too short to align/u);
+});
+
+test('Whisper words fill only the lines in another script', {skip: needsVenv}, async () => {
+    const out = await runPython(`
+lines = [{"time": 1.0, "text": "Down the road"}, {"time": 4.0, "text": "夜の道"}, {"time": 6.0, "text": "Down again"}, {"time": 8.0, "text": "And home"}]
 aligned = [{"start": 1.2, "end": 1.4, "word": "Down"}, {"start": 6.3, "end": 6.6, "word": "Down"}]
-whisper = [{"start": 1.1, "end": 1.3, "word": "down"}, {"start": 4.2, "end": 4.5, "word": "夜の"}, {"start": 6.1, "end": 6.2, "word": "x"}]
-print(json.dumps(gs._lyric_line_words(lines, aligned, {1: "other script"}, whisper)))
+whisper = [{"start": 1.1, "end": 1.3, "word": "down"}, {"start": 4.2, "end": 4.5, "word": "夜の"}, {"start": 6.1, "end": 6.2, "word": "x"}, {"start": 8.2, "end": 8.4, "word": "and"}]
+print(json.dumps(gs._lyric_line_words(lines, aligned, {1: "other script", 3: "window too short"}, whisper)))
 `);
     assert.deepEqual(out.map(w => [w.start, w.word]), [[1.2, 'Down'], [4.2, '夜の'], [6.3, 'Down']]);
 });
@@ -92,6 +136,8 @@ test('a lyrics file that breaks the hand-off shape is refused', {skip: needsVenv
         good: write('good.json', {prompt: `  ${'x'.repeat(1300)}  `, lines: [{time: 1, text: 'One'}, {time: 2, text: '  '}, {time: 3, text: 'Two'}]}),
         unordered: write('unordered.json', {prompt: '', lines: [{time: 3, text: 'Two'}, {time: 1, text: 'One'}]}),
         textTime: write('text-time.json', {prompt: '', lines: [{time: '1', text: 'One'}]}),
+        boolTime: write('bool-time.json', {prompt: '', lines: [{time: true, text: 'One'}]}),
+        nanTime: write('nan-time.json', '{"prompt": "", "lines": [{"time": NaN, "text": "One"}]}'),
         noLines: write('no-lines.json', {prompt: ''}),
         notJson: write('not-json.json', 'One\nTwo'),
     };
@@ -109,6 +155,8 @@ print(json.dumps(result))
     assert.deepEqual(out.good, {promptLength: 1200, lines: [{time: 1, text: 'One'}, {time: 3, text: 'Two'}]});
     assert.deepEqual(out.unordered, {error: 'ValueError'});
     assert.deepEqual(out.textTime, {error: 'ValueError'});
+    assert.deepEqual(out.boolTime, {error: 'ValueError'});
+    assert.deepEqual(out.nanTime, {error: 'ValueError'});
     assert.deepEqual(out.noLines, {error: 'KeyError'});
     assert.deepEqual(out.notJson, {error: 'JSONDecodeError'});
 });

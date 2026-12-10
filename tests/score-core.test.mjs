@@ -183,6 +183,30 @@ test('the extractor gets the synced reference lines on the video clock, so it ca
     ]);
 });
 
+test('a generator that throws instead of failing through its promise does not leave scoring busy', async () => {
+    let calls = 0;
+    const h = makeHarness({
+        scoreEnabled: false,
+        generateScore: () => {
+            calls++;
+            if (calls === 1)
+                throw new Error('could not write the lyrics file');
+            return {promise: Promise.resolve(structuredClone(SAMPLE_SCORE)), cancel: () => {}};
+        },
+    });
+    h.report(10.5, true);
+    await h.flush();
+    h.core.command({op: 'generateScore', force: true});
+    await h.flush();
+    assert.equal(h.saved.scores.get('grace001').status, 'error');
+    assert.equal(h.saved.scores.get('grace001').error, 'could not write the lyrics file');
+    h.core.command({op: 'generateScore', force: true});
+    await h.flush();
+    await h.flush();
+    assert.equal(calls, 2, 'a second run starts');
+    assert.equal(h.saved.scores.get('grace001').status, 'ready');
+});
+
 test('scoreEnabled=true auto-extracts melody + chords, emits ScoreChanged cleanly, and supports non-destructive edits + HQ refine', async () => {
     const qualities = [];
     const stages = [];

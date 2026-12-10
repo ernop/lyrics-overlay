@@ -95,15 +95,19 @@ export function createScoreGenerator({config, projectDir, runtimeDir = null, yta
         let lyricsPath = '';
         let proc = null;
 
+        // The lyrics file holds a song's full lyrics: a delete that fails for
+        // any reason but "already gone" is logged, never assumed done.
         const cleanupLyrics = () => {
             if (!lyricsPath)
                 return;
-            try {
-                Gio.File.new_for_path(lyricsPath).delete(null);
-            } catch {
-                // Already removed or never created.
-            }
+            const path = lyricsPath;
             lyricsPath = '';
+            try {
+                Gio.File.new_for_path(path).delete(null);
+            } catch (error) {
+                if (!error.matches?.(Gio.IOErrorEnum, Gio.IOErrorEnum.NOT_FOUND))
+                    log(`score generator could not delete the lyrics file for ${videoId}: ${error.message}`);
+            }
         };
 
         const argv = config.command.map((part, idx) => (idx <= 1 ? resolvePath(projectDir, part) : part));
@@ -127,21 +131,6 @@ export function createScoreGenerator({config, projectDir, runtimeDir = null, yta
             argv.push('--gpu-gate-json', JSON.stringify(gate));
         }
 
-        // The reference lyrics: plain text prompts Whisper; synced lines (on
-        // the video's clock) are aligned word by word to the lead vocal.
-        const promptText = String(plainLyrics ?? '').trim();
-        if (promptText || lyricLines.length) {
-            GLib.mkdir_with_parents(lyricsDir, 0o700);
-            lyricsPath = GLib.build_filenamev([lyricsDir, `score-lyrics-${videoId}-${++runSeq}.json`]);
-            GLib.file_set_contents_full(
-                lyricsPath,
-                encoder.encode(JSON.stringify({prompt: promptText.slice(0, 1200), lines: lyricLines})),
-                GLib.FileSetContentsFlags.CONSISTENT,
-                0o600,
-            );
-            argv.push('--lyrics-file', lyricsPath);
-        }
-
         const launcher = new Gio.SubprocessLauncher({
             flags: Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE,
         });
@@ -150,6 +139,24 @@ export function createScoreGenerator({config, projectDir, runtimeDir = null, yta
 
         const promise = (async () => {
             try {
+                // The reference lyrics: plain text prompts Whisper; synced lines
+                // (on the video's clock) are aligned word by word to the lead
+                // vocal. Written inside the promise, so a failed write ends the
+                // run like any other failure.
+                const promptText = String(plainLyrics ?? '').trim();
+                if (promptText || lyricLines.length) {
+                    GLib.mkdir_with_parents(lyricsDir, 0o700);
+                    lyricsPath = GLib.build_filenamev([lyricsDir, `score-lyrics-${videoId}-${++runSeq}.json`]);
+                    GLib.file_set_contents_full(
+                        lyricsPath,
+                        encoder.encode(JSON.stringify({prompt: promptText.slice(0, 1200), lines: lyricLines})),
+                        GLib.FileSetContentsFlags.CONSISTENT,
+                        0o600,
+                    );
+                    argv.push('--lyrics-file', lyricsPath);
+                }
+                if (cancelled)
+                    return {ok: false, cancelled: true, error: 'cancelled'};
                 proc = launcher.spawnv(argv);
                 const stdoutPipe = proc.get_stdout_pipe();
                 const stderrPipe = proc.get_stderr_pipe();
@@ -218,6 +225,9 @@ export function createScoreGenerator({config, projectDir, runtimeDir = null, yta
                         error: String(payload.error || 'melody extraction failed'),
                     };
                 }
+                // A result is trusted only from an extractor that finished cleanly.
+                if (!exitOk)
+                    return {ok: false, error: `score extractor exited with status ${proc.get_exit_status()} after its result`};
                 return payload;
             } catch (error) {
                 if (cancelled)

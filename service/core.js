@@ -1808,23 +1808,7 @@ export class LyricsCore {
             handle: null,
         };
         this._scoring = job;
-        const handle = this._deps.generateScore({
-            videoId,
-            identity,
-            plainLyrics: refPlain,
-            lyricLines: referenceLyricLines(refCandidate, refOffset),
-            force: Boolean(force),
-            freshAudio: Boolean(freshAudio),
-            quality: job.quality,
-            onStage: stage => {
-                if (this._scoring !== job || job.stage === stage)
-                    return;
-                job.stage = stage;
-                this._refresh();
-            },
-        });
-        job.handle = handle;
-        handle.promise.then(result => {
+        const finish = result => {
             if (this._scoring !== job)
                 return;
             this._scoring = null;
@@ -1833,16 +1817,34 @@ export class LyricsCore {
                 quality: job.quality,
                 activateLyrics: job.activateLyrics,
             });
-        }).catch(error => {
-            if (this._scoring !== job)
-                return;
-            this._scoring = null;
-            this._finishScore(videoId, identity, {ok: false, error: error.message}, {
-                elapsedMs: this._deps.clock.now() - startedAt,
+        };
+        let handle;
+        try {
+            handle = this._deps.generateScore({
+                videoId,
+                identity,
+                plainLyrics: refPlain,
+                lyricLines: referenceLyricLines(refCandidate, refOffset),
+                force: Boolean(force),
+                freshAudio: Boolean(freshAudio),
                 quality: job.quality,
-                activateLyrics: job.activateLyrics,
+                onStage: stage => {
+                    if (this._scoring !== job || job.stage === stage)
+                        return;
+                    job.stage = stage;
+                    this._refresh();
+                },
             });
-        });
+        } catch (error) {
+            // The generator reports failures through its promise; one that
+            // throws instead must still end the job, or scoring stays busy.
+            finish({ok: false, error: error.message});
+            return;
+        }
+        job.handle = handle;
+        // Two-argument then: an error thrown while finishing is not caught
+        // here, where the job is already cleared and it would vanish.
+        handle.promise.then(finish, error => finish({ok: false, error: error.message}));
     }
 
     _finishScore(videoId, identity, result, {elapsedMs, quality = 'standard', activateLyrics = false}) {
@@ -1924,10 +1926,13 @@ export class LyricsCore {
 
         const voiceNote = voiceCount >= 2 ? `, ${voiceCount} voices` : '';
         const alignment = result.lyricAlignment;
+        const harmonyNote = Array.isArray(result.harmonyErrors) && result.harmonyErrors.length
+            ? `, second voice failed (${result.harmonyErrors.join('; ')})`
+            : '';
         const alignNote = alignment
             ? `, words aligned in ${alignment.aligned} of ${alignment.lines} lyric lines${Object.entries(alignment.unaligned ?? {}).map(([why, n]) => `, ${n} not (${why})`).join('')}`
             : '';
-        log(`score ${videoId}: ready (${record.quality}), ${record.notes.length} notes${voiceNote}, ${record.chords.length} chords, ${record.bpm} BPM${lyricNote}${alignNote}, ${elapsedMs} ms`);
+        log(`score ${videoId}: ready (${record.quality}), ${record.notes.length} notes${voiceNote}, ${record.chords.length} chords, ${record.bpm} BPM${lyricNote}${alignNote}${harmonyNote}, ${elapsedMs} ms`);
         this._refresh();
     }
 
