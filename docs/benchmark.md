@@ -184,15 +184,16 @@ That was a fault of the test audio, fixed before these numbers.
 
 `shared/lead-sheet-producer.js` on all 60 stored real analysis records:
 every one becomes a valid L3 sheet. Melody usability, medians and songs
-over the provisional limits, raw lead voice → produced melody:
+over the provisional limits, raw lead voice → produced melody (re-run
+after note lengths came from seconds and the grid from both voices):
 
 | Measure | Raw | Produced | Over limit |
 |---------|-----|----------|------------|
 | range | 28 st | 23 st | 43 → 35 |
-| octave leaps | 4.2 % | 0.9 % | 34 → 14 |
+| octave leaps | 4.2 % | 1.0 % | 34 → 15 |
 | leaps over a sixth | 7.6 % | 2.3 % | 28 → 5 |
 | out of key | 16 % | 9.3 % | 39 → 28 |
-| longest phrase | 9.0 s | 9.2 s | 21 → 21 |
+| longest phrase | 9.0 s | 9.1 s | 21 → 23 |
 
 57 songs got straight eighths, 3 eighth triplets. On the 24 held-out
 synthetic songs the produced sheets score the same chords and key as the

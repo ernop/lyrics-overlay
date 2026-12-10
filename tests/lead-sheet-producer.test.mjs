@@ -6,8 +6,9 @@ import {isProducerError, produceLeadSheet} from '../shared/lead-sheet-producer.j
 
 const Q = 24;
 
-// A made-up song: 120 BPM (a beat every 0.5 s), bars every 2 s from 1.0 s,
-// G major. Note starts sit on beats 2, 3, 4, 6 and 8 (1.0, 1.5, 2.0, 3.0, 4.0 s).
+// A made-up song: 120 BPM (a beat every 0.5 s), downbeats every 2 s from
+// 1.0 s, G major. Bar 1 holds the recording's start, so it is the half bar
+// before 1.0 s; the notes start in bar 2 (1.0, 1.5, 2.0, 3.0, 4.0 s).
 function record(overrides = {}) {
     const beats = Array.from({length: 40}, (_, i) => i * 0.5);
     return {
@@ -47,30 +48,47 @@ const options = (extra = {}) => ({
     source: {kind: 'youtube', videoId: 'abcdefghijk'},
     generatedAt: '2026-12-10T00:00:00Z',
     lyricLines: [{time: 0.9, text: 'Down the lantern road'}],
+    scaleSnap: 'soft',
     ...extra,
 });
 
 test('a record with melody and chords becomes a valid L3 sheet on its bar grid', () => {
     const {sheet, report} = produceLeadSheet(record(), options());
     assert.equal(validateLeadSheet(sheet).level, 'L3');
-    assert.deepEqual(sheet.bars[0], {number: 1, startSeconds: 1, endSeconds: 3});
+    assert.deepEqual(sheet.bars.slice(0, 2), [{number: 1, startSeconds: 0, endSeconds: 1}, {number: 2, startSeconds: 1, endSeconds: 3}]);
     assert.deepEqual(sheet.melody.map(n => [n.bar, n.tick, n.durationTicks, n.midi]),
-        [[1, 0, Q, 67], [1, Q, Q, 69], [1, 2 * Q, 2 * Q, 71], [2, 0, 2 * Q, 72], [2, 2 * Q, 6 * Q, 74]]);
+        [[2, 0, Q, 67], [2, Q, Q, 69], [2, 2 * Q, 2 * Q, 71], [3, 0, 2 * Q, 72], [3, 2 * Q, 6 * Q, 74]]);
     assert.deepEqual(sheet.chords.map(c => [c.bar, c.tick, c.root, c.quality]),
-        [[1, 0, 7, 'major'], [2, 0, 0, 'major'], [3, 0, 2, 'dominant7']]);
+        [[2, 0, 7, 'major'], [3, 0, 0, 'major'], [4, 0, 2, 'dominant7']]);
     assert.equal(sheet.tempos[0].quarterNotesPerMinute, 120);
     assert.equal(report.gridTicks, 12);
+    assert.equal(report.introBars, 1);
     // 68.4 is nearest G#4, outside G major, and within the soft snap of A4.
     assert.equal(report.scaleSnapped, 1);
+});
+
+test('bar numbers do not depend on what the bars hold', () => {
+    // Deleting the first note leaves every bar, and a chord override keyed by bar, in place.
+    const edits = {chordOverrides: {'3:0': 'Am'}};
+    const before = produceLeadSheet(record({edits}), options()).sheet;
+    const after = produceLeadSheet(record({edits: {...edits, deletedNoteIds: ['1']}}), options()).sheet;
+    assert.deepEqual(after.bars.slice(0, 4), before.bars.slice(0, 4));
+    assert.deepEqual(after.chords.find(c => c.bar === 3), {bar: 3, tick: 0, root: 9, quality: 'minor', bass: null});
 });
 
 test('lyric words sit on the notes they are sung on, and the line end is kept', () => {
     const {sheet} = produceLeadSheet(record(), options());
     assert.deepEqual(sheet.lyrics.map(l => [l.bar, l.tick, l.text, l.lineEnd]),
-        [[1, 0, 'Down', false], [1, Q, 'the', false], [1, 2 * Q, 'lantern', false], [2, 0, 'road', true]]);
+        [[2, 0, 'Down', false], [2, Q, 'the', false], [2, 2 * Q, 'lantern', false], [3, 0, 'road', true]]);
     // And every lower level is valid too.
     for (const level of ['L2', 'L1'])
         validateLeadSheet(reduceToLevel(sheet, level));
+});
+
+test('without lyric lines the vocal\'s transcribed words are the lyrics', () => {
+    const {sheet} = produceLeadSheet(record(), options({lyricLines: []}));
+    assert.deepEqual(sheet.lyrics.map(l => [l.bar, l.tick, l.text]),
+        [[2, 0, 'Down'], [2, Q, 'the'], [2, 2 * Q, 'lantern'], [3, 0, 'road']]);
 });
 
 test('a word with no note of its own is sung with the word before it', () => {
@@ -84,9 +102,39 @@ test('a word with no note of its own is sung with the word before it', () => {
 test('an isolated octave slip is folded back toward its neighbours', () => {
     const base = record();
     const notes = base.notes.map(n => (n.id === 3 ? {...n, pitch: 83} : n));
-    const {sheet, report} = produceLeadSheet({...base, notes}, options());
+    const {sheet, sources, report} = produceLeadSheet({...base, notes}, options());
     assert.equal(report.octaveFolded, 1);
     assert.equal(sheet.melody[2].midi, 71);
+    // The source pitch is the folded one: a fold is not shown as a scale-snap move.
+    assert.equal(sources['m-3'].pitch, 71);
+});
+
+test('the scale-snap setting decides how far a sung pitch moves into the key', () => {
+    const base = record();
+    const notes = base.notes.map(n => (n.id === 2 ? {...n, pitch: 68} : n));
+    const midiOf = scaleSnap => produceLeadSheet({...base, notes}, options({scaleSnap})).sheet.melody[1].midi;
+    assert.equal(midiOf('soft'), 68);
+    assert.equal(midiOf('strict'), 67);
+    assert.equal(produceLeadSheet(record(), options({scaleSnap: 'off'})).sheet.melody[1].midi, 68);
+});
+
+test('every note keeps its record note, its pitch before snapping and its edit state', () => {
+    const {sources} = produceLeadSheet(record({edits: {noteOverrides: {4: {pitch: 71.8}}}}), options());
+    assert.deepEqual(sources['m-2'], {recordId: '2', pitch: 68.4, startSeconds: 1.5, endSeconds: 1.95, edited: false, added: false});
+    assert.equal(sources['m-4'].edited, true);
+    assert.equal(sources['m-4'].pitch, 71.8);
+});
+
+test('the second vocal line is quantized beside the sheet, on the melody\'s grid', () => {
+    const base = record();
+    const notes = [...base.notes,
+        {id: 7, voice: 2, start: 1.02, end: 1.9, pitch: 62.2},
+        {id: 8, voice: 2, start: 2.0, end: 2.9, pitch: 64}];
+    const {sheet, secondVoice, sources} = produceLeadSheet({...base, notes}, options());
+    assert.equal(sheet.melody.length, 5);
+    assert.deepEqual(secondVoice.map(n => [n.id, n.bar, n.tick, n.durationTicks, n.midi]),
+        [['v-7', 2, 0, 2 * Q, 62], ['v-8', 2, 2 * Q, 2 * Q, 64]]);
+    assert.equal(sources['v-7'].recordId, '7');
 });
 
 test('two notes on one eighth become one, the longer kept', () => {
@@ -95,7 +143,7 @@ test('two notes on one eighth become one, the longer kept', () => {
         .sort((a, b) => a.start - b.start);
     const {sheet, report} = produceLeadSheet({...base, notes}, options());
     assert.equal(report.mergedNotes, 1);
-    assert.equal(sheet.melody.find(n => n.bar === 2 && n.tick === 0).midi, 72);
+    assert.equal(sheet.melody.find(n => n.bar === 3 && n.tick === 0).midi, 72);
 });
 
 test('triplet-feel onsets get an eighth-triplet grid', () => {
@@ -112,7 +160,7 @@ test('no melody gives an L1 sheet with words on the eighth grid', () => {
     const {sheet} = produceLeadSheet(record({notes: []}), options());
     assert.equal(sheet.level, 'L1');
     assert.equal(sheet.accompaniment.length, 0);
-    assert.deepEqual(sheet.lyrics.map(l => [l.bar, l.tick]), [[1, 0], [1, 12 * 2], [1, 48], [2, 0]]);
+    assert.deepEqual(sheet.lyrics.map(l => [l.bar, l.tick]), [[2, 0], [2, Q], [2, 2 * Q], [3, 0]]);
 });
 
 test('the left hand restrikes each chord per bar, inside one hand', () => {
@@ -123,27 +171,24 @@ test('the left hand restrikes each chord per bar, inside one hand', () => {
         assert.ok(event.midis.at(-1) - event.midis[0] <= 12);
         assert.ok(event.tick + event.durationTicks <= 4 * Q, 'ends at its bar line');
     }
-    assert.deepEqual(sheet.accompaniment.find(e => e.bar === 3).midis, [50, 54, 57, 60]);
+    assert.deepEqual(sheet.accompaniment.find(e => e.bar === 4).midis, [50, 54, 57, 60]);
 });
 
-test('chord overrides use the renderer bar numbers; unreadable ones are reported', () => {
-    const edits = {chordOverrides: {'2:0': 'Am7', '1:0': '', '3:2': 'H#9'}};
+test('chord overrides are keyed by sheet bar and quarter notes; unreadable ones are reported', () => {
+    const edits = {chordOverrides: {'3:0': 'Am7', '2:0': '', '4:2': 'H#9', '3:1.5': 'Em', '40:0': 'C', '4:4': 'C', 'x': 'C'}};
     const {sheet, report} = produceLeadSheet(record({edits}), options());
     assert.deepEqual(sheet.chords.map(c => [c.bar, c.tick, c.root, c.quality]),
-        [[2, 0, 9, 'minor7'], [3, 0, 2, 'dominant7']]);
-    assert.deepEqual(report.ignoredChordOverrides, ['3:2']);
+        [[3, 0, 9, 'minor7'], [3, 36, 4, 'minor'], [4, 0, 2, 'dominant7']]);
+    assert.deepEqual(report.ignoredChordOverrides.sort(), ['40:0', '4:2', '4:4', 'x']);
 });
 
 test('intro bars before the first note are kept and counted', () => {
     const base = record();
-    const chords = [{bar: 1, beatInBar: 0, start: 1.0, end: 3.0, root: 7, quality: 'major', symbol: 'G'}, ...base.chords.slice(1)];
     const notes = base.notes.filter(n => n.start >= 3.0);
-    const {sheet, report} = produceLeadSheet({...base, chords, notes, words: []}, options({lyricLines: []}));
-    assert.equal(report.introBars, 1);
-    assert.equal(sheet.melody[0].bar, 2);
-    // The renderer's bar 1 is this sheet's bar 2: an override for it lands there.
-    const edited = produceLeadSheet({...base, chords, notes, words: [], edits: {chordOverrides: {'1:0': 'Em'}}}, options({lyricLines: []}));
-    assert.deepEqual(edited.sheet.chords.find(c => c.bar === 2), {bar: 2, tick: 0, root: 4, quality: 'minor', bass: null});
+    const {sheet, report} = produceLeadSheet({...base, notes, words: []}, options({lyricLines: []}));
+    assert.equal(report.introBars, 2);
+    assert.equal(sheet.melody[0].bar, 3);
+    assert.deepEqual(sheet.chords[0], {bar: 2, tick: 0, root: 7, quality: 'major', bass: null});
 });
 
 test('a modal key override is written as the major or minor key on that root', () => {
@@ -151,10 +196,12 @@ test('a modal key override is written as the major or minor key on that root', (
     assert.deepEqual(sheet.keys[0], {bar: 1, root: 2, type: 'minor'});
 });
 
-test('records it cannot read are refused loudly', () => {
+test('records and options it cannot use are refused loudly', () => {
     assert.throws(() => produceLeadSheet(record({key: null}), options()), error => isProducerError(error) && /no key/u.test(error.message));
     const odd = record();
     odd.chords[0] = {...odd.chords[0], quality: 'sus4'};
     assert.throws(() => produceLeadSheet(odd, options()), /quality "sus4"/u);
     assert.throws(() => produceLeadSheet(record(), options({source: {kind: 'youtube'}})), error => isLeadSheetError(error));
+    assert.throws(() => produceLeadSheet(record(), options({scaleSnap: 'loose'})), /scale snap "loose"/u);
+    assert.throws(() => produceLeadSheet(record(), options({lyricLines: undefined})), /lyric lines must be a list/u);
 });
