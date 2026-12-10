@@ -61,6 +61,9 @@ function busConfig(socketDir, serviceDir) {
   <type>session</type>
   <listen>unix:dir=${socketDir}</listen>
   <auth>EXTERNAL</auth>
+  <!-- The test bus allows everything, so AppArmor has nothing to mediate; asking
+       it fails where /sys is read-only (a sandboxed agent), refusing every call. -->
+  <apparmor mode="disabled"/>
   ${serviceDir ? `<servicedir>${serviceDir}</servicedir>` : ''}
   <policy context="default">
     <allow send_destination="*" eavesdrop="true"/>
