@@ -213,18 +213,26 @@ export function produceLeadSheet(record, {lyricLines, scaleSnap, song, source, g
     // In x/8 meters the tracker beat is an eighth: eighths are the grid, and
     // triplets of an eighth are not a simple lead sheet's rhythm.
     const grid = denominator === 8 ? 1 : chooseGrid(voices.flat().map(note => timeToBeat(note.start) - anchorBeat));
-    report.gridTicks = Math.round(grid * ticksPerBeat);
-    const snap = beat => Math.round(beat / grid) * grid;
+    const gridTicks = Math.round(grid * ticksPerBeat);
+    report.gridTicks = gridTicks;
+    const barTicks = beatsPerBar * ticksPerBeat;
+    // Note and lyric positions are whole ticks from the start of bar 1: a
+    // triplet grid point has no exact binary fraction of a beat, so the same
+    // point reached two ways could differ in its last bit and a note between
+    // them would round to no length at all.
+    const gridSteps = beats => Math.round(beats / grid) * gridTicks;
+    const tickOf = beat => gridSteps(beat - firstBarBeat);
+    const positionOf = tick => ({bar: Math.floor(tick / barTicks) + 1, tick: tick % barTicks});
     const sources = {};
     const [melody, second] = voices.map((notes, v) => {
         const prefix = v === 0 ? 'm-' : 'v-';
         let line = notes.map(note => {
-            const onset = Math.max(firstBarBeat, snap(timeToBeat(note.start)));
+            const onset = Math.max(0, tickOf(timeToBeat(note.start)));
             const length = timeToBeat(note.end) - timeToBeat(note.start);
             const midi = snapPitchToScale(note.pitch, length, score.key, scaleSnap);
             if (midi !== Math.round(note.pitch))
                 report.scaleSnapped++;
-            return {id: `${prefix}${note.id}`, onset, end: onset + Math.max(grid, snap(length)), midi, start: note.start, length, note};
+            return {id: `${prefix}${note.id}`, onset, end: onset + Math.max(gridTicks, gridSteps(length)), midi, start: note.start, length, note};
         }).sort((a, b) => a.onset - b.onset || b.length - a.length);
         line = line.filter((note, i) => {
             const keep = i === 0 || note.onset > line[i - 1].onset;
@@ -235,9 +243,9 @@ export function produceLeadSheet(record, {lyricLines, scaleSnap, song, source, g
         line.forEach((note, i) => {
             const next = line[i + 1];
             // One line: a note ends where the next starts; a gap under one grid step is closed.
-            if (next && (note.end > next.onset || next.onset - note.end < grid))
+            if (next && (note.end > next.onset || next.onset - note.end < gridTicks))
                 note.end = next.onset;
-            note.end = Math.min(note.end, note.onset + 2 * beatsPerBar);
+            note.end = Math.min(note.end, note.onset + 2 * barTicks);
             sources[note.id] = {
                 recordId: String(note.note.id), pitch: note.note.pitch, startSeconds: note.note.start,
                 endSeconds: note.note.end, edited: Boolean(note.note.edited), added: Boolean(note.note.added),
@@ -279,17 +287,17 @@ export function produceLeadSheet(record, {lyricLines, scaleSnap, song, source, g
         heard.forEach((word, k) => {
             if (placedFirst[k] >= 0)
                 return;
-            const beat = snap(timeToBeat(word.start));
-            const held = melody.find(note => note.onset < beat && beat < note.end);
-            if (held && !(cutsByNote.get(held) ?? []).some(cut => cut.beat === beat))
-                cutsByNote.set(held, [...(cutsByNote.get(held) ?? []), {beat, start: word.start}]);
+            const tick = tickOf(timeToBeat(word.start));
+            const held = melody.find(note => note.onset < tick && tick < note.end);
+            if (held && !(cutsByNote.get(held) ?? []).some(cut => cut.tick === tick))
+                cutsByNote.set(held, [...(cutsByNote.get(held) ?? []), {tick, start: word.start}]);
         });
         for (const [held, cuts] of cutsByNote) {
-            cuts.sort((a, b) => a.beat - b.beat);
+            cuts.sort((a, b) => a.tick - b.tick);
             const pieces = cuts.map((cut, i) => ({
-                ...held, id: `${held.id}~${i + 2}`, onset: cut.beat, start: cut.start, end: cuts[i + 1]?.beat ?? held.end,
+                ...held, id: `${held.id}~${i + 2}`, onset: cut.tick, start: cut.start, end: cuts[i + 1]?.tick ?? held.end,
             }));
-            held.end = cuts[0].beat;
+            held.end = cuts[0].tick;
             melody.splice(melody.indexOf(held) + 1, 0, ...pieces);
             for (const piece of pieces)
                 sources[piece.id] = sources[held.id];
@@ -307,7 +315,7 @@ export function produceLeadSheet(record, {lyricLines, scaleSnap, song, source, g
     }
 
     // Bars: from the recording's start to the bar holding the last chord, note or word.
-    const contentEnds = [...melody, ...second].map(n => n.end).concat(words.map(w => timeToBeat(w.start) + 1));
+    const contentEnds = [...melody, ...second].map(n => firstBarBeat + n.end / ticksPerBeat).concat(words.map(w => timeToBeat(w.start) + 1));
     if (chordBeats.length)
         contentEnds.push(chordBeats.at(-1).beat + 1);
     if (!contentEnds.length)
@@ -315,7 +323,7 @@ export function produceLeadSheet(record, {lyricLines, scaleSnap, song, source, g
     const lastBarBeat = alignDown(Math.max(...contentEnds) - 0.1);
     const barCount = Math.round((lastBarBeat - firstBarBeat) / beatsPerBar) + 1;
     if (melody.length)
-        report.introBars = Math.round((alignDown(melody[0].onset) - firstBarBeat) / beatsPerBar);
+        report.introBars = Math.floor(melody[0].onset / barTicks);
     const bars = [];
     for (let k = 0; k < barCount; k++) {
         const startBeat = firstBarBeat + k * beatsPerBar;
@@ -371,7 +379,7 @@ export function produceLeadSheet(record, {lyricLines, scaleSnap, song, source, g
     }
 
     const notesOut = line => line.map(note => ({
-        id: note.id, ...position(note.onset), durationTicks: absTicks(note.end) - absTicks(note.onset), midi: note.midi,
+        id: note.id, ...positionOf(note.onset), durationTicks: note.end - note.onset, midi: note.midi,
     }));
     const melodyOut = notesOut(melody);
 
@@ -421,28 +429,28 @@ export function produceLeadSheet(record, {lyricLines, scaleSnap, song, source, g
             report.unplacedWords++;
             return;
         }
-        let beat = null;
+        let tick = null;
         if (!melody.length)
-            beat = Math.max(firstBarBeat, Math.round(timeToBeat(word.start) * 2) / 2);
+            tick = Math.max(0, Math.round((timeToBeat(word.start) - firstBarBeat) * 2) * (ticksPerBeat / 2));
         else if (noteOf[wi] >= 0)
-            beat = melody[noteOf[wi]].onset;
+            tick = melody[noteOf[wi]].onset;
         else
             report.unplacedWords++;
-        if (beat === null) {
+        if (tick === null) {
             if (placed.length)
                 placed.at(-1).parts.push(word);
             else
                 carried = [...(carried ?? []), word];
             return;
         }
-        placed.push({beat, parts: [...(carried ?? []), word]});
+        placed.push({tick, parts: [...(carried ?? []), word]});
         carried = null;
     });
-    placed.sort((a, b) => a.beat - b.beat);
+    placed.sort((a, b) => a.tick - b.tick);
     const lyricsOut = [];
     for (const entry of placed) {
         const prev = lyricsOut.at(-1);
-        const parts = prev && prev.beat === entry.beat ? [...prev.parts, ...entry.parts] : entry.parts;
+        const parts = prev && prev.tick === entry.tick ? [...prev.parts, ...entry.parts] : entry.parts;
         const kept = [];
         for (const part of parts) {
             if ([...kept, part].map(w => w.text).join(' ').length > MAX_SYLLABLE_TEXT)
@@ -450,10 +458,10 @@ export function produceLeadSheet(record, {lyricLines, scaleSnap, song, source, g
             else
                 kept.push(part);
         }
-        if (prev && prev.beat === entry.beat)
+        if (prev && prev.tick === entry.tick)
             prev.parts = kept;
         else
-            lyricsOut.push({beat: entry.beat, parts: kept});
+            lyricsOut.push({tick: entry.tick, parts: kept});
     }
 
     // L3 left hand: each chord, re-struck at every bar line it crosses.
@@ -494,7 +502,7 @@ export function produceLeadSheet(record, {lyricLines, scaleSnap, song, source, g
         sections: [],
         chords: chords.map(chord => ({...position(chord.beat), root: chord.root, quality: chord.quality, bass: chord.bass})),
         lyrics: lyricsOut.map(entry => ({
-            ...position(entry.beat),
+            ...positionOf(entry.tick),
             text: entry.parts.map(w => w.text).join(' '),
             hyphenToNext: false,
             lineEnd: entry.parts.some(w => w.lineEnd),

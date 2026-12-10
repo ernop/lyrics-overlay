@@ -187,7 +187,12 @@ Tests: `tests/lead-sheet-producer.test.mjs`.
   both voices) exceeds triplet-grid error by 15 % (x/8 meters always
   straight eighths); two notes on one grid point
   keep the longer; each note ends where the next begins (gaps under one
-  grid step close) and lasts at most two bars.
+  grid step close) and lasts at most two bars. The producer keeps note
+  and lyric positions as whole ticks from the start of bar 1 throughout:
+  a triplet point is no exact binary fraction of a beat, and positions
+  once kept as float beats let a note split 1 ulp before its end round
+  to no length. A start exactly halfway between two grid points rounds
+  up, counted from bar 1.
 - **Chords:** each detected chord on its nearest beat, qualities `major`,
   `minor`, `7`, `m7` → `major`, `minor`, `dominant7`, `minor7`;
   consecutive repeats merge; a chord sounds until the next one (no

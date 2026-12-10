@@ -10,7 +10,7 @@ const Q = 24;
 // 1.0 s, G major. Bar 1 holds the recording's start, so it is the half bar
 // before 1.0 s; the notes start in bar 2 (1.0, 1.5, 2.0, 3.0, 4.0 s).
 function record(overrides = {}) {
-    const beats = Array.from({length: 40}, (_, i) => i * 0.5);
+    const beats = Array.from({length: 120}, (_, i) => i * 0.5);
     return {
         ok: true,
         version: 2,
@@ -186,6 +186,41 @@ test('triplet-feel onsets get an eighth-triplet grid', () => {
     const {sheet, report} = produceLeadSheet({...base, notes, words: []}, options({lyricLines: []}));
     assert.equal(report.gridTicks, 8);
     assert.deepEqual(sheet.melody.map(n => n.tick), [0, 8, 16, 24, 32, 40]);
+});
+
+// Seeded made-up swung songs: notes on eighth triplets of several lengths
+// and words sung at triplet points, many inside held notes, so notes get
+// split on the grid. Every produced sheet must be valid: a triplet point
+// has no exact binary fraction of a beat, and positions once computed two
+// ways left a split piece of no length (a real song, 2026-12-10).
+test('swung songs with words inside held notes always give valid sheets', () => {
+    const base = record();
+    let seed = 0;
+    const random = () => {
+        seed = (seed * 1103515245 + 12345) % 2147483648;
+        return seed / 2147483648;
+    };
+    for (let song = 1; song <= 300; song++) {
+        seed = song;
+        const notes = [];
+        const ends = [];
+        for (let step = 0; step < 90;) {
+            const steps = 1 + Math.floor(random() * 6);
+            const start = 1.0 + (step / 3) * 0.5 + (random() - 0.5) * 0.04;
+            notes.push({id: notes.length + 1, start, end: start + (steps / 3) * 0.5 - 0.02, pitch: 60 + Math.floor(random() * 12), beat: 0, durBeats: 1, bar: 1});
+            ends.push(step + steps);
+            // Rests after some notes, so a note keeps its own end.
+            step += steps + (random() < 0.5 ? 2 + Math.floor(random() * 3) : 0);
+        }
+        // Words at random triplet points and at note ends.
+        const at = Array.from({length: 30}, () => (random() < 0.5 ? ends[Math.floor(random() * ends.length)] : Math.floor(random() * 90)));
+        const words = at.map((step, i) => {
+            const start = 1.0 + (step / 3) * 0.5 + (random() - 0.5) * 0.04;
+            return {start, end: start + 0.1, word: `w${i}`};
+        }).sort((a, b) => a.start - b.start);
+        const {report} = produceLeadSheet({...base, notes, words}, options({lyricLines: []}));
+        assert.equal(report.gridTicks, 8, `song ${song} on the triplet grid`);
+    }
 });
 
 test('no melody gives an L1 sheet with words on the eighth grid', () => {
