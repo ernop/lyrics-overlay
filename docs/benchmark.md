@@ -130,18 +130,50 @@ numbers are an upper bound for bars and chords.
 | chord segmentation | 94 % (under 6 %) |
 | key | 0.78 (9 same, 1 relative, 2 other) |
 
-What the errors are, for the chord-extraction work:
+What the errors were (first run), and what changed:
 
-- **Sevenths become triads.** The detector has no minor-seventh template,
-  and its dominant-seventh template carries a penalty, so `m7` reads as
-  `m` and most `7` chords as major.
-- **Mid-bar changes are missed** (under-segmentation up to 25 % on
-  songs with half-bar changes): the change penalty inside a bar is
-  higher than on a bar line.
+- **Sevenths became triads**: no minor-seventh template, and a penalty on
+  the dominant-seventh one.
+- **Mid-bar changes were missed** (under-segmentation up to 25 %). The
+  cause was not the change penalty (lowering it changed nothing): a
+  melody note held across the change outweighed the decaying chord tones
+  in the treble chroma.
 - **Minor keys read as the major key a whole tone below** (D minor as C
-  major) in progressions that lean on the flat-seventh chord, with small
-  key margins (under 0.09).
+  major) in loops like i–♭VII–♭VI–♭VII, where ♭VII sounds more than the
+  tonic; key margins under 0.09. Not changed: the usual tie-breakers
+  (first chord, last chord, bass histogram) either match this
+  generator's habits (every progression starts on the tonic and loops
+  without a final cadence) or cannot be checked here. It needs
+  real-song labels.
 - The melody is not scored here (see above).
+
+### Chord decoding changes (2026-12-10)
+
+`_detect_chords` in `service/generate-score.py` now decodes triads with
+a **bass-chroma root vote** (55–260 Hz, weight 0.3: the bass rarely
+carries a held melody note) and then adds a **seventh per chord span**
+only when that pitch class reaches a share of the triad tones' energy
+(0.25 for `7` on a major triad, 0.40 for `m7` on a minor one, whose own
+overtones already sound its flat seventh). Major sevenths are not
+detected: the fifth's overtones land on that pitch class, and the
+synthetic songs could not separate them. The analysis record's chord
+qualities are now `major`, `minor`, `7` and `m7`.
+
+Developed on seeds 1–12 and checked on 24 held-out songs (seeds 13–36),
+same beats, means:
+
+| Score | Seeds 1–12 old → new | Held-out old → new |
+|-------|----------------------|--------------------|
+| root / majmin | 0.93 → 0.97 | 0.84 → 0.94 |
+| exact | 0.86 → 0.94 | 0.74 → 0.90 |
+| segmentation | 0.94 → 0.96 | 0.88 → 0.96 |
+| key | 0.78 → 0.78 | 0.79 → 0.79 |
+
+One held-out song lost 3 points (1.00 → 0.97); none lost more.
+`tests/score-chords.test.mjs` runs the chord stage on rendered songs and
+fails without either change (it needs `.venv-score` and says so when
+skipped). These numbers come from synthetic piano audio: the thresholds
+may need adjusting once real-song references exist.
 
 A first run scored chords near 65 %: the renderer left the chord root out
 of the piano voicing and put the bass under the detector's 65 Hz floor.

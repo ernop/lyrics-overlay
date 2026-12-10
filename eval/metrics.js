@@ -76,7 +76,7 @@ export function leadSheetView(raw) {
     return {downbeats, start: bars[0].startSeconds, end, chords, melody, keys};
 }
 
-const ANALYSIS_QUALITIES = Object.freeze({major: 'major', minor: 'minor', '7': 'dominant7'});
+const ANALYSIS_QUALITIES = Object.freeze({major: 'major', minor: 'minor', '7': 'dominant7', 'm7': 'minor7', 'maj7': 'major7'});
 
 /**
  * Timeline view of the extractor's analysis record (generate-score.py, version 2):

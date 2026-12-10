@@ -1173,6 +1173,119 @@ def _chord_root_name(pc: int, key: dict) -> str:
     return (_FLAT_NAMES if use_flats else _SHARP_NAMES)[pc % 12]
 
 
+# Chord decoding (tuned on the synthetic benchmark, docs/benchmark.md): the
+# triad sequence is decoded first, then each chord span gains a seventh only
+# when that pitch class is clearly present in its averaged chroma.
+_CHORD_BARLINE_CHANGE_PENALTY = 0.09
+_CHORD_MIDBAR_CHANGE_PENALTY = 0.17
+_CHORD_DIATONIC_PRIOR = 0.05
+# The bass votes for the root: a held melody note can outweigh decaying
+# chord tones in the treble chroma, but rarely sits in the bass.
+_CHORD_BASS_ROOT_WEIGHT = 0.3
+_CHORD_SILENCE_RMS = 0.004
+_TRIADS = (
+    ("major", "", (0, 4, 7), (1.0, 0.85, 0.90)),
+    ("minor", "m", (0, 3, 7), (1.0, 0.85, 0.90)),
+)
+# Sevenths a triad may extend to: (quality, symbol suffix, interval, minimum
+# energy of that pitch class relative to the triad tones' mean). A minor
+# triad's own overtones already put some energy on its flat seventh, so m7
+# needs more. Major sevenths are not detected: the fifth's overtones land on
+# that pitch class, and the synthetic songs could not separate them.
+_SEVENTHS = {
+    "major": (("7", "7", 10, 0.25),),
+    "minor": (("m7", "m7", 10, 0.40),),
+}
+
+
+def _chord_slots(downbeats: list[float], meter: list[int]) -> list[tuple[int, float, float, float]]:
+    """(bar, beatInBar, start, end) per chord slot: half bars in 4/4 and 6/8, whole bars otherwise."""
+    beats_per_bar = meter[0] if meter else 4
+    slots_per_bar = 2 if beats_per_bar in (4, 6) else 1
+    slot_beats = beats_per_bar / slots_per_bar
+    slots: list[tuple[int, float, float, float]] = []
+    for bar_idx in range(len(downbeats) - 1):
+        bar_start = downbeats[bar_idx]
+        bar_end = downbeats[bar_idx + 1]
+        if bar_end <= bar_start + 0.25:
+            continue
+        for s_idx in range(slots_per_bar):
+            t0 = bar_start + (bar_end - bar_start) * (s_idx / slots_per_bar)
+            t1 = bar_start + (bar_end - bar_start) * ((s_idx + 1) / slots_per_bar)
+            slots.append((bar_idx + 1, s_idx * slot_beats, t0, t1))
+    return slots
+
+
+def _band_chroma_setup(sr: int, win: int, lo_hz: float, hi_hz: float, tuning_semitones: float):
+    import numpy as np
+
+    freqs = np.fft.rfftfreq(win, d=1.0 / sr)
+    bins = np.nonzero((freqs >= lo_hz) & (freqs <= hi_hz))[0]
+    midis = 69.0 + 12.0 * np.log2(freqs[bins] / 440.0) - tuning_semitones
+    nearest = np.round(midis).astype(np.int64)
+    return bins, np.mod(nearest, 12), np.cos(np.pi * (midis - nearest)) ** 2
+
+
+def _band_chroma(seg, win: int, hop: int, setup) -> "object":
+    """Summed chroma of one band over half-overlapping frames; zero-pads a short segment."""
+    import numpy as np
+
+    bins, pcs, weights = setup
+    hann = np.hanning(win).astype(np.float32)
+    chroma = np.zeros(12, dtype=np.float64)
+    if seg.size < win:
+        padded = np.zeros(win, dtype=np.float32)
+        padded[: seg.size] = seg
+        np.add.at(chroma, pcs, weights * np.abs(np.fft.rfft(padded * hann))[bins])
+        return chroma
+    for pos in range(0, seg.size - win + 1, hop):
+        np.add.at(chroma, pcs, weights * np.abs(np.fft.rfft(seg[pos : pos + win] * hann))[bins])
+    return chroma
+
+
+def _slot_chromas(samples, sr: int, slots: list, tuning_semitones: float):
+    """Per slot: unit-length treble chroma (65-1600 Hz), unit-length bass chroma
+    (55-260 Hz, longer window for semitone resolution down low) and RMS energy.
+    Silent slots have zero chromas."""
+    import numpy as np
+
+    treble_win, bass_win = 4096, 8192
+    treble = _band_chroma_setup(sr, treble_win, 65.0, 1600.0, tuning_semitones)
+    bass = _band_chroma_setup(sr, bass_win, 55.0, 260.0, tuning_semitones)
+    chromas = np.zeros((len(slots), 12), dtype=np.float64)
+    bass_chromas = np.zeros((len(slots), 12), dtype=np.float64)
+    energies = np.zeros(len(slots), dtype=np.float64)
+    for i, (_bar, _beat, t0, t1) in enumerate(slots):
+        s0 = max(0, int(t0 * sr))
+        s1 = min(samples.size, int(t1 * sr))
+        if s1 - s0 < 512:
+            continue
+        seg = samples[s0:s1]
+        energies[i] = float(np.sqrt(np.mean(seg * seg)))
+        if energies[i] < _CHORD_SILENCE_RMS:
+            continue
+        for out, win, setup in ((chromas, treble_win, treble), (bass_chromas, bass_win, bass)):
+            chroma = _band_chroma(seg, win, 2048, setup)
+            norm = float(np.linalg.norm(chroma))
+            if norm > 1e-6:
+                out[i] = chroma / norm
+    return chromas, bass_chromas, energies
+
+
+def _seventh_for(chroma, root: int, triad: str) -> tuple[str, str] | None:
+    """The seventh whose pitch class reaches its threshold relative to the triad tones' mean energy."""
+    tones = next(t[2] for t in _TRIADS if t[0] == triad)
+    triad_mean = sum(float(chroma[(root + iv) % 12]) for iv in tones) / len(tones)
+    if triad_mean <= 0:
+        return None
+    best = None
+    for quality, suffix, iv, threshold in _SEVENTHS[triad]:
+        ratio = float(chroma[(root + iv) % 12]) / triad_mean
+        if ratio >= threshold and (best is None or ratio > best[0]):
+            best = (ratio, quality, suffix)
+    return (best[1], best[2]) if best else None
+
+
 def _detect_chords(
     mix_wav: Path,
     env: dict[str, str],
@@ -1187,151 +1300,81 @@ def _detect_chords(
 
     if len(downbeats) < 2:
         return []
-
     sr = 11025
-    win = 4096
     samples = _decode_mono_float32(mix_wav, env, sr)
-    if samples.size < win:
+    slots = _chord_slots(downbeats, meter)
+    if samples.size < 4096 or not slots:
         return []
+    chromas, bass_chromas, energies = _slot_chromas(samples, sr, slots, tuning_semitones)
 
-    beats_per_bar = meter[0] if meter else 4
-    # Evaluate chords per bar (3/4, 2/4) or half-bar (4/4, 6/8) for clean lead-sheet rhythm.
-    slots_per_bar = 2 if beats_per_bar in (4, 6) else 1
-    slot_beats = beats_per_bar / slots_per_bar
-
-    segments: list[tuple[int, float, float, float]] = []
-    for bar_idx in range(len(downbeats) - 1):
-        bar_start = downbeats[bar_idx]
-        bar_end = downbeats[bar_idx + 1]
-        if bar_end <= bar_start + 0.25:
-            continue
-        for s_idx in range(slots_per_bar):
-            t0 = bar_start + (bar_end - bar_start) * (s_idx / slots_per_bar)
-            t1 = bar_start + (bar_end - bar_start) * ((s_idx + 1) / slots_per_bar)
-            segments.append((bar_idx + 1, s_idx * slot_beats, t0, t1))
-
-    if not segments:
-        return []
-
-    hann = np.hanning(win).astype(np.float32)
-    freqs = np.fft.rfftfreq(win, d=1.0 / sr)
-    mask = (freqs >= 65.0) & (freqs <= 1600.0)
-    bins = np.nonzero(mask)[0]
-    midis = 69.0 + 12.0 * np.log2(freqs[bins] / 440.0) - tuning_semitones
-    nearest = np.round(midis).astype(np.int64)
-    pcs = np.mod(nearest, 12)
-    weights = np.cos(np.pi * (midis - nearest)) ** 2
-
-    # Build 24 triad templates (12 major + 12 minor) plus 12 dominant-7th templates.
-    qualities = [
-        ("major", "", [0, 4, 7], [1.0, 0.85, 0.90]),
-        ("minor", "m", [0, 3, 7], [1.0, 0.85, 0.90]),
-        ("7", "7", [0, 4, 7, 10], [1.0, 0.80, 0.82, 0.65]),
-    ]
     key_root = int(key.get("root", 0))
-    scale_pcs = (
-        {(key_root + s) % 12 for s in (0, 2, 4, 5, 7, 9, 11)}
-        if key.get("type") == "major"
-        else {(key_root + s) % 12 for s in (0, 2, 3, 5, 7, 8, 10)}
-    )
-
+    steps = (0, 2, 4, 5, 7, 9, 11) if key.get("type") == "major" else (0, 2, 3, 5, 7, 8, 10)
+    scale_pcs = {(key_root + s) % 12 for s in steps}
     templates = []
     meta = []
     for root in range(12):
-        for q_name, q_suffix, ivs, wts in qualities:
+        for q_name, q_suffix, ivs, wts in _TRIADS:
             vec = np.zeros(12, dtype=np.float64)
             for iv, wt in zip(ivs, wts):
                 vec[(root + iv) % 12] = wt
-            vec /= np.linalg.norm(vec)
-            diatonic = all(((root + iv) % 12) in scale_pcs for iv in ivs[:3])
-            prior = 0.05 if diatonic else 0.0
-            if q_name == "7":
-                # Prefer triads unless dominant 7th stands out clearly.
-                prior -= 0.045
-            templates.append(vec)
-            meta.append((root, q_name, f"{_chord_root_name(root, key)}{q_suffix}", prior))
+            templates.append(vec / np.linalg.norm(vec))
+            diatonic = all(((root + iv) % 12) in scale_pcs for iv in ivs)
+            meta.append((root, q_name, q_suffix, _CHORD_DIATONIC_PRIOR if diatonic else 0.0))
+    roots = np.asarray([m[0] for m in meta])
+    scores = (
+        chromas @ np.asarray(templates).T
+        + np.asarray([m[3] for m in meta])
+        + _CHORD_BASS_ROOT_WEIGHT * bass_chromas[:, roots]
+    )
+    scores[energies < _CHORD_SILENCE_RMS] = 0.0
 
-    T = np.asarray(templates, dtype=np.float64)  # (C, 12)
-    priors = np.asarray([m[3] for m in meta], dtype=np.float64)
-    n_chords = len(meta)
-    n_segs = len(segments)
-
-    # Compute chroma per slot.
-    scores = np.zeros((n_segs, n_chords), dtype=np.float64)
-    energies = np.zeros(n_segs, dtype=np.float64)
-    for i, (_bar, _b_in_bar, t0, t1) in enumerate(segments):
-        s0 = max(0, int(t0 * sr))
-        s1 = min(samples.size, int(t1 * sr))
-        if s1 - s0 < 512:
-            continue
-        seg = samples[s0:s1]
-        rms = float(np.sqrt(np.mean(seg * seg)))
-        energies[i] = rms
-        if rms < 0.004:
-            continue
-        chroma = np.zeros(12, dtype=np.float64)
-        step = max(512, win // 2)
-        if seg.size < win:
-            padded = np.zeros(win, dtype=np.float32)
-            padded[: seg.size] = seg
-            mag = np.abs(np.fft.rfft(padded * hann))[bins]
-            np.add.at(chroma, pcs, weights * mag)
-        else:
-            for pos in range(0, seg.size - win + 1, step):
-                mag = np.abs(np.fft.rfft(seg[pos : pos + win] * hann))[bins]
-                np.add.at(chroma, pcs, weights * mag)
-        norm = float(np.linalg.norm(chroma))
-        if norm > 1e-6:
-            scores[i] = (T @ (chroma / norm)) + priors
-
-    # Viterbi smoothing across slots: stay penalty prevents noisy chord flutter.
-    dp = np.zeros((n_segs, n_chords), dtype=np.float64)
-    back = np.zeros((n_segs, n_chords), dtype=np.int32)
+    # Viterbi: a change costs more inside a bar than on a bar line.
+    n_slots, n_chords = scores.shape
+    dp = np.zeros_like(scores)
+    back = np.zeros((n_slots, n_chords), dtype=np.int32)
     dp[0] = scores[0]
-    for i in range(1, n_segs):
-        is_barline = segments[i][1] == 0.0
-        # Stronger reluctance to change mid-bar than on a fresh barline.
-        change_pen = 0.09 if is_barline else 0.17
+    for i in range(1, n_slots):
+        change = _CHORD_BARLINE_CHANGE_PENALTY if slots[i][1] == 0.0 else _CHORD_MIDBAR_CHANGE_PENALTY
         best_prev = int(np.argmax(dp[i - 1]))
-        best_prev_val = dp[i - 1, best_prev]
-        for c in range(n_chords):
-            stay = dp[i - 1, c]
-            switch = best_prev_val - change_pen
-            if stay >= switch:
-                dp[i, c] = stay + scores[i, c]
-                back[i, c] = c
-            else:
-                dp[i, c] = switch + scores[i, c]
-                back[i, c] = best_prev
-
-    path = [0] * n_segs
+        switch = dp[i - 1, best_prev] - change
+        stay = dp[i - 1]
+        use_stay = stay >= switch
+        dp[i] = np.where(use_stay, stay, switch) + scores[i]
+        back[i] = np.where(use_stay, np.arange(n_chords), best_prev)
+    path = [0] * n_slots
     path[-1] = int(np.argmax(dp[-1]))
-    for i in range(n_segs - 2, -1, -1):
+    for i in range(n_slots - 2, -1, -1):
         path[i] = int(back[i + 1, path[i + 1]])
 
-    chords: list[dict] = []
-    last_sym = None
+    # Spans of one triad, broken by silence; each gets one chord entry.
+    spans: list[list[int]] = []
     for i, c_idx in enumerate(path):
-        bar, beat_in_bar, t0, t1 = segments[i]
-        if energies[i] < 0.004:
-            last_sym = None
+        if energies[i] < _CHORD_SILENCE_RMS:
+            spans.append([])
             continue
-        root, quality, symbol, _ = meta[c_idx]
-        # Skip repeating the exact same chord mid-bar; repeat only on barline if changed.
-        if symbol == last_sym and beat_in_bar > 0:
+        if spans and spans[-1] and path[spans[-1][-1]] == c_idx and spans[-1][-1] == i - 1:
+            spans[-1].append(i)
+        else:
+            spans.append([i])
+
+    chords: list[dict] = []
+    for span in spans:
+        if not span:
             continue
-        if symbol == last_sym and beat_in_bar == 0:
-            continue
-        last_sym = symbol
+        root, triad, suffix, _prior = meta[path[span[0]]]
+        weights_ = energies[span] / max(1e-9, float(energies[span].sum()))
+        mean_chroma = (chromas[span] * weights_[:, None]).sum(axis=0)
+        quality, symbol_suffix = _seventh_for(mean_chroma, root, triad) or (triad, suffix)
+        bar, beat_in_bar, t0, _t1 = slots[span[0]]
         chords.append(
             {
                 "bar": int(bar),
                 "beatInBar": round(float(beat_in_bar), 2),
                 "start": round(float(t0), 3),
-                "end": round(float(t1), 3),
+                "end": round(float(slots[span[-1]][3]), 3),
                 "root": int(root),
                 "quality": quality,
-                "symbol": symbol,
+                "symbol": f"{_chord_root_name(root, key)}{symbol_suffix}",
             }
         )
     return chords

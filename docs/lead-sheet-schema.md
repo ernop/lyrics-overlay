@@ -154,7 +154,7 @@ record this way; recorded here so the mapping has one home:
   ends one bar length later or at `duration`). A pickup exists when the
   first sung note starts before the first downbeat.
 - chords: `{bar, beatInBar, root, quality}`, with extractor qualities
-  `major`, `minor` and `7` mapping to `major`, `minor` and `dominant7`;
+  `major`, `minor`, `7` and `m7` mapping to `major`, `minor`, `dominant7` and `minor7`;
   consecutive repeats merge; silent slots become `no-chord` only where the
   previous chord would otherwise sound through the silence.
 - melody: voice-1 `notes`, rounded to whole MIDI after scale snapping,

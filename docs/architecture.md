@@ -509,7 +509,10 @@ Active when `scoreGenerator` is configured in `settings.json` and either
      normalization to `-1 dBFS`), beat/downbeat tracking (`Beat This! final0`)
      with tempo-octave folding into `[62, 154]` BPM, half-timed intro beat
      fill, and regular phase-locked measures, beat-synchronous harmonic chroma
-     + Viterbi chord detection (`36` templates), lead-vocal word timestamps
+     + Viterbi chord detection (24 triad templates plus a bass-chroma root
+     vote, then a seventh added per chord span only when its pitch class
+     clearly sounds; tuned on the synthetic benchmark, docs/benchmark.md),
+     lead-vocal word timestamps
      (`faster-whisper large-v3`), discrete vocal note transcription
      (`openvpi/GAME-1.0-large` with `-48 dB` slicer & `0.15` presence
      threshold), circular tuning-offset estimation, combined mix+vocal
