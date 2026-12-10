@@ -746,9 +746,11 @@ from scratch when they are not.
   them to what Whisper heard. Whisper transcribes blind: it misses one
   lyric word in eight, whole lines among them, and starts a line's first
   word about a second early, so words sat on the wrong notes. Aligned,
-  every word of a Latin-script line gets a time. Consequences: lines in
-  another script (Japanese, Cyrillic) keep Whisper's words until the
-  lyrics are romanized first; the timing belongs to the lyric set chosen
+  every word of a line gets a time. Lines in other scripts are romanized
+  for the aligner: Japanese by the furigana reader's readings, Chinese in
+  pinyin, Korean, Cyrillic and Greek by transliteration (2026-12-10);
+  scripts not read (Arabic, Thai) keep Whisper's words. Consequences: the
+  timing belongs to the lyric set chosen
   when the melody was extracted, so after choosing a different set,
   extracting the melody again re-times the words; the first extraction on
   a computer downloads the aligner (`scripts/install-score.sh` fetches it

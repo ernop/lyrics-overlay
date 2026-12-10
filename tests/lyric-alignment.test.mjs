@@ -28,9 +28,47 @@ ${body}
 test('lyric words romanize to the aligner letters, and other scripts are refused', {skip: needsVenv}, async () => {
     const out = await runPython(`
 alphabet = set("abcdefghijklmnopqrstuvwxyz'")
-print(json.dumps([gs._romanize_lyric_word(w, alphabet) for w in ["Café", "Don’t", "Straße", "(2)", "夜", "Ночь", "rock'n'roll,"]]))
+print(json.dumps([gs._romanize_lyric_word(w, alphabet) for w in ["Café", "Don’t", "Straße", "(2)", "夜", "Ночь", "ёлка", "Καλημέρα", "مرحبا", "rock'n'roll,"]]))
 `);
-    assert.deepEqual(out, ['cafe', "don't", 'strasse', '', null, null, "rock'n'roll"]);
+    assert.deepEqual(out, ['cafe', "don't", 'strasse', '', null, 'noch', 'yolka', 'kalimera', null, "rock'n'roll"]);
+});
+
+test('lines in Japanese, Chinese and Korean become aligner units the display splits the same way', {skip: needsVenv}, async () => {
+    const out = await runPython(`
+alphabet = set("abcdefghijklmnopqrstuvwxyz'")
+japanese = gs._cjk_reader([{"text": "かな"}])
+chinese = gs._cjk_reader([{"text": "汉字"}])
+print(json.dumps({
+    "kanji": gs._lyric_units("東京へ行きました", alphabet, japanese),
+    "kana": gs._lyric_units("きゃっと ラーメン、ちょっと!", alphabet, japanese),
+    "hanzi": gs._lyric_units("我们的绿色 Song", alphabet, chinese),
+    "hangul": gs._lyric_units("한국 노래", alphabet, None),
+    "unread": [gs._lyric_units("مرحبا بك", alphabet, None), gs._lyric_units("夜道", alphabet, None)],
+    "readers": [gs._cjk_reader([{"text": "Night 夜"}, {"text": "かな"}]) is not None, gs._cjk_reader([{"text": "Night"}]) is None],
+}))
+`);
+    // A kanji run takes its reading; は and へ as particles are read wa and e.
+    assert.deepEqual(out.kanji, [['東京', 'toukyou'], ['へ', 'e'], ['行', 'i'], ['き', 'ki'], ['ま', 'ma'], ['し', 'shi'], ['た', 'ta']]);
+    // One unit per mora: a small ya joins the kana before it, a small tsu sings
+    // the next consonant, the long-vowel mark the vowel before it.
+    assert.deepEqual(out.kana, [
+        ['きゃ', 'kya'], ['っ', 't'], ['と', 'to'], ['ラ', 'ra'], ['ー', 'a'], ['メ', 'me'], ['ン', 'n'],
+        ['、', ''], ['ちょ', 'cho'], ['っ', 't'], ['と', 'to'], ['!', ''],
+    ]);
+    assert.deepEqual(out.hanzi, [['我', 'wo'], ['们', 'men'], ['的', 'de'], ['绿', 'lu'], ['色', 'se'], ['Song', 'song']]);
+    assert.deepEqual(out.hangul, [['한', 'han'], ['국', 'guk'], ['노', 'no'], ['래', 'rae']]);
+    assert.deepEqual(out.unread, [null, null], 'Arabic, and hanzi without a reader, are not read');
+    assert.deepEqual(out.readers, [true, true]);
+});
+
+test('a Chinese line is aligned one character at a time', {skip: needsVenv}, async () => {
+    const lines = [{time: 1.0, text: '我爱你'}, {time: 3.0, text: 'مرحبا بك'}];
+    const sung = [[1.2, 'wo'], [1.5, 'ai'], [1.8, 'ni']];
+    const out = await runPython(EMISSION, JSON.stringify({seconds: 5, lines, sung}));
+    assert.deepEqual(out.unaligned, {1: 'other script'});
+    assert.deepEqual(out.words.map(w => w.word), ['我', '爱', '你']);
+    const starts = out.words.map(w => w.start);
+    [1.2, 1.5, 1.8].forEach((want, i) => assert.ok(Math.abs(starts[i] - want) <= 0.04, `character ${i} at ${starts[i]}, sung at ${want}`));
 });
 
 // A made-up emission at 50 frames a second: blank everywhere, except one frame
@@ -58,7 +96,7 @@ print(json.dumps({"words": words, "unaligned": unaligned}))
 test('each lyric line is aligned inside its own window, and a line in another script is left to Whisper', {skip: needsVenv}, async () => {
     const lines = [
         {time: 1.0, text: 'Down the road'},
-        {time: 4.0, text: '夜の道'},
+        {time: 4.0, text: 'مرحبا بك'},
         {time: 6.0, text: 'Down again'},
     ];
     // "down" is also sung at 3.0 s, inside line 1's window: the line takes its own words in order.
@@ -133,12 +171,12 @@ print(json.dumps({"frames": len(starts), "drift": max(abs(s - 320 * k) for k, s 
 
 test('Whisper words fill only the lines in another script', {skip: needsVenv}, async () => {
     const out = await runPython(`
-lines = [{"time": 1.0, "text": "Down the road"}, {"time": 4.0, "text": "夜の道"}, {"time": 6.0, "text": "Down again"}, {"time": 8.0, "text": "And home"}]
+lines = [{"time": 1.0, "text": "Down the road"}, {"time": 4.0, "text": "مرحبا بك"}, {"time": 6.0, "text": "Down again"}, {"time": 8.0, "text": "And home"}]
 aligned = [{"start": 1.2, "end": 1.4, "word": "Down"}, {"start": 6.3, "end": 6.6, "word": "Down"}]
-whisper = [{"start": 1.1, "end": 1.3, "word": "down"}, {"start": 4.2, "end": 4.5, "word": "夜の"}, {"start": 6.1, "end": 6.2, "word": "x"}, {"start": 8.2, "end": 8.4, "word": "and"}]
+whisper = [{"start": 1.1, "end": 1.3, "word": "down"}, {"start": 4.2, "end": 4.5, "word": "مرحبا"}, {"start": 6.1, "end": 6.2, "word": "x"}, {"start": 8.2, "end": 8.4, "word": "and"}]
 print(json.dumps(gs._lyric_line_words(lines, aligned, {1: "other script", 3: "window too short"}, whisper)))
 `);
-    assert.deepEqual(out.map(w => [w.start, w.word]), [[1.2, 'Down'], [4.2, '夜の'], [6.3, 'Down']]);
+    assert.deepEqual(out.map(w => [w.start, w.word]), [[1.2, 'Down'], [4.2, 'مرحبا'], [6.3, 'Down']]);
 });
 
 test('a lyrics file that breaks the hand-off shape is refused', {skip: needsVenv}, async t => {

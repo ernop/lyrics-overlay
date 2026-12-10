@@ -536,11 +536,21 @@ Active when `scoreGenerator` is configured in `settings.json` and either
   twice), to the next line's time plus 1 s, with a star token on either
   side for the sound that is not the line, and the next line's first word
   aligned after it and dropped, so the line's last word cannot take the
-  next line's opening sound; lines sharing one time are one passage. A line is left without times, with its reason counted in
-  `lyricAlignment` and the service log, when it holds a letter of another
-  script (Japanese, Cyrillic: Whisper's words inside its window stand for
-  it until lyrics are romanized), has no letters (`---`), or has too short
-  a window. Without synced lyrics `words` are Whisper's. Whisper still runs
+  next line's opening sound; lines sharing one time are one passage.
+  The aligner's units (`_lyric_units`) are the words of Latin, Cyrillic
+  and Greek text (transliterated), and one per CJK display character
+  group: a Japanese mora (Hepburn; a small ya/yu/yo joins its kana, a
+  small tsu sings the next consonant, ー the vowel before it) or kanji
+  run (its reading from SudachiPy through `service/furigana.py`, the
+  furigana reader), a hanzi (toneless pinyin from `pypinyin`), a Hangul
+  syllable (Revised Romanization). A song's Han characters are read as
+  Japanese when any of its lines holds kana, else as Chinese. A unit of
+  several CJK characters is one record word; the display splits it
+  evenly over its characters, as it does Whisper's. A line is left
+  without times, with its reason counted in `lyricAlignment` and the
+  service log, when it holds a letter of a script not read (Arabic,
+  Thai: Whisper's words inside its window stand for it), has no letters
+  (`---`), or has too short a window. Without synced lyrics `words` are Whisper's. Whisper still runs
   either way: its `segments` make the vocal-fused lyric candidate and its
   language picks GAME's. Why: docs/benchmark.md, "Why lyric words go
   unheard" and "Forced alignment".

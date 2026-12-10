@@ -773,17 +773,205 @@ ALIGN_PAD_SECONDS = 1.0
 ALIGN_LAST_LINE_SECONDS = 10.0
 ALIGN_CHUNK_SECONDS = 30.0
 ALIGN_CONTEXT_SECONDS = 1.0
-_LATIN_LIGATURES = {"ß": "ss", "æ": "ae", "œ": "oe", "ø": "o", "ł": "l", "đ": "d", "ð": "d", "þ": "th"}
+# MMS_FA reads only a-z and the apostrophe: its training text was romanized.
+# Other scripts are romanized here the common way (Hepburn, pinyin without
+# tones, Revised Romanization, plain transliteration).
+_TRANSLITERATION = {
+    "ß": "ss", "æ": "ae", "œ": "oe", "ø": "o", "ł": "l", "đ": "d", "ð": "d", "þ": "th",
+    # Cyrillic (Russian, Ukrainian, Belarusian, Serbian, Macedonian).
+    "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "yo", "ж": "zh", "з": "z",
+    "и": "i", "й": "y", "к": "k", "л": "l", "м": "m", "н": "n", "о": "o", "п": "p", "р": "r",
+    "с": "s", "т": "t", "у": "u", "ф": "f", "х": "kh", "ц": "ts", "ч": "ch", "ш": "sh",
+    "щ": "shch", "ъ": "", "ы": "y", "ь": "", "э": "e", "ю": "yu", "я": "ya", "і": "i",
+    "ї": "yi", "є": "ye", "ґ": "g", "ў": "u", "ђ": "dj", "ј": "j", "љ": "lj", "њ": "nj",
+    "ћ": "c", "џ": "dz", "ѓ": "gj", "ќ": "kj", "ѕ": "dz",
+    # Greek.
+    "α": "a", "β": "v", "γ": "g", "δ": "d", "ε": "e", "ζ": "z", "η": "i", "θ": "th", "ι": "i",
+    "κ": "k", "λ": "l", "μ": "m", "ν": "n", "ξ": "x", "ο": "o", "π": "p", "ρ": "r", "σ": "s",
+    "ς": "s", "τ": "t", "υ": "y", "φ": "f", "χ": "ch", "ψ": "ps", "ω": "o",
+}
+_KANA_ROMAJI = dict(zip(
+    "あいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむめもやゆよらりるれろわゐゑをん"
+    "がぎぐげござじずぜぞだぢづでどばびぶべぼぱぴぷぺぽゔゕゖ",
+    "a i u e o ka ki ku ke ko sa shi su se so ta chi tsu te to na ni nu ne no ha hi fu he ho "
+    "ma mi mu me mo ya yu yo ra ri ru re ro wa i e o n ga gi gu ge go za ji zu ze zo da ji zu "
+    "de do ba bi bu be bo pa pi pu pe po vu ka ke".split(),
+    strict=True,
+))
+_SMALL_KANA = {"ゃ": "ya", "ゅ": "yu", "ょ": "yo", "ぁ": "a", "ぃ": "i", "ぅ": "u", "ぇ": "e", "ぉ": "o", "ゎ": "wa"}
+_HANGUL_INITIALS = "g kk n d tt r m b pp s ss - j jj ch k t p h".split()
+_HANGUL_MEDIALS = "a ae ya yae eo e yeo ye o wa wae oe yo u wo we wi yu eu ui i".split()
+_HANGUL_FINALS = "- k k k n n n t l k m l l l p l m p p t t ng t t k t p t".split()
+_HANGUL_RUN = re.compile(r"([가-힣ᄀ-ᇿㄱ-ㆎ]+)")
+
+
+def _is_kana(ch: str) -> bool:
+    return ("ぁ" <= ch <= "ゖ" or "ゝ" <= ch <= "ヺ" or "ヽ" <= ch <= "ヿ"
+            or "ㇰ" <= ch <= "ㇿ" or "ｦ" <= ch <= "ﾝ")
+
+
+def _is_han(ch: str) -> bool:
+    return ("一" <= ch <= "鿿" or "㐀" <= ch <= "䶿" or "豈" <= ch <= "﫿"
+            or "\U00020000" <= ch <= "\U0003134f" or ch in "々〇")
+
+
+def _is_hangul(ch: str) -> bool:
+    return "가" <= ch <= "힣" or "ᄀ" <= ch <= "ᇿ" or "ㄱ" <= ch <= "ㆎ"
+
+
+def _is_cjk(ch: str) -> bool:
+    """The characters the lyric display shows as one word each (CJK_CHAR in shared/score-layout.js)."""
+    return _is_han(ch) or _is_kana(ch) or _is_hangul(ch)
 
 
 def _romanize_lyric_word(word: str, alphabet: set[str]) -> str | None:
-    """The aligner's letters of a lyric word ('' when it has none, like '2x');
-    None when it holds a letter of another script, which this aligner cannot read."""
-    text = unicodedata.normalize("NFKD", word.replace("\u2019", "'"))
-    text = "".join(_LATIN_LIGATURES.get(ch, ch) for ch in text.lower() if not unicodedata.combining(ch))
+    """The aligner's letters of a lyric word in a Latin, Cyrillic or Greek
+    script ('' when it has none, like '2x'); None when it holds a letter of
+    another script, which this aligner cannot read."""
+    text = unicodedata.normalize("NFC", word.replace("\u2019", "'"))
+    out = []
+    for ch in text.lower():
+        if ch in _TRANSLITERATION:
+            out.append(_TRANSLITERATION[ch])
+            continue
+        for part in unicodedata.normalize("NFKD", ch):
+            if not unicodedata.combining(part):
+                out.append(_TRANSLITERATION.get(part, part))
+    text = "".join(out)
     if any(ch.isalpha() and ch not in alphabet for ch in text):
         return None
     return "".join(ch for ch in text if ch in alphabet)
+
+
+def _kana_units(text: str) -> list[tuple[str, str]]:
+    """Kana as aligner units, one per mora: a small ya/yu/yo or vowel joins
+    the kana before it (きゃ kya, ふぁ fa), and a small tsu takes the next
+    mora's first consonant (っと: t, then to)."""
+    units: list[list[str]] = []
+    for ch in text:
+        h = chr(ord(ch) - 0x60) if "ァ" <= ch <= "ヶ" else ch
+        small = _SMALL_KANA.get(h)
+        if small and units and units[-1][1] and units[-1][0][-1] not in "っッ":
+            mora = units[-1][1]
+            if small in ("ya", "yu", "yo") and mora.endswith("i") and len(mora) > 1:
+                mora = mora[:-1] + (small[1:] if mora[:-1] in ("sh", "ch", "j") else small)
+            elif len(mora) > 1 and mora[-1] in "aiueo":
+                mora = mora[:-1] + small
+            else:
+                mora += small
+            units[-1] = [units[-1][0] + ch, mora]
+        else:
+            units.append([ch, small or _KANA_ROMAJI.get(h, "")])
+    return _double_consonants([(text, letters) for text, letters in units])
+
+
+def _double_consonants(units: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """A small tsu sings the next mora's first consonant (ch: t)."""
+    out = list(units)
+    for i, (text, _) in enumerate(out):
+        if text in ("っ", "ッ"):
+            follow = out[i + 1][1] if i + 1 < len(out) else ""
+            out[i] = (text, "t" if follow.startswith("ch") else (follow[0] if follow[:1] not in ("", "a", "i", "u", "e", "o", "n") else ""))
+    return out
+
+
+def _hangul_units(text: str) -> list[tuple[str, str]]:
+    units = []
+    for ch in text:
+        if "가" <= ch <= "힣":
+            k = ord(ch) - 0xAC00
+            letters = _HANGUL_INITIALS[k // 588] + _HANGUL_MEDIALS[k % 588 // 28] + _HANGUL_FINALS[k % 28]
+            units.append((ch, letters.replace("-", "")))
+        else:
+            units.append((ch, ""))  # a lone jamo
+    return units
+
+
+def _japanese_reader():
+    """Japanese runs of kanji and kana as aligner units: each kanji run with
+    its dictionary reading, the kana one unit per mora. The reader is the
+    furigana module's (SudachiPy), so the overlay's furigana and these
+    letters read a word the same way."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("furigana", Path(__file__).with_name("furigana.py"))
+    furigana = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(furigana)
+    tokenizer, split_mode, _ = furigana.load_tokenizer()
+
+    def read(run: str) -> list[tuple[str, str]]:
+        units: list[tuple[str, str]] = []
+        for morpheme in tokenizer.tokenize(run, split_mode):
+            surface = morpheme.surface()
+            if morpheme.part_of_speech()[0] == "助詞" and surface in ("は", "へ"):
+                units.append((surface, "wa" if surface == "は" else "e"))
+                continue
+            reading = furigana.katakana_to_hiragana(morpheme.reading_form())
+            for text, ruby in furigana.ruby_segments(surface, reading):
+                if ruby:
+                    units.append((text, "".join(letters for _, letters in _kana_units(ruby))))
+                else:
+                    units.extend(_kana_units(text))
+        return units
+    return read
+
+
+def _chinese_reader():
+    """Chinese runs as aligner units, one per character, in pinyin without tones."""
+    from pypinyin import Style, lazy_pinyin
+
+    def read(run: str) -> list[tuple[str, str]]:
+        return list(zip(run, lazy_pinyin(run, style=Style.NORMAL, v_to_u=True, errors=lambda chars: [""] * len(chars)), strict=True))
+    return read
+
+
+def _cjk_reader(lines: list[dict]):
+    """How a song's kanji or hanzi are read: as Japanese when any of its lines
+    holds kana, else as Chinese; None when it has neither."""
+    text = "".join(str(line["text"]) for line in lines)
+    if any(_is_kana(ch) for ch in text):
+        return _japanese_reader()
+    if any(_is_han(ch) for ch in text):
+        return _chinese_reader()
+    return None
+
+
+def _lyric_units(text: str, alphabet: set[str], reader) -> list[tuple[str, str]] | None:
+    """A lyric line as aligner units (text, letters), in order: each word of a
+    Latin, Cyrillic or Greek script, each Japanese mora or kanji run, each
+    hanzi, each Hangul syllable. A unit may have no letters ("2x", a lone
+    jamo). None when the line holds a letter of a script not read here."""
+    units: list[tuple[str, str]] = []
+    i, chars = 0, list(text)
+    while i < len(chars):
+        if chars[i].isspace():
+            i += 1
+            continue
+        j = i
+        if _is_cjk(chars[i]):
+            while j < len(chars) and _is_cjk(chars[j]):
+                j += 1
+            for k, part in enumerate(_HANGUL_RUN.split("".join(chars[i:j]))):
+                if not part:
+                    continue
+                if k % 2:
+                    units.extend(_hangul_units(part))
+                elif reader is None:
+                    return None
+                else:
+                    units.extend((unit, _romanize_lyric_word(letters, alphabet) or "") for unit, letters in reader(part))
+        else:
+            while j < len(chars) and not chars[j].isspace() and not _is_cjk(chars[j]):
+                j += 1
+            word = "".join(chars[i:j])
+            letters = _romanize_lyric_word(word.replace("ー", ""), alphabet)
+            if letters is None:
+                return None
+            if not letters and "ー" in word and units and units[-1][1][-1:] in tuple("aiueo"):
+                letters = units[-1][1][-1]  # the long-vowel mark sings on the vowel before it
+            units.append((word, letters))
+        i = j
+    return _double_consonants(units)
 
 
 def _align_lines_to_emission(emission, seconds_per_frame: float, lines: list[dict], dictionary: dict[str, int]) -> tuple[list[dict], dict]:
@@ -797,11 +985,14 @@ def _align_lines_to_emission(emission, seconds_per_frame: float, lines: list[dic
     next line's opening sound, and the next line, which must start after
     it, then starts late. Returns the timed words and, by line index, each
     line left without times and why: "other script", "no letters"
-    (punctuation only), "window too short"."""
+    (punctuation only), "window too short". A word is a unit of
+    _lyric_units; a CJK unit's time covers its characters, which the
+    display splits evenly, as it does Whisper's CJK words."""
     import torch
     import torchaudio
 
     alphabet = {k for k in dictionary if len(k) == 1 and (k.isalpha() or k == "'")}
+    reader = _cjk_reader(lines)
     star = dictionary["*"]
     frames = int(emission.shape[0])
     passages: list[list[int]] = []
@@ -815,14 +1006,13 @@ def _align_lines_to_emission(emission, seconds_per_frame: float, lines: list[dic
     for passage in passages:
         targets = []
         for li in passage:
-            raw_words = str(lines[li]["text"]).split()
-            romans = [_romanize_lyric_word(w, alphabet) for w in raw_words]
-            if any(r is None for r in romans):
+            units = _lyric_units(str(lines[li]["text"]), alphabet, reader)
+            if units is None:
                 unaligned[li] = "other script"
-            elif not any(romans):
+            elif not any(letters for _, letters in units):
                 unaligned[li] = "no letters"
             else:
-                targets.extend((li, raw, r) for raw, r in zip(raw_words, romans) if r)
+                targets.extend((li, unit, letters) for unit, letters in units if letters)
         passage_targets.append(targets)
     words: list[dict] = []
     prev_end = 0.0

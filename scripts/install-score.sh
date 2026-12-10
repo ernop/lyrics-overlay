@@ -5,7 +5,8 @@
 #   2. Beat This! (final0) beat + downbeat tracker
 #   3. faster-whisper large-v3 word timestamps (cached on first run or pre-fetched)
 #   4. openvpi GAME-1.0-large vocal MIDI note transcription
-#   5. torchaudio MMS_FA forced aligner (lyric words to the lead vocal, ~1.2 GB)
+#   5. torchaudio MMS_FA forced aligner (lyric words to the lead vocal, ~1.2 GB),
+#      with SudachiPy (Japanese readings, as for furigana) and pypinyin (Chinese)
 #
 # Re-runnable; skips steps already present on disk.
 
@@ -36,6 +37,7 @@ echo "[score] Installing PyTorch + audio/MIDI pipeline packages ..."
     numpy scipy librosa audioread soundfile \
     "audio-separator[gpu]" \
     faster-whisper \
+    sudachipy sudachidict-full pypinyin \
     nvidia-cublas-cu12 nvidia-cudnn-cu12 \
     einops rotary-embedding-torch soxr \
     transformers lightning omegaconf click tqdm \
