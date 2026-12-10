@@ -307,32 +307,46 @@ hoping Whisper hears it.
 #### Forced alignment (2026-12-10)
 
 The extractor now times synced lyric words with `MMS_FA` (docs/product.md,
-"Lyric words are timed by forced alignment"). With no labelled word times,
-two checks that do not use either method's output:
+"Lyric words are timed by forced alignment"). Measured on the 41 songs
+with a chosen synced lyric set, each extracted afresh (Whisper words) and
+its words then aligned by the extractor's own `_align_lyric_words`
+(every one of 1,386 lines aligned but the 28 lines of one song in another
+script, which keep Whisper's words):
+
+| Measure | Whisper | Aligned |
+|---------|---------|---------|
+| Lyric words with a time from the vocal | 82.6 % | 99.7 % |
+| Words on a note of their own (34-35 songs) | 85.8 % | 89.4 % |
+| Lyric entries holding more than one word | 12.7 % | 9.9 % |
+| Melody notes with a lyric | 66.9 % | 68.7 % |
+
+With no labelled word times, two checks that use neither method's output:
 
 - Where a line starts after at least 150 ms of quiet, the lead vocal's
   loudness rise (-30 dB of the song's peak) marks the first word's start.
-  Aligned starts land within 0.2 s of it for 73 % of 111 such words on 11
-  songs, Whisper's for 7 %: Whisper starts a line a median 0.75 s early.
+  Aligned starts land within 0.2 s of it for 71 % of 521 such words,
+  Whisper's for 9 %: Whisper starts a line a median 0.63 s early. The
+  aligned start is the closer one for 411 words, Whisper's for 91.
 - A sung word starts a note: aligned starts lie within 0.15 s of a GAME
-  note start for 78.2 % of the 1,759 words both methods time, Whisper's
-  for 67.7 %. Starts shifted by 0.3 s score 40-64 %, so the check is well
-  above chance.
+  note start for 79.0 % of the 7,156 words both methods time, Whisper's
+  for 67.6 %. Aligned starts shifted by 0.3 s score 55-56 %, so the check
+  is above chance.
 
-Inside a line, with no quiet to mark a start, the two disagree by a
-median 0.27 s, about one note, and the onset nearest their midpoint
-(librosa spectral flux) sides with the aligned start for 301 of 534
-words on 4 songs: a small edge. Aligning the whole song in one pass instead of line
-by line put 27-52 % of a song's words outside their own line on three
-of four songs, so each line gets its own window.
+Inside a line there is no quiet to mark a start. There the onset nearest
+the midpoint of the two times (librosa spectral flux) sides with the
+aligned start for 3,074 words and with Whisper's for 1,855; Whisper runs
+a median 0.19 s before that onset, the aligner 0.10 s after it.
+Aligning the whole song in one pass instead of line by line put 27-52 %
+of a song's words outside their own line on three of four songs, so each
+line gets its own window. The two timings put a word on the same note
+only 34 % of the time, so this changes most lyric placements on the sheet.
 
-The words-with-a-note-of-their-own count does not move (87.6 % ->
-87.4 % on 11 songs): the producer already spreads unheard words over the
-line's free notes. What changes is which note a word sits on: for the
-words Whisper heard, the two timings put the word on the same note only
-34-39 % of the time (2 songs).
+What keeps an aligned word off a note of its own (793 of 7,457 words):
+crowding faster than the grid or the melody (412), crowding with a free
+note start within 1 s (145), a held note (84), a note start the producer
+dropped (72), the nearest note start 0.3-1.0 s away (59). Words of lines
+Whisper did not hear were the largest cause before (375); they are gone.
 
 The confidence (`score`, mean letter probability) does not separate good
 from bad times: words under 0.25 sit near a note start as often as the
 rest on three of four songs, so nothing is dropped by it.
-
