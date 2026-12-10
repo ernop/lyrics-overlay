@@ -819,12 +819,18 @@ loop.run();
         const gjsRes = JSON.parse(gjsOut);
         assert.equal(gjsRes[0].ok, false);
         assert.equal(gjsRes[0].skip, true);
+        // The four generators run at once, so their log lines arrive in any order.
         const calls = fs.readFileSync(argvLog, 'utf8').trim().split('\n').map(l => JSON.parse(l));
         assert.equal(calls.length, 4);
-        assert.equal(calls[0].includes('--prompt-file'), false, 'lyric generator omits prompt without plainLyrics');
-        assert.equal(calls[1].includes('--prompt-file'), false, 'score generator omits prompt without plainLyrics');
-        assert.equal(calls[2].includes('--prompt-file'), true, 'lyric generator includes prompt with plainLyrics');
-        assert.equal(calls[3].includes('--prompt-file'), true, 'score generator includes prompt with plainLyrics');
+        const call = (kind, videoId) => {
+            const found = calls.filter(args => args.includes(`--video-id=${videoId}`) && args.includes('--whisper-model') === (kind === 'score'));
+            assert.equal(found.length, 1, `one ${kind} call for ${videoId}`);
+            return found[0];
+        };
+        assert.equal(call('lyric', 'v1').includes('--prompt-file'), false, 'lyric generator omits prompt without plainLyrics');
+        assert.equal(call('score', 'v1').includes('--prompt-file'), false, 'score generator omits prompt without plainLyrics');
+        assert.equal(call('lyric', 'v2').includes('--prompt-file'), true, 'lyric generator includes prompt with plainLyrics');
+        assert.equal(call('score', 'v2').includes('--prompt-file'), true, 'score generator includes prompt with plainLyrics');
     } finally {
         fs.rmSync(tmp, {recursive: true, force: true});
     }
