@@ -1,0 +1,47 @@
+import assert from 'node:assert/strict';
+import {execFile} from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import {fileURLToPath} from 'node:url';
+import {promisify} from 'node:util';
+
+import {encodeWav} from '../eval/synthetic.js';
+
+const execFileAsync = promisify(execFile);
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const scriptPath = path.join(root, 'service', 'generate-score.py');
+
+// audio-separator ignores --device and takes CUDA whenever torch sees a GPU,
+// so "--device cpu" ran separation on the GPU outside the GPU gate. A
+// stand-in gate reports what GPU visibility the analysis worker would get.
+async function workerCudaVisibility(device) {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'score-device-test-'));
+    try {
+        const audio = path.join(tmp, 'silence.wav');
+        fs.writeFileSync(audio, encodeWav(new Float32Array(22050)));
+        const fakeGate = path.join(tmp, 'fake-gpu');
+        fs.writeFileSync(fakeGate, `#!/usr/bin/env python3
+import json, os
+print(json.dumps({"ok": True, "cudaVisibleDevices": os.environ.get("CUDA_VISIBLE_DEVICES")}), flush=True)
+`, {mode: 0o755});
+        const env = {...process.env};
+        delete env.CUDA_VISIBLE_DEVICES;
+        const {stdout} = await execFileAsync('python3', [
+            scriptPath, '--audio-file', audio, '--device', device, '--max-duration', '0',
+            '--gpu-gate-json', JSON.stringify({command: fakeGate}),
+        ], {env, timeout: 20_000});
+        return JSON.parse(stdout.trim().split('\n').at(-1)).cudaVisibleDevices;
+    } finally {
+        fs.rmSync(tmp, {recursive: true, force: true});
+    }
+}
+
+test('--device cpu hides the GPU from the analysis worker', async () => {
+    assert.equal(await workerCudaVisibility('cpu'), '');
+});
+
+test('--device cuda leaves the GPU visible', async () => {
+    assert.equal(await workerCudaVisibility('cuda'), null);
+});

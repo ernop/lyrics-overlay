@@ -1690,6 +1690,14 @@ def _default_separator_dir() -> Path:
     return Path.home() / ".cache" / "lyrics-overlay" / "models" / "audio-separator"
 
 
+def _pin_device(device: str) -> None:
+    """audio-separator picks CUDA by itself whenever torch sees a GPU, so "cpu"
+    hides the GPU from every library before any of them loads; otherwise
+    separation runs on the GPU outside the GPU gate."""
+    if device == "cpu":
+        os.environ["CUDA_VISIBLE_DEVICES"] = ""
+
+
 def main() -> int:
     _install_signal_handlers()
     parser = argparse.ArgumentParser(description="Extract lead-vocal rough sheet music score JSON")
@@ -1713,6 +1721,7 @@ def main() -> int:
     parser.add_argument("--gpu-gate-json", default="", help="Optional JSON GPU gate config")
     parser.add_argument("--keep-stems", default="", help="Optional dir to keep lead vocal WAV for debugging")
     args = parser.parse_args()
+    _pin_device(args.device)
 
     env = _augmented_env()
     keep_stems = Path(args.keep_stems) if args.keep_stems else None
