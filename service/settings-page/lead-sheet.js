@@ -187,12 +187,15 @@ function renderSystemSvg(leadSheet, sys, {
     // Inspect system note pitch range so chords, bar #, note labels & lyrics NEVER collide!
     let sysMinStep = STAFF_BOTTOM_STEP;
     let sysMaxStep = STAFF_TOP_STEP;
+    let upTupletTopStep = -Infinity;
     for (const m of sys.measures) {
         for (const it of m.items) {
             if (it.kind !== 'note')
                 continue;
             sysMinStep = Math.min(sysMinStep, it.writtenStep);
             sysMaxStep = Math.max(sysMaxStep, it.writtenStep);
+            if (it.tuplet && it.stemDir > 0)
+                upTupletTopStep = Math.max(upTupletTopStep, it.writtenStep);
             for (const h of (it.harmonies ?? [])) {
                 sysMinStep = Math.min(sysMinStep, h.writtenStep);
                 sysMaxStep = Math.max(sysMaxStep, h.writtenStep);
@@ -202,7 +205,12 @@ function renderSystemSvg(leadSheet, sys, {
 
     const extraAbove = Math.max(0, sysMaxStep - STAFF_TOP_STEP) * (sp * 0.5);
     const chordReserve = showChords ? 24 : 8;
-    const staffTopY = Math.round(chordReserve + 18 + extraAbove);
+    // A triplet's "3" sits beyond the stem tips (tupletMarkPositions), above
+    // the staff when stems point up: keep the bar-number and chord rows clear of it.
+    const tupletAbove = Number.isFinite(upTupletTopStep)
+        ? (upTupletTopStep - STAFF_TOP_STEP) * (sp * 0.5) + sp * 3.15 + sp * 2.3
+        : 0;
+    const staffTopY = Math.round(Math.max(chordReserve + 18 + extraAbove, chordReserve + 12 + tupletAbove));
     const staffBottomY = staffTopY + staffH;
     const yForStep = step => staffBottomY - (step - STAFF_BOTTOM_STEP) * (sp * 0.5);
 

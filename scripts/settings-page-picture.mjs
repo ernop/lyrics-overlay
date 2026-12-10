@@ -5,7 +5,10 @@
 // port serves it with a public-domain English folk song ("Shenandoah") and
 // made-up microphones (a stand-in pw-dump), so nothing of this computer's
 // devices or listening shows. Every temporary file is deleted at the end.
-// Run by scripts/update-readme-pictures.sh:
+// It then opens the lead-sheet editor on a second made-up song with a seeded
+// score (triplets, two voices, chords) and fails if the sheet is not drawn;
+// that picture (build/e2e-artifacts/lead-sheet-editor.png) is a check, not
+// a README picture. Run by scripts/update-readme-pictures.sh:
 //
 //   node scripts/settings-page-picture.mjs [--firefox PATH]
 import {execFileSync, spawn} from 'node:child_process';
@@ -22,6 +25,9 @@ const ARTIFACTS = path.join(root, 'build', 'e2e-artifacts');
 const OUT_LYRICS = path.join(ARTIFACTS, 'readme-settings.png');
 const OUT_MAP = path.join(ARTIFACTS, 'readme-settings-map.png');
 const OUT_SONG = path.join(ARTIFACTS, 'readme-settings-song.png');
+// Not a README picture: proves the sheet editor draws a made-up score with
+// triplets, two voices and chords (no test renders its SVG otherwise).
+const OUT_LEAD_SHEET = path.join(ARTIFACTS, 'lead-sheet-editor.png');
 const OUT_FULL = path.join(ARTIFACTS, 'readme-full-lyrics.png');
 
 const args = process.argv.slice(2);
@@ -42,6 +48,8 @@ const PW_DUMP = [
 ];
 
 const VIDEO_ID = 'shenandoah1';
+// The lead-sheet probe's own song, so its seeded score leaves the README pictures alone.
+const SHEET_VIDEO_ID = 'saltwaterjg';
 const SHENANDOAH_LINES = [
     [6.0, 'Oh Shenandoah, I long to hear you'],
     [13.5, 'Away, you rolling river'],
@@ -56,6 +64,31 @@ const SHENANDOAH_LINES = [
     [86.5, "'Tis seven long years since last I saw you"],
     [94.0, "Away, we're bound away, 'cross the wide Missouri"],
 ];
+
+/** A made-up melody for the lead sheet: C major, 90 BPM, a two-bar pattern
+ * with eighth triplets, a quarter-and-eighth triplet, a second voice and
+ * four chords, repeated over the whole track. */
+function makeSeededScore(duration) {
+    const spb = 60 / 90;
+    const beats = Array.from({length: Math.floor(duration / spb)}, (_, i) => i * spb);
+    const pattern = [[0, 1 / 3, 64], [1 / 3, 1 / 3, 65], [2 / 3, 1 / 3, 67], [1, 1, 69], [2, 2 / 3, 67], [8 / 3, 1 / 3, 65],
+        [3, 1, 64], [4, 2, 72], [6, 1, 71], [7, 2 / 3, 69], [7 + 2 / 3, 1 / 3, 67]];
+    const notes = [];
+    const chords = [];
+    for (let at = 0; (at + 8) * spb < duration; at += 8) {
+        for (const [beat, length, pitch] of pattern)
+            notes.push({id: notes.length + 1, start: (at + beat) * spb, end: (at + beat + length) * spb - 0.03, pitch, voice: 1});
+        notes.push({id: notes.length + 1, start: (at + 4) * spb, end: (at + 6) * spb - 0.03, pitch: 67, voice: 2});
+        [[0, 'major'], [5, 'major'], [7, '7'], [9, 'minor']].forEach(([root, quality], i) =>
+            chords.push({start: (at + i * 2) * spb, end: (at + i * 2 + 2) * spb, root, quality}));
+    }
+    return {
+        version: 2, videoId: SHEET_VIDEO_ID, status: 'ready', quality: 'standard', at: Date.now(), error: '',
+        duration, language: 'en', bpm: 90, meter: [4, 4], key: {root: 0, type: 'major', margin: 1},
+        tuningCents: 0, medianMidi: 67, beats, downbeats: beats.filter((_, i) => i % 4 === 0),
+        chords, notes, words: [], edits: {},
+    };
+}
 
 function makeFakeTranscript() {
     return {
@@ -189,6 +222,9 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
             gpuGate: null,
         },
     }));
+    const scoresDir = path.join(tmp, 'state', 'lyrics', 'scores');
+    fs.mkdirSync(scoresDir, {recursive: true});
+    fs.writeFileSync(path.join(scoresDir, `${SHEET_VIDEO_ID}.json`), JSON.stringify(makeSeededScore(214)));
     const service = spawn('gjs', ['-m', path.join(root, 'service', 'main.js'), '--settings', settingsPath],
         {env, stdio: ['ignore', 'pipe', 'pipe']});
     processes.push(service);
@@ -216,17 +252,17 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
         },
     }, {Origin: `http://localhost:${port}`});
 
-    const reportTrack = () => api('POST', '/api/report', {
+    const report = (videoId, title, currentTime, paused) => api('POST', '/api/report', {
         tabId: 1,
         addonVersion: manifest.version,
         sampledAt: Date.now(),
         heartbeatMs: 60_000,
         media: {
-            videoId: VIDEO_ID,
-            currentTime: 29,
+            videoId,
+            currentTime,
             duration: 214,
             playbackRate: 1,
-            paused: false,
+            paused,
             ended: false,
             muted: false,
             volume: 1,
@@ -235,8 +271,8 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
         },
         metadata: {
             host: 'www.youtube.com',
-            videoId: VIDEO_ID,
-            title: 'Shenandoah',
+            videoId,
+            title,
             author: 'Riverside Folk - Topic',
             lengthSeconds: 214,
             category: 'Music',
@@ -244,10 +280,11 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
             musicCards: [],
             mediaSession: null,
             ytmByline: '',
-            description: 'Provided to YouTube by Label\n\nShenandoah · Riverside Folk\n\nRiver Songs\n\n℗ 2026 Label',
+            description: `Provided to YouTube by Label\n\n${title} · Riverside Folk\n\nRiver Songs\n\n℗ 2026 Label`,
         },
         next: null,
     });
+    const reportTrack = () => report(VIDEO_ID, 'Shenandoah', 29, false);
     await reportTrack();
 
     // Wait until automatic local timing produces the timed candidate.
@@ -259,38 +296,7 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
     }
     // Freeze at line 4 ("Away, we're bound away, 'cross the wide Missouri") so the
     // Full Lyrics modal highlights a mid-song line cleanly.
-    await api('POST', '/api/report', {
-        tabId: 1,
-        addonVersion: manifest.version,
-        sampledAt: Date.now(),
-        heartbeatMs: 60_000,
-        media: {
-            videoId: VIDEO_ID,
-            currentTime: 29.5,
-            duration: 214,
-            playbackRate: 1,
-            paused: true,
-            ended: false,
-            muted: false,
-            volume: 1,
-            stalled: false,
-            adShowing: false,
-        },
-        metadata: {
-            host: 'www.youtube.com',
-            videoId: VIDEO_ID,
-            title: 'Shenandoah',
-            author: 'Riverside Folk - Topic',
-            lengthSeconds: 214,
-            category: 'Music',
-            musicVideoType: '',
-            musicCards: [],
-            mediaSession: null,
-            ytmByline: '',
-            description: 'Provided to YouTube by Label\n\nShenandoah · Riverside Folk\n\nRiver Songs\n\n℗ 2026 Label',
-        },
-        next: null,
-    });
+    await report(VIDEO_ID, 'Shenandoah', 29.5, true);
 
     const profile = path.join(tmp, 'profile');
     fs.mkdirSync(profile);
@@ -390,6 +396,35 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
     });
     await sleep(350);
     await capture(OUT_FULL);
+
+    // 5. The lead-sheet editor on the seeded score of the probe's own song.
+    await report(SHEET_VIDEO_ID, 'Saltwater Jig', 2, false);
+    const {result: sheet} = await session.send('script.evaluate', {
+        target: {context},
+        awaitPromise: true,
+        expression: `(async () => {
+            for (let i = 0; i < 80 && !document.getElementById('topbar')?.textContent.includes('Saltwater Jig'); i++)
+                await new Promise(r => setTimeout(r, 100));
+            [...document.querySelectorAll('#topbar button')].find(b => b.textContent.trim() === 'Lead sheet')?.click();
+            for (let i = 0; i < 80 && !document.querySelector('.ls-system-svg .ls-tuplet'); i++)
+                await new Promise(r => setTimeout(r, 100));
+            await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+            return JSON.stringify({
+                systems: document.querySelectorAll('.ls-system-svg').length,
+                tuplets: document.querySelectorAll('.ls-system-svg .ls-tuplet').length,
+                chords: document.querySelectorAll('.ls-system-svg .ls-chord-chip').length,
+                status: document.querySelector('.ls-status:not([hidden])')?.textContent ?? '',
+                topbar: document.getElementById('topbar')?.textContent.slice(0, 120) ?? null,
+            });
+        })()`,
+    });
+    const drawn = JSON.parse(sheet.value);
+    if (!drawn.systems || !drawn.tuplets || !drawn.chords) {
+        const {state} = await api('GET', '/api/state');
+        throw new Error(`the lead-sheet editor did not draw the seeded score: ${sheet.value}; service video ${state.videoId}, score ${JSON.stringify(state.score ?? null)?.slice(0, 200)}`);
+    }
+    console.log(`lead-sheet editor: ${sheet.value}`);
+    await capture(OUT_LEAD_SHEET);
 
     await session.send('session.end', {});
     session.close();
