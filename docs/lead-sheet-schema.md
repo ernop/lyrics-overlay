@@ -50,7 +50,9 @@ lyrics; an a cappella song has no chords).
 - **Meters** (`meters`), **keys** (`keys`), **tempos** (`tempos`): change
   lists. The first entry sits on the first bar (meters on bar 1, since the
   pickup takes bar 1's meter); later entries move strictly forward. Bar
-  length in ticks is `numerator * 96 / denominator` (`ticksPerBar`).
+  length in ticks is `numerator * 96 / denominator` (`ticksPerBar`);
+  `barTimeline(sheet)` lists every bar's absolute start tick, length and
+  recording times.
   Tempo is `quarterNotesPerMinute`, named so 6/8 cannot be misread; it is
   nominal for playback without the recording, while bar seconds carry the
   recording's real timing.

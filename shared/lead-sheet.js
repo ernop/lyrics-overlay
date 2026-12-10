@@ -230,15 +230,27 @@ function barLengthTicks(sheet, bar) {
     return ticksPerBar(meterAtBar(sheet.meters, bar));
 }
 
-/** Absolute tick of a bar position from the first bar's start; bars hold whole meter lengths. */
-function makeTickIndex(sheet) {
-    const starts = new Map();
+/**
+ * Every bar with its absolute start tick (from the first bar's start) and
+ * length in ticks, plus its recording times. Needs valid meters and bars.
+ * @param {any} sheet
+ * @returns {{number: number, startTick: number, ticks: number, startSeconds: number|null, endSeconds: number|null}[]}
+ */
+export function barTimeline(sheet) {
     let cursor = 0;
-    for (const bar of sheet.bars) {
-        starts.set(bar.number, cursor);
-        cursor += barLengthTicks(sheet, bar.number);
-    }
-    return {startOf: number => starts.get(number), endTick: cursor};
+    return sheet.bars.map(bar => {
+        const ticks = barLengthTicks(sheet, bar.number);
+        const entry = {number: bar.number, startTick: cursor, ticks, startSeconds: bar.startSeconds, endSeconds: bar.endSeconds};
+        cursor += ticks;
+        return entry;
+    });
+}
+
+function makeTickIndex(sheet) {
+    const timeline = barTimeline(sheet);
+    const starts = new Map(timeline.map(bar => [bar.number, bar.startTick]));
+    const last = timeline[timeline.length - 1];
+    return {startOf: number => starts.get(number), endTick: last.startTick + last.ticks};
 }
 
 function validatePosition(item, path, sheet, barRange) {

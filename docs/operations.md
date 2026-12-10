@@ -146,6 +146,9 @@ overlay, and the testing lessons behind the rules. What it is for:
 
 - `npm test`: every unit suite plus the real gjs service against a stub
   LRCLIB, about 4 s. `npm run lint`: `web-ext lint` on the extension.
+- `npm run eval -- <corpus-dir>`: scores produced lead sheets against
+  reference sheets, offline and CPU only (docs/benchmark.md). Not part of
+  `npm test`; its own metric tests are.
 - `npm run test:desktop`: a hermetic headless GNOME Shell 50 **with
   XWayland**, running the real `service/`, standalone `desktop/`, and
   `lyrics-overlay-raiser@ernop` under constant GC (~16 s). Tests tray button

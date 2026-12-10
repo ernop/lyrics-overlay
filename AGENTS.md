@@ -10,6 +10,7 @@ the doc that owns your change. Every doc in the repository is listed here.
 | [docs/architecture.md](docs/architecture.md) | Parts, report contract and HTTP guards, browser commands, the ytarchive hand-off, settings, pitch capture and the song's key, what the overlay shows when, YouTube page facts, service core, D-Bus, GJS lifetime rules |
 | [docs/operations.md](docs/operations.md) | Install, restart, verify, tests, release, testing lessons |
 | [docs/lead-sheet-schema.md](docs/lead-sheet-schema.md) | The canonical lead-sheet document (L1/L2/L3), its rules and decisions, and how voice-wei shares it |
+| [docs/benchmark.md](docs/benchmark.md) | Accuracy and usability scores for lead sheets, the corpus layout, and the current baseline |
 
 ## Working method
 

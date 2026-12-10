@@ -10,6 +10,7 @@
     "test:service": "node --test tests/service-gjs.test.mjs",
     "test:desktop": "node --test tests/e2e/desktop.e2e.mjs",
     "lint": "web-ext lint --source-dir firefox --self-hosted",
+    "eval": "node eval/run.mjs",
     "release:firefox": "bash scripts/release-firefox.sh"
   },
   "devDependencies": {
