@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {isLeadSheetError, reduceToLevel, validateLeadSheet} from '../shared/lead-sheet.js';
-import {isProducerError, produceLeadSheet} from '../shared/lead-sheet-producer.js';
+import {isProducerError, matchInOrder, produceLeadSheet} from '../shared/lead-sheet-producer.js';
 
 const Q = 24;
 
@@ -98,12 +98,37 @@ test('words Whisper did not hear are spread over the line\'s notes', () => {
     assert.equal(report.unplacedWords, 0);
 });
 
-test('a word with no note of its own is sung with the word before it', () => {
+test('a word heard inside a held note re-sings its pitch: the note is split there', () => {
     const base = record();
     const words = [...base.words.slice(0, 3), {start: 2.5, end: 2.8, word: 'old'}, base.words[3]];
+    const {sheet, sources, report} = produceLeadSheet({...base, words}, options({lyricLines: [{time: 0.9, text: 'Down the lantern old road'}]}));
+    assert.deepEqual(sheet.lyrics.map(l => [l.bar, l.tick, l.text]),
+        [[2, 0, 'Down'], [2, Q, 'the'], [2, 2 * Q, 'lantern'], [2, 3 * Q, 'old'], [3, 0, 'road']]);
+    assert.deepEqual(sheet.melody.slice(2, 4).map(n => [n.id, n.tick, n.durationTicks, n.midi]),
+        [['m-3', 2 * Q, Q, 71], ['m-3~2', 3 * Q, Q, 71]]);
+    assert.equal(sources['m-3~2'].recordId, '3', 'both halves edit the record note');
+    assert.equal(report.splitNotes, 1);
+    assert.equal(report.unplacedWords, 0);
+});
+
+test('a word with no note of its own is sung with the word before it', () => {
+    // "old" is heard 0.1 s after "lantern", on the same grid point: no note
+    // can start there, so it shares the note.
+    const base = record();
+    const words = [...base.words.slice(0, 3), {start: 2.1, end: 2.4, word: 'old'}, base.words[3]];
     const {sheet, report} = produceLeadSheet({...base, words}, options({lyricLines: [{time: 0.9, text: 'Down the lantern old road'}]}));
     assert.deepEqual(sheet.lyrics.map(l => l.text), ['Down', 'the', 'lantern old', 'road']);
+    assert.equal(report.splitNotes, 0);
     assert.equal(report.unplacedWords, 1);
+});
+
+test('words go on the note starts that place the most of them, in order', () => {
+    // Nearest-first would give "B" (1.30 s) to nothing: "A" (1.20 s) is a
+    // little nearer the 1.25 s note than the 1.0 s one.
+    assert.deepEqual(matchInOrder([1.2, 1.3], [1.0, 1.25]), [0, 1]);
+    assert.deepEqual(matchInOrder([1.0, 1.05], [1.0]), [0, -1]);
+    assert.deepEqual(matchInOrder([1.0], [0.4, 1.4]), [-1], 'no note within 0.45 s before or 0.3 s after');
+    assert.deepEqual(matchInOrder([1.0, 2.0], [0.85, 1.05, 2.05]), [1, 2], 'the smaller total offset among equal counts');
 });
 
 test('an isolated octave slip is folded back toward its neighbours', () => {

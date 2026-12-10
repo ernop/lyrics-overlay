@@ -199,18 +199,20 @@ Tests: `tests/lead-sheet-producer.test.mjs`.
   known once the sheet is made), or an unreadable symbol stored before
   that check, is listed in `report.ignoredChordOverrides`.
 - **Lyrics:** each lyric line's words are timed against the vocal's
-  Whisper words (`alignDisplayWordsToAudio`). With a melody, a word
-  Whisper heard goes on the note starting nearest to it (from 0.45 s
-  before to 0.3 s after), in order; the words of a line it did not hear
-  are spread evenly over that line's free notes between their heard
-  neighbours; a word left without a note is sung with the word before it
+  Whisper words (`alignDisplayWordsToAudio`). With a melody, the words
+  Whisper heard go on note starts from 0.45 s before to 0.3 s after them,
+  in order, one word per note (`matchInOrder`: the most words placed,
+  then the smallest total offset). A heard word that still has no note
+  but is sung inside a held note splits that note on the grid: the
+  extractor hears one note while the pitch does not move, so the word
+  re-sings it (`report.splitNotes`; ids `m-12~2`, both halves edit
+  record note 12). The words of a line Whisper did not hear are spread
+  evenly over that line's free notes between their heard neighbours; a
+  word left without a note is sung with the word before it
   (`report.unplacedWords`). Without a melody words sit on the eighth
   grid. With no lyric lines (the song has none), the vocal's transcribed
   words are the lyrics, all counted as heard. Whole words, no hyphenated
-  syllables yet. On 41 real songs with synced lyrics (2026-12-10), 26.6 %
-  of lyric entries still hold more than one word and 61.5 % of melody
-  notes carry a lyric: most words with no note of their own sit where the
-  melody extraction found no new onset.
+  syllables yet. Measurements: docs/benchmark.md, "Lyric placement".
 - **Left hand (L3):** each chord in root position, root between E2 and
   D#3, at most four notes inside an octave, struck again at every bar
   line it crosses.

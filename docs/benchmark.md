@@ -236,3 +236,39 @@ The 13 real 2/4 songs cannot be re-tracked (their audio is not kept). In
 changes would not choose the 4/4 phase for them either; only Beat This!'s
 own downbeat strength can, which is what the rule above uses. They change
 when they are next analysed.
+
+### Lyric placement (2026-12-10)
+
+41 real songs with synced lyrics (90.4 % of lyric words heard by
+Whisper), through the producer with their lyric lines; counts only.
+"Stacked" is a lyric entry holding more than one word (all 41 songs).
+Each word without a note of its own was classified by what the record
+shows at its time, on the songs whose lyric entries map back to their
+words one to one (33 songs and 7,090 words before, 35 and 7,319 after).
+
+| Words without a note | Before | After |
+|----------------------|--------|-------|
+| onset near, a neighbour took it | 866 | 358 |
+| inside a held note | 582 | 122 |
+| line not heard, too few free notes | 301 | 319 |
+| nearest onset 0.3-1.0 s away | 168 | 167 |
+| producer dropped the onset, or no voice | 41 | 32 |
+| all, share of words | 27.6 % | 13.6 % |
+| lyric entries stacked | 26.6 % | 12.2 % |
+| melody notes with a lyric | 61.5 % | 66.8 % |
+
+Whisper's word starts sit close to note starts (nearest kept onset minus
+word start: median -0.02 s, 80 % within +-0.28 s), so timing was not the
+main cause. Two changes: words are matched to note starts by the
+in-order matching that places the most words (nearest-first left a word
+without a note whenever the word before it took the note after it:
+27.6 % -> 25.2 % alone), then a heard word inside a held note splits
+that note (to 13.6 %). Splitting adds notes (median 204 -> 228 per song)
+without making the melody denser to sing: on 60 real records the
+densest-second, longest-phrase and range scores are unchanged and the
+octave-leap and out-of-key flags drop (15 -> 13, 28 -> 26).
+
+What is left: words of lines Whisper did not hear (its words matched
+90.4 % of lyric words), words whose nearest note start is 0.3-1.0 s away,
+and syllables faster than the eighth grid, which share a note.
+

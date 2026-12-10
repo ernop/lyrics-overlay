@@ -115,6 +115,67 @@ function leftHandVoicing(chord) {
  *   record note it came from (`recordId`, `pitch` before scale snapping,
  *   `startSeconds`, `endSeconds`, `edited`, `added`).
  */
+/**
+ * Matches words to note starts, both in time order, each note to at most one
+ * word and in the same order: a word may go on a note starting from
+ * WORD_BEFORE_NOTE_SECONDS before it to WORD_AFTER_NOTE_SECONDS after it.
+ * Of all such matchings it takes one placing the most words, and of those
+ * the smallest total offset. (Taking each word's nearest free note in turn
+ * leaves a word without a note whenever the word before it took the note
+ * after it: 44 % of the words without a note on 41 real songs.)
+ * @param {number[]} times word starts, seconds, ascending
+ * @param {number[]} starts note starts, seconds, ascending
+ * @returns {number[]} per word, the index of its note or -1
+ */
+export function matchInOrder(times, starts) {
+    const words = times.length;
+    const notes = starts.length;
+    // Each match is worth 1 less its offset scaled so that all offsets
+    // together weigh under one match: more words placed always wins.
+    const offsetWeight = 1 / (Math.max(WORD_BEFORE_NOTE_SECONDS, WORD_AFTER_NOTE_SECONDS) * (words + 1));
+    const width = notes + 1;
+    const step = new Uint8Array((words + 1) * width); // 0 skip the word, 1 skip the note, 2 match
+    let previous = new Float64Array(width);
+    for (let j = 1; j <= notes; j++)
+        step[j] = 1;
+    for (let i = 1; i <= words; i++) {
+        const current = new Float64Array(width);
+        for (let j = 1; j <= notes; j++) {
+            let value = previous[j];
+            let how = 0;
+            if (current[j - 1] > value) {
+                value = current[j - 1];
+                how = 1;
+            }
+            const offset = starts[j - 1] - times[i - 1];
+            if (offset >= -WORD_BEFORE_NOTE_SECONDS && offset <= WORD_AFTER_NOTE_SECONDS) {
+                const matched = previous[j - 1] + 1 - Math.abs(offset) * offsetWeight;
+                if (matched > value) {
+                    value = matched;
+                    how = 2;
+                }
+            }
+            current[j] = value;
+            step[i * width + j] = how;
+        }
+        previous = current;
+    }
+    const noteOf = times.map(() => -1);
+    for (let i = words, j = notes; i > 0 && j > 0;) {
+        const how = step[i * width + j];
+        if (how === 2) {
+            noteOf[i - 1] = j - 1;
+            i--;
+            j--;
+        } else if (how === 1) {
+            j--;
+        } else {
+            i--;
+        }
+    }
+    return noteOf;
+}
+
 /** A chord edit's key: the sheet's bar number and quarter notes into the bar ("3:1.5"). */
 export const CHORD_OVERRIDE_KEY = /^(\d+):(\d+(?:\.\d+)?)$/u;
 
@@ -130,7 +191,7 @@ export function produceLeadSheet(record, {lyricLines, scaleSnap, song, source, g
     const duration = Number(record.duration) || 0;
     const {timeToBeat, beatToTime} = buildBeatTimeMap(score.beats, score.bpm, duration);
     const report = {
-        droppedShortNotes: 0, mergedNotes: 0, octaveFolded: 0, scaleSnapped: 0,
+        droppedShortNotes: 0, mergedNotes: 0, splitNotes: 0, octaveFolded: 0, scaleSnapped: 0,
         unplacedWords: 0, ignoredChordOverrides: [], introBars: 0, gridTicks: 0,
     };
 
@@ -202,6 +263,37 @@ export function produceLeadSheet(record, {lyricLines, scaleSnap, song, source, g
             const text = String(word.word ?? '').trim();
             if (text && Number.isFinite(Number(word.start)))
                 words.push({text, start: Number(word.start), heard: true, line: null, lineEnd: false});
+        }
+    }
+
+    // A heard word that no note starts near but that is sung inside a held
+    // note re-sings that note's pitch: the extractor hears one note while the
+    // pitch does not move. Split the note there, on the grid, so the word has
+    // a note of its own. (On 41 real songs, 61 % of the words left without a
+    // note were inside a held note or crowded onto one note start.) Words
+    // Whisper did not hear have no time of their own and split nothing.
+    if (melody.length) {
+        const heard = words.filter(word => word.heard && word.text.length <= MAX_SYLLABLE_TEXT);
+        const placedFirst = matchInOrder(heard.map(word => word.start), melody.map(note => note.start));
+        const cutsByNote = new Map();
+        heard.forEach((word, k) => {
+            if (placedFirst[k] >= 0)
+                return;
+            const beat = snap(timeToBeat(word.start));
+            const held = melody.find(note => note.onset < beat && beat < note.end);
+            if (held && !(cutsByNote.get(held) ?? []).some(cut => cut.beat === beat))
+                cutsByNote.set(held, [...(cutsByNote.get(held) ?? []), {beat, start: word.start}]);
+        });
+        for (const [held, cuts] of cutsByNote) {
+            cuts.sort((a, b) => a.beat - b.beat);
+            const pieces = cuts.map((cut, i) => ({
+                ...held, id: `${held.id}~${i + 2}`, onset: cut.beat, start: cut.start, end: cuts[i + 1]?.beat ?? held.end,
+            }));
+            held.end = cuts[0].beat;
+            melody.splice(melody.indexOf(held) + 1, 0, ...pieces);
+            for (const piece of pieces)
+                sources[piece.id] = sources[held.id];
+            report.splitNotes += pieces.length;
         }
     }
 
@@ -283,31 +375,17 @@ export function produceLeadSheet(record, {lyricLines, scaleSnap, song, source, g
     }));
     const melodyOut = notesOut(melody);
 
-    // Lyrics with a melody: a word Whisper heard goes on the note starting
-    // nearest to it, in order. The words of a line it did not hear are spread
+    // Lyrics with a melody: the words Whisper heard go on note starts near
+    // them, in order (matchInOrder). The words of a line it did not hear are spread
     // over the free notes of that line between their heard neighbours, as the
     // line was sung. A word left without a note is sung with the word before
     // it (or, at the start, the word after). Without a melody words sit on
     // the eighth grid.
     const noteOf = words.map(() => -1);
     if (melody.length) {
-        let nextNote = 0;
-        words.forEach((word, wi) => {
-            if (!word.heard || word.text.length > MAX_SYLLABLE_TEXT)
-                return;
-            let best = -1;
-            for (let i = nextNote; i < melody.length; i++) {
-                const offset = melody[i].start - word.start;
-                if (offset > WORD_AFTER_NOTE_SECONDS)
-                    break;
-                if (offset >= -WORD_BEFORE_NOTE_SECONDS && (best < 0 || Math.abs(offset) < Math.abs(melody[best].start - word.start)))
-                    best = i;
-            }
-            if (best >= 0) {
-                noteOf[wi] = best;
-                nextNote = best + 1;
-            }
-        });
+        const heard = words.flatMap((word, wi) => (word.heard && word.text.length <= MAX_SYLLABLE_TEXT ? [wi] : []));
+        matchInOrder(heard.map(wi => words[wi].start), melody.map(note => note.start))
+            .forEach((note, k) => { noteOf[heard[k]] = note; });
         let prevNote = -1;
         for (let a = 0; a < words.length;) {
             if (words[a].heard || words[a].text.length > MAX_SYLLABLE_TEXT) {

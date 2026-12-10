@@ -301,7 +301,8 @@ function engrave({sheet, secondVoice, sources, report}, {displayKey, clefOverrid
                     const absStart = bar.startTick + f.tick;
                     items.push({
                         kind: 'note',
-                        id: `${note.source.recordId}:${p.pieceIdx}:${fi}`,
+                        // The note's own id: two sheet notes split from one record note share its recordId.
+                        id: `${note.id}:${p.pieceIdx}:${fi}`,
                         noteId: note.source.recordId,
                         voice: note.voice,
                         barNumber,
