@@ -11,7 +11,7 @@
 import {SCALES, pitchClassNames} from '/shared/scales.js';
 import {isLeadSheetError, parseChordSymbol} from '/shared/lead-sheet.js';
 import {buildLeadSheet, sampleLeadSheetForPreview} from '/shared/lead-sheet-engraver.js';
-import {isProducerError} from '/shared/lead-sheet-producer.js';
+import {CHORD_OVERRIDE_KEY, isProducerError} from '/shared/lead-sheet-producer.js';
 import {
     MIDDLE_STAFF_STEP, STAFF_BOTTOM_STEP, STAFF_TOP_STEP,
     applyScoreEdits, findActiveLeadSheetPosition, layoutSystemLyrics, tupletMarkPositions,
@@ -838,7 +838,7 @@ function renderSystemSvg(leadSheet, sys, {
  * including a collapsible in-sheet Display & Layout config drawer with live
  * view directly onto the white sheet below.
  */
-export function createLeadSheetModal({model, call, command, set, showBanner, view, trackEvent = null}) {
+export function createLeadSheetModal({model, call, command, set, view, trackEvent = null}) {
     let open = false;
     let configOpen = false;
     let payload = null;
@@ -1329,6 +1329,17 @@ export function createLeadSheetModal({model, call, command, set, showBanner, vie
     );
     const inspectorBar = el('div', {class: 'ls-inspector'}, noteReadout, noteActions);
 
+    // Above the scrolling paper so it stays in view; the page's own banner
+    // sits under this modal.
+    const saveErrorText = el('span', {});
+    const saveErrorBar = el('div', {class: 'ls-paper-banner ls-save-error', role: 'alert', hidden: 'hidden'},
+        saveErrorText,
+        el('button', {type: 'button', class: 'compact', onClick: () => showSaveError(null)}, 'Dismiss'));
+    function showSaveError(reason) {
+        saveErrorText.textContent = reason ? `Edit not saved: ${reason}` : '';
+        saveErrorBar.hidden = !reason;
+    }
+
     // White sheet-music paper container
     const paperHeader = el('div', {class: 'ls-paper-head'});
     const systemsWrap = el('div', {class: 'ls-systems-wrap'});
@@ -1348,6 +1359,7 @@ export function createLeadSheetModal({model, call, command, set, showBanner, vie
     configDrawer,
     songToolbar,
     inspectorBar,
+    saveErrorBar,
     body);
 
     const backdrop = el('div', {class: 'modal-backdrop', hidden: 'hidden'}, dialog);
@@ -1379,6 +1391,9 @@ export function createLeadSheetModal({model, call, command, set, showBanner, vie
     async function saveEdits(nextEdits, pushHistory = true) {
         if (!payload?.score || isSample)
             return;
+        showSaveError(null);
+        const shownBefore = payload;
+        const historyBefore = {undo: [...undoStack], redo: [...redoStack]};
         if (pushHistory) {
             undoStack.push(currentEdits());
             if (undoStack.length > 60)
@@ -1390,6 +1405,17 @@ export function createLeadSheetModal({model, call, command, set, showBanner, vie
             score: {...payload.score, edits: cloneEdits(nextEdits)},
         };
         rebuildAndRender();
+        // A refused edit must not stay on the sheet as if it were saved.
+        const rollBack = reason => {
+            if (payload.videoId === shownBefore.videoId) {
+                payload = shownBefore;
+                undoStack = historyBefore.undo;
+                redoStack = historyBefore.redo;
+                rebuildAndRender();
+            }
+            showSaveError(reason);
+            updateStatus('');
+        };
         saving = true;
         updateStatus('Saving\u2026');
         try {
@@ -1397,17 +1423,11 @@ export function createLeadSheetModal({model, call, command, set, showBanner, vie
                 videoId: payload.videoId,
                 edits: nextEdits,
             });
-            if (res?.ok && res.score) {
-                payload = {...payload, score: res.score};
-                lastFetchedEditedAt = res.score.editedAt ?? null;
-                updateStatus('Saved');
-            } else {
-                showBanner(res?.error || 'Could not save lead sheet edit');
-                updateStatus('');
-            }
+            payload = {...payload, score: res.score};
+            lastFetchedEditedAt = res.score.editedAt ?? null;
+            updateStatus('Saved');
         } catch (error) {
-            showBanner(`Could not save lead sheet edit: ${error.message}`);
-            updateStatus('');
+            rollBack(error.message);
         } finally {
             saving = false;
             syncToolbarState();
@@ -1818,7 +1838,7 @@ export function createLeadSheetModal({model, call, command, set, showBanner, vie
                 }),
             }, 'Remove them');
             const where = ignoredChords.map(key => {
-                const m = /^(\d+):(\d+(?:\.\d+)?)$/u.exec(key);
+                const m = CHORD_OVERRIDE_KEY.exec(key);
                 return m ? `bar ${m[1]} beat ${Number(m[2]) + 1}` : key;
             }).join(', ');
             systemsWrap.append(el('div', {class: 'ls-paper-banner', role: 'alert'},

@@ -58,9 +58,11 @@ function respondEmpty(message) {
 }
 
 class RequestError extends Error {
-    constructor(status, text) {
+    /** `code` is a structured reason for logs and the page, when there is one. */
+    constructor(status, text, code = null) {
         super(text);
         this.status = status;
+        this.code = code;
     }
 }
 
@@ -356,7 +358,9 @@ export function startHttp({port, hostname, files, core, browser, addon, settings
                 target: targetId ?? core.state().videoId ?? undefined,
                 meta: {ok: Boolean(outcome.ok), editKeys: Object.keys(json.edits ?? {}), error: outcome.error ?? null},
             });
-            respondJson(message, outcome.ok ? 200 : 400, outcome);
+            if (!outcome.ok)
+                throw new RequestError(400, outcome.error, outcome.code);
+            respondJson(message, 200, outcome);
             return;
         }
         }
@@ -483,9 +487,9 @@ export function startHttp({port, hostname, files, core, browser, addon, settings
             handle(message, path);
         } catch (error) {
             if (error instanceof RequestError) {
-                log(`${path} (${error.status}): ${error.message}`);
-                telemetry?.record({source: 'service', action: 'http.reject', target: path, meta: {status: error.status, error: error.message}});
-                respondJson(message, error.status, {error: error.message});
+                log(`${path} (${error.status}${error.code ? ` ${error.code}` : ''}): ${error.message}`);
+                telemetry?.record({source: 'service', action: 'http.reject', target: path, meta: {status: error.status, code: error.code, error: error.message}});
+                respondJson(message, error.status, {error: error.message, code: error.code});
             } else if (isReportError(error) || isSettingsError(error)) {
                 log(`refused ${path}: ${error.message}`);
                 telemetry?.record({source: 'service', action: 'http.reject', target: path, meta: {status: 400, error: error.message}});

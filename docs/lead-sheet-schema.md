@@ -193,9 +193,11 @@ Tests: `tests/lead-sheet-producer.test.mjs`.
   consecutive repeats merge; a chord sounds until the next one (no
   `no-chord` is inferred yet). The owner's chord overrides are keyed
   `"bar:quarters"`: the sheet's bar number and quarter notes into the
-  bar (`"3:0"`, `"3:1.5"`). An empty symbol removes the chord; a key
-  outside the sheet or a symbol `parseChordSymbol` cannot read is listed
-  in `report.ignoredChordOverrides`.
+  bar (`"3:0"`, `"3:1.5"`). An empty symbol removes the chord. The
+  service refuses to store a malformed key or a symbol `parseChordSymbol`
+  cannot read (400 `unreadable_chord`); a key outside the sheet (only
+  known once the sheet is made), or an unreadable symbol stored before
+  that check, is listed in `report.ignoredChordOverrides`.
 - **Lyrics:** each lyric line's words are timed against the vocal's
   Whisper words (`alignDisplayWordsToAudio`). With a melody, a word
   Whisper heard goes on the note starting nearest to it (from 0.45 s

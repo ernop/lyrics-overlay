@@ -553,6 +553,20 @@ process.stdout.write(JSON.stringify({
     const editBody = JSON.parse(edit.body);
     assert.equal(editBody.ok, true);
     assert.equal(editBody.score.edits.tempoMul, 2);
+
+    // A chord the sheet cannot read is refused, logged with its code and
+    // place (not its text), and nothing of that edit is stored.
+    const badChord = await pagePost(port, '/api/score/edit', {videoId: 'scorevid123', edits: {tempoMul: 1, chordOverrides: {'3:1.5': 'my riff'}}});
+    assert.equal(badChord.status, 400);
+    assert.deepEqual(JSON.parse(badChord.body), {
+        error: 'the chord edit at bar 3 beat 2.5 is not a chord symbol the sheet can read (like C, F#m7, Bb/D)',
+        code: 'unreadable_chord',
+    });
+    await waitFor(async () => /\/api\/score\/edit \(400 unreadable_chord\): the chord edit at bar 3 beat 2\.5/u.test(serviceLog), 'the refused chord edit in the log');
+    assert.doesNotMatch(serviceLog, /my riff/u);
+    const kept = JSON.parse((await request(port, {urlPath: '/api/score'})).body);
+    assert.equal(kept.score.edits.tempoMul, 2);
+    assert.equal(kept.score.edits.chordOverrides, undefined);
 });
 
 test('telemetry logs user actions locally with coalescing and stripping, and CycleSong cycles playing tabs', async t => {

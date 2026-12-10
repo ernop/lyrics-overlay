@@ -32,9 +32,11 @@ const DEFAULT_FONTS = Object.freeze([
 ]);
 
 class RequestError extends Error {
-    constructor(status, text) {
+    /** `code` is a structured reason for logs and the page, when there is one. */
+    constructor(status, text, code = null) {
         super(text);
         this.status = status;
+        this.code = code;
     }
 }
 
@@ -283,7 +285,9 @@ export function startHttp({port, hostname, files, core, browser, addon, settings
                 videoId: typeof json.videoId === 'string' ? json.videoId : null,
                 edits: json.edits ?? {},
             });
-            respondJson(res, outcome.ok ? 200 : 400, outcome);
+            if (!outcome.ok)
+                throw new RequestError(400, outcome.error, outcome.code);
+            respondJson(res, 200, outcome);
             return;
         }
         }
@@ -450,8 +454,8 @@ export function startHttp({port, hostname, files, core, browser, addon, settings
             if (res.writableEnded)
                 return;
             if (error instanceof RequestError) {
-                log(`${urlPath} (${error.status}): ${error.message}`);
-                respondJson(res, error.status, {error: error.message});
+                log(`${urlPath} (${error.status}${error.code ? ` ${error.code}` : ''}): ${error.message}`);
+                respondJson(res, error.status, {error: error.message, code: error.code});
             } else if (isReportError(error) || isSettingsError(error)) {
                 log(`refused ${urlPath}: ${error.message}`);
                 respondJson(res, 400, {error: error.message});

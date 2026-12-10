@@ -115,6 +115,9 @@ function leftHandVoicing(chord) {
  *   record note it came from (`recordId`, `pitch` before scale snapping,
  *   `startSeconds`, `endSeconds`, `edited`, `added`).
  */
+/** A chord edit's key: the sheet's bar number and quarter notes into the bar ("3:1.5"). */
+export const CHORD_OVERRIDE_KEY = /^(\d+):(\d+(?:\.\d+)?)$/u;
+
 export function produceLeadSheet(record, {lyricLines, scaleSnap, song, source, generatedAt, generator = 'lyrics-overlay lead-sheet producer'}) {
     checkRecord(record);
     if (!Array.isArray(lyricLines))
@@ -246,7 +249,7 @@ export function produceLeadSheet(record, {lyricLines, scaleSnap, song, source, g
         if (chord.beat >= firstBarBeat && !chordAt.has(chord.beat))
             chordAt.set(chord.beat, chord);
     for (const [key, symbol] of Object.entries(score.chordOverrides ?? {})) {
-        const match = /^(\d+):(\d+(?:\.\d+)?)$/u.exec(key);
+        const match = CHORD_OVERRIDE_KEY.exec(key);
         const bar = match ? Number(match[1]) : NaN;
         const tick = match ? Math.round(Number(match[2]) * TICKS_PER_QUARTER) : NaN;
         if (!(bar >= 1 && bar <= barCount && tick < beatsPerBar * ticksPerBeat)) {

@@ -78,9 +78,14 @@ async function call(method, path, body) {
         headers: body === undefined ? {} : {'Content-Type': 'application/json'},
         body: body === undefined ? undefined : JSON.stringify(body),
     });
-    const json = response.status === 204 ? null : await response.json();
+    // Only the service's own answers are JSON; anything in between (a proxy
+    // or a dying service) answers with something else, said plainly here.
+    const isJson = (response.headers.get('Content-Type') ?? '').startsWith('application/json');
+    const json = response.status !== 204 && isJson ? await response.json() : null;
     if (!response.ok)
         throw new Error(json?.error ?? `the service answered ${response.status}`);
+    if (response.status !== 204 && !isJson)
+        throw new Error(`the service answered ${response.status} without JSON`);
     return json;
 }
 
@@ -2153,7 +2158,7 @@ async function start() {
     buildTopBar();
     buildStage();
     buildLyricsModal();
-    createLeadSheetModal({model, call, command, set, showBanner, view, trackEvent});
+    createLeadSheetModal({model, call, command, set, view, trackEvent});
     buildWorkspace();
     render();
     trackEvent('ui.page_open', {

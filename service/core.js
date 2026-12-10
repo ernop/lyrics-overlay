@@ -14,6 +14,8 @@ import {
     buildLookupCandidates, candidateKey, chooseAutomatic, rankRecords, recordHasTimed,
     searchSettlesLookup,
 } from '../shared/lyric-text.js';
+import {parseChordSymbol} from '../shared/lead-sheet.js';
+import {CHORD_OVERRIDE_KEY} from '../shared/lead-sheet-producer.js';
 import {SCALES} from '../shared/scales.js';
 import {deriveIdentity, deriveNextIdentity, describeIdentity} from '../shared/song-identity.js';
 import {countScoreVoices, projectAnalysisState} from './analyzer.js';
@@ -281,6 +283,37 @@ function scoreStageMessage(stage) {
     }
 }
 
+const MAX_CHORD_EDITS = 2000;
+const MAX_CHORD_SYMBOL = 16;
+
+/**
+ * Why a set of chord edits cannot be stored, or null. Each key is
+ * "bar:quarters" and each symbol one `parseChordSymbol` reads (empty removes
+ * the chord): a chord the sheet cannot read would be dropped when the sheet
+ * is made, after the owner saw it saved. Names the place, never the text.
+ */
+function chordEditProblem(chordOverrides) {
+    if (chordOverrides === undefined)
+        return null;
+    if (!chordOverrides || typeof chordOverrides !== 'object' || Array.isArray(chordOverrides))
+        return 'chord edits must be an object of chord symbols by bar';
+    const entries = Object.entries(chordOverrides);
+    if (entries.length > MAX_CHORD_EDITS)
+        return `at most ${MAX_CHORD_EDITS} chord edits per song`;
+    for (const [key, symbol] of entries) {
+        const place = CHORD_OVERRIDE_KEY.exec(key);
+        if (!place)
+            return 'a chord edit is not keyed by bar and beat';
+        const where = `bar ${place[1]} beat ${Number(place[2]) + 1}`;
+        if (typeof symbol !== 'string')
+            return `the chord edit at ${where} is not text`;
+        const text = symbol.trim();
+        if (text.length > MAX_CHORD_SYMBOL || (text && !parseChordSymbol(text)))
+            return `the chord edit at ${where} is not a chord symbol the sheet can read (like C, F#m7, Bb/D)`;
+    }
+    return null;
+}
+
 function sanitizeScoreEdits(raw) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw))
         return {};
@@ -354,15 +387,8 @@ function sanitizeScoreEdits(raw) {
         if (added.length)
             out.addedNotes = added;
     }
-    if (raw.chordOverrides && typeof raw.chordOverrides === 'object' && !Array.isArray(raw.chordOverrides)) {
-        const chords = {};
-        let count = 0;
-        for (const [k, v] of Object.entries(raw.chordOverrides)) {
-            if (++count > 2000)
-                break;
-            if (typeof v === 'string')
-                chords[String(k)] = v.trim().slice(0, 16);
-        }
+    if (raw.chordOverrides) {
+        const chords = Object.fromEntries(Object.entries(raw.chordOverrides).map(([k, v]) => [k, v.trim()]));
         if (Object.keys(chords).length)
             out.chordOverrides = chords;
     }
@@ -883,10 +909,13 @@ export class LyricsCore {
     editScore({videoId = null, edits = {}}) {
         const targetId = videoId || this._activeSession()?.videoId;
         if (!targetId)
-            return {ok: false, error: 'No active video'};
+            return {ok: false, code: 'no_active_video', error: 'No active video'};
         const existing = this._score(targetId);
         if (!existing || existing.status !== 'ready')
-            return {ok: false, error: 'No extracted score for this song yet'};
+            return {ok: false, code: 'no_score', error: 'No extracted score for this song yet'};
+        const chordProblem = chordEditProblem(edits?.chordOverrides);
+        if (chordProblem)
+            return {ok: false, code: 'unreadable_chord', error: chordProblem};
         const nextEdits = sanitizeScoreEdits(edits);
         const updated = {...existing, edits: nextEdits, editedAt: this._deps.clock.now()};
         this._scores.set(targetId, updated);

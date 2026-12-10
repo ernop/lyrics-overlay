@@ -536,6 +536,12 @@ Active when `scoreGenerator` is configured in `settings.json` and either
   on its own `GetScore()` / `ScoreChanged(s)` channel (`core.scorePayload()`
   with `{active, videoId, title, status, quality, stage, message, score,
   lyricsLines, clock}`) and `GET /api/score` / `POST /api/score/edit`.
+  An edit the service cannot store is refused whole with 400
+  `{error, code}` and logged with its code: `unreadable_chord` (a chord
+  edit not keyed "bar:quarters" or a symbol `parseChordSymbol` cannot
+  read; the message names the bar and beat, never the text), `no_score`,
+  `no_active_video`. The sheet editor then shows "Edit not saved" above
+  the paper and takes the edit back off the sheet.
   `generate-score.py` accepts `--prompt-file` (0600 temp file from LRCLIB
   reference lyrics) and `--fresh-audio`, returning `segments` alongside notes
   and chords so `LyricsCore._finishScore()` fuses vocal-isolated Whisper

@@ -569,6 +569,35 @@ test('Cairo fitLyric contentFit+maxLines and paintLeadSheetPage paging/dimension
     }
 });
 
+test('editScore refuses chord edits the sheet cannot read, by either route, and stores nothing of them', async () => {
+    const h = makeHarness({
+        generateScore: () => ({promise: Promise.resolve(SAMPLE_SCORE), cancel() {}}),
+        scoreEnabled: true,
+    });
+    h.report(11.0, true);
+    await h.flush();
+    await h.flush();
+    await h.flush();
+
+    assert.equal(h.core.editScore({edits: {chordOverrides: {'1:0': ' F#m7 ', '2:1.5': 'Bb/D', '3:0': ''}}}).ok, true);
+    assert.deepEqual(h.saved.scores.get('grace001').edits.chordOverrides, {'1:0': 'F#m7', '2:1.5': 'Bb/D', '3:0': ''},
+        'readable symbols are stored trimmed; an empty one removes the chord');
+    const refused = [
+        [{'4:0': 'riff'}, 'the chord edit at bar 4 beat 1 is not a chord symbol the sheet can read (like C, F#m7, Bb/D)'],
+        [{'4:0': 'Cmaj7add9sus4/G#x'}, 'the chord edit at bar 4 beat 1 is not a chord symbol the sheet can read (like C, F#m7, Bb/D)'],
+        [{'bar4': 'C'}, 'a chord edit is not keyed by bar and beat'],
+        [{'4:0': 7}, 'the chord edit at bar 4 beat 1 is not text'],
+        [['C'], 'chord edits must be an object of chord symbols by bar'],
+    ];
+    for (const [chordOverrides, error] of refused) {
+        assert.deepEqual(h.core.editScore({edits: {clef: 'treble', chordOverrides}}), {ok: false, code: 'unreadable_chord', error});
+        assert.deepEqual(h.core.command({op: 'editScore', patch: {chordOverrides}}), {ok: false, code: 'unreadable_chord', error});
+    }
+    const saved = h.saved.scores.get('grace001').edits;
+    assert.deepEqual(saved.chordOverrides, {'1:0': 'F#m7', '2:1.5': 'Bb/D', '3:0': ''});
+    assert.equal(saved.clef, undefined, 'a refused edit stores none of its other changes either');
+});
+
 test('command editScore patches per-song keyOverride and clef while preserving existing chord/note edits', async () => {
     const h = makeHarness({
         generateScore: () => ({promise: Promise.resolve(SAMPLE_SCORE), cancel() {}}),

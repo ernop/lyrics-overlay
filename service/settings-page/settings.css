@@ -1694,6 +1694,14 @@ kbd {
     font-variant-numeric: tabular-nums;
 }
 
+.ls-save-error {
+    margin: 0.4rem 0.9rem 0;
+}
+
+.ls-save-error[hidden] {
+    display: none;
+}
+
 .ls-paper-banner {
     display: flex;
     align-items: center;

@@ -426,6 +426,35 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
     console.log(`lead-sheet editor: ${sheet.value}`);
     await capture(OUT_LEAD_SHEET);
 
+    // 6. A refused save (a stand-in 400 from the page's own fetch): the editor
+    // says why above the paper and takes the edit back off the sheet.
+    const {result: refusal} = await session.send('script.evaluate', {
+        target: {context},
+        awaitPromise: true,
+        expression: `(async () => {
+            const realFetch = window.fetch;
+            window.fetch = (url, init) => String(url).endsWith('/api/score/edit')
+                ? Promise.resolve(new Response(JSON.stringify({error: 'stand-in refusal', code: 'probe'}),
+                    {status: 400, headers: {'Content-Type': 'application/json'}}))
+                : realFetch(url, init);
+            const label = () => document.querySelector('.ls-system-svg .ls-note[data-note-id="1"]')?.textContent ?? null;
+            const before = label();
+            document.querySelector('.ls-system-svg .ls-note[data-note-id="1"]').dispatchEvent(new MouseEvent('click', {bubbles: true}));
+            await new Promise(r => setTimeout(r, 100));
+            [...document.querySelectorAll('.ls-note-actions button')].find(b => b.textContent === '+1 st').click();
+            const bar = document.querySelector('.ls-save-error');
+            for (let i = 0; i < 40 && bar.hidden; i++)
+                await new Promise(r => setTimeout(r, 50));
+            window.fetch = realFetch;
+            return JSON.stringify({shown: bar.hidden ? null : bar.textContent, before, after: label(),
+                edited: document.querySelectorAll('.ls-system-svg .ls-note-edited').length});
+        })()`,
+    });
+    const refused = JSON.parse(refusal.value);
+    if (!refused.shown?.startsWith('Edit not saved: stand-in refusal') || refused.after !== refused.before || refused.edited !== 0)
+        throw new Error(`the lead-sheet editor did not show or undo a refused save: ${refusal.value}`);
+    console.log('lead-sheet editor: a refused save is shown and undone');
+
     await session.send('session.end', {});
     session.close();
 } finally {
