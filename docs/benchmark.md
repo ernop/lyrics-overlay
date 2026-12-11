@@ -351,6 +351,29 @@ slower section, double detections in a quiet passage), and guard a song
 that slows by 40 %, a section 1.4 times slower, a half-time passage and
 a beat heard early.
 
+Still open after three audits (Codex, events 105, 106, 111), each a case
+the tracker's marks cannot settle on their own:
+
+- **Marks finer than the beat throughout.** Twelve marks a bar are 4/4
+  in triplets or 3/4 in sixteenths; sixteenth marks in 6/8 read as 4/4.
+  The rule above prefers four beats a bar, and with no usable raw
+  downbeats falls back to halving. On the cached output no stored or
+  synthetic song is affected: all ten files with marks faster than 154
+  BPM get the same tempo from this rule as from halving.
+- **How many beats a gap holds where the tempo changes.** A 3.5 s gap
+  between periods of 0.5 and 0.7 s holds seven beats at the earlier
+  tempo or five at the later; the earlier wins. On real songs, 65 of 782
+  fills of two or more beats (in 13 songs) would get another count from
+  the later tempo. A wrong count moves every later bar line, because the
+  bar phase is chosen once for the whole song; choosing it again after
+  such a gap, from the downbeat evidence there, would bound the damage,
+  but needs bars of more than one length in the record, the producer
+  and the engraver.
+
+No real song has labelled beats, so neither can be measured here; the
+owner's ear check of six songs (the meter change and the tempo changes
+above) comes first.
+
 ### Lyric placement (2026-12-10)
 
 41 real songs with synced lyrics (90.4 % of lyric words heard by
