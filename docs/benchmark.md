@@ -246,25 +246,29 @@ second bar: 559 changes on beat 1 against 87 elsewhere over seeds 101–136,
 533 against 228 over seeds 1–36), a crash cymbal on the first beat of each
 four-bar phrase, and in 4/4 a second kick on the "and" of 3. To tell the
 sheets from the drums apart, the same 36 sheets were also rendered with the
-old drums. Extractor on the GPU, means:
+old drums (`renderSong(sheet, seed, {downbeatCues: false})`): the crash
+draws its own noise, so the two renderings are the same samples wherever
+no cue sounds (a test checks this). Extractor on the GPU, means:
 
 | Score | 1–36 | 101–136, old drums | 101–136, cues |
 |-------|------|--------------------|---------------|
-| downbeat F | 0.907 | 0.968 | 0.957 |
+| downbeat F | 0.907 | 0.968 | 0.951 |
 | 4/4 songs with wrong bar lines | 4 of 34 | 0 of 24 | 0 of 24 |
 | 3/4 songs with wrong bar lines | 0 of 2 | 2 of 12 | 3 of 12 |
-| chord root / exact | 0.95 / 0.91 | 0.94 / 0.90 | 0.93 / 0.90 |
+| chord root / exact | 0.95 / 0.91 | 0.94 / 0.90 | 0.93 / 0.89 |
 | key | 0.79 | 0.57 | 0.57 |
 
 - **Chords on beat 1 are what places 4/4 bar lines.** With them every 4/4
   song is right with or without the drum cues, so the extractor's bar phase
   is sound wherever the harmony marks beat 1, as it does in most songs; the
   four failures in seeds 1–36 were songs whose chords change as often on
-  beat 3. The crash and the kick add nothing measurable here.
+  beat 3. The crash and the kick add nothing here, and the crash costs
+  about a point of chord score (its noise reaches the chroma).
 - **3/4 at about 110 BPM loses the beat.** Seeds 122 and 127 fail with
-  either kit, and 135 only with the crash. These are not wrong-phase
-  readings: their bar lines are 1.5 to 4.5 beats apart where the beat
-  tracker lost the beat (127 also reads 107 BPM for 110). Not yet
+  either kit, and 135 only with the crash (in 3/4 the crash is the only
+  cue). These are not wrong-phase readings: their bar lines are 1.5 to 4.5
+  beats apart where the beat tracker lost the beat (127 reads 107 BPM for
+  110 with either kit). Not yet
   investigated; seeds 1–36 have only two 3/4 songs, so this went unseen.
 - **Key** is the same with either kit. All 18 misses but one are minor
   keys (17 of 23), read as the relative major (7) or the major a whole

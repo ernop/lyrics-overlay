@@ -225,8 +225,11 @@ function addNoise(out, start, seconds, gain, random, brightness) {
  * @param {any} sheet
  * @param {number} seed
  */
-export function renderSong(sheet, seed) {
+export function renderSong(sheet, seed, {downbeatCues = hasDownbeatCues(seed)} = {}) {
     const random = makeRandom(seed ^ 0x5eed);
+    // The crash draws its own noise, so the other drums sound the same with
+    // the cues on or off, and the two renderings compare only the cues.
+    const crashRandom = makeRandom(seed ^ 0xc4a5);
     const timeline = barTimeline(sheet);
     const last = timeline[timeline.length - 1];
     const out = new Float32Array(Math.ceil((last.endSeconds + TAIL_SECONDS) * SAMPLE_RATE));
@@ -239,10 +242,10 @@ export function renderSong(sheet, seed) {
     // Drums: kick on 1 (and 3 in 4/4), snare on the other strong beats, hi-hat
     // on eighths. With downbeat cues a crash opens each phrase and a second
     // kick on the "and" of 3 sets beat 3 apart from beat 1.
-    const cued = hasDownbeatCues(seed);
+    const cued = downbeatCues;
     for (const bar of timeline) {
         if (cued && (bar.number - 1) % PHRASE_BARS === 0)
-            addNoise(out, bar.startSeconds, 1.6, 0.3, random, 1);
+            addNoise(out, bar.startSeconds, 1.6, 0.3, crashRandom, 1);
         for (let beat = 0; beat < beatsPerBar; beat++) {
             const t = bar.startSeconds + beat * beatSeconds;
             if (beat === 0 || (beatsPerBar === 4 && beat === 2))

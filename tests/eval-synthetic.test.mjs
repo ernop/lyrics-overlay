@@ -124,9 +124,26 @@ test('seeds with downbeat cues mark beat 1: chords change mostly there, a crash 
         seed++;
     const sheet = makeSong(seed);
     const cued = renderSong(sheet, seed);
-    const plain = renderSong(sheet, 1); // a seed below the range: the same sheet on the plain grid
+    const plain = renderSong(sheet, seed, {downbeatCues: false});
     const timeline = barTimeline(sheet);
     const beatSeconds = (timeline[0].endSeconds - timeline[0].startSeconds) / 4;
+    // Where no cue sounds (bar 3 up to its "and" of 3) the two renderings are
+    // the same samples up to their overall level: the crash has its own noise.
+    const from = Math.ceil(timeline[2].startSeconds * SAMPLE_RATE);
+    const to = Math.floor((timeline[2].startSeconds + 2.4 * beatSeconds) * SAMPLE_RATE);
+    let cross = 0;
+    let power = 0;
+    let peak = 0;
+    for (let i = from; i < to; i++) {
+        cross += cued[i] * plain[i];
+        power += plain[i] * plain[i];
+        peak = Math.max(peak, Math.abs(plain[i]));
+    }
+    const level = cross / power;
+    let residual = 0;
+    for (let i = from; i < to; i++)
+        residual = Math.max(residual, Math.abs(cued[i] - level * plain[i]));
+    assert.ok(residual < 1e-3 * peak, `the drums differ apart from the cues (residual ${residual} of ${peak})`);
     const energy = (samples, start, seconds, filter) => {
         let sum = 0;
         for (let i = Math.floor(start * SAMPLE_RATE); i < (start + seconds) * SAMPLE_RATE; i++) {
