@@ -74,18 +74,21 @@ try:
 except ValueError as error:
     refused = str(error)
 print(json.dumps({
-    "units": gs._lyric_units("ｶﾞｲﾄﾞ ﾗｰﾒﾝ ﾊﾟ!", alphabet, japanese),
+    "units": gs._lyric_units("ｶﾞｲﾄﾞ ﾗｰﾒﾝ ﾊﾟ! ｷﾞｬ ｷｯﾄ ﾞｱﾞ", alphabet, japanese),
     "reader": japanese is not None,
     "refused": refused,
 }))
 `);
     assert.equal(out.reader, true, 'half-width kana makes the song Japanese');
-    // A voicing mark is no unit of its own on the display, so it sings nothing,
-    // and the kana before it is voiced; ｰ sings the vowel before it.
+    // A voicing mark joins the kana before it (a voiced contraction stays one
+    // mora), a small ｯ sings the next consonant, ｰ the vowel before it; a mark
+    // that voices nothing sings nothing.
     assert.deepEqual(out.units, [
-        ['ｶ', 'ga'], ['ﾞ', ''], ['ｲ', 'i'], ['ﾄ', 'do'], ['ﾞ', ''],
+        ['ｶﾞ', 'ga'], ['ｲ', 'i'], ['ﾄﾞ', 'do'],
         ['ﾗ', 'ra'], ['ｰ', 'a'], ['ﾒ', 'me'], ['ﾝ', 'n'],
-        ['ﾊ', 'pa'], ['ﾟ!', ''],
+        ['ﾊﾟ', 'pa'], ['!', ''],
+        ['ｷﾞｬ', 'gya'], ['ｷ', 'ki'], ['ｯ', 't'], ['ﾄ', 'to'],
+        ['ﾞ', ''], ['ｱ', 'a'], ['ﾞ', ''],
     ]);
     assert.equal(out.refused, 'lyrics file: line text must be NFC-composed', 'the service composes lyric text; loose jamo is a fault');
 });

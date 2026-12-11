@@ -1040,9 +1040,7 @@ def _kana_units(text: str) -> list[tuple[str, str]]:
     mora's first consonant (っと: t, then to)."""
     units: list[list[str]] = []
     for ch in text:
-        # Half-width katakana reads as its full-width form (ｶ: カ).
-        full = unicodedata.normalize("NFKC", ch) if "ｦ" <= ch <= "ﾝ" else ch
-        h = chr(ord(full) - 0x60) if "ァ" <= full <= "ヶ" else full
+        h = chr(ord(ch) - 0x60) if "ァ" <= ch <= "ヶ" else ch
         small = _SMALL_KANA.get(h)
         if small and units and units[-1][1] and units[-1][0][-1] not in "っッ":
             mora = units[-1][1]
@@ -1062,9 +1060,34 @@ def _double_consonants(units: list[tuple[str, str]]) -> list[tuple[str, str]]:
     """A small tsu sings the next mora's first consonant (ch: t)."""
     out = list(units)
     for i, (text, _) in enumerate(out):
-        if text in ("っ", "ッ"):
+        if text in ("っ", "ッ", "ｯ"):
             follow = out[i + 1][1] if i + 1 < len(out) else ""
             out[i] = (text, "t" if follow.startswith("ch") else (follow[0] if follow[:1] not in ("", "a", "i", "u", "e", "o", "n") else ""))
+    return out
+
+
+def _half_width_read(run: str, read) -> list[tuple[str, str]]:
+    """Units of a CJK run read through its full-width form, each keeping the
+    text as written: half-width katakana (ｷﾞｬｯ) reads as ギャッ, a voicing
+    mark joining the kana before it, as on the display."""
+    reading: list[str] = []
+    spans: list[str] = []
+    for ch in run:
+        if ch in "\uff9e\uff9f" and reading:
+            composed = unicodedata.normalize("NFKC", reading[-1] + ch)
+            if len(composed) == 1:
+                reading[-1] = composed
+                spans[-1] += ch
+                continue
+        reading.append(unicodedata.normalize("NFKC", ch) if "\uff66" <= ch <= "\uff9d" else ch)
+        spans.append(ch)
+    units = read("".join(reading))
+    if "".join(text for text, _ in units) != "".join(reading):
+        raise ValueError("a CJK reader's units do not cover the text it read")
+    out, k = [], 0
+    for text, letters in units:
+        out.append(("".join(spans[k:k + len(text)]), letters))
+        k += len(text)
     return out
 
 
@@ -1142,7 +1165,8 @@ def _lyric_units(text: str, alphabet: set[str], reader) -> list[tuple[str, str]]
             continue
         j = i
         if _is_cjk(chars[i]):
-            while j < len(chars) and _is_cjk(chars[j]):
+            # A half-width voicing mark belongs to the kana before it.
+            while j < len(chars) and (_is_cjk(chars[j]) or chars[j] in "\uff9e\uff9f"):
                 j += 1
             for k, part in enumerate(_HANGUL_RUN.split("".join(chars[i:j]))):
                 if not part:
@@ -1152,17 +1176,11 @@ def _lyric_units(text: str, alphabet: set[str], reader) -> list[tuple[str, str]]
                 elif reader is None:
                     return None
                 else:
-                    units.extend((unit, _romanize_lyric_word(letters, alphabet) or "") for unit, letters in reader(part))
+                    units.extend((unit, _romanize_lyric_word(letters, alphabet) or "") for unit, letters in _half_width_read(part, reader))
         else:
             while j < len(chars) and not chars[j].isspace() and not _is_cjk(chars[j]):
                 j += 1
             word = "".join(chars[i:j])
-            # A half-width voicing mark is no kana of its own (as on the
-            # display) but voices the kana before it: ｶﾞ is ga.
-            marks = len(word) - len(word.lstrip("\uff9e\uff9f"))
-            if marks and units and all(_is_kana(ch) for ch in units[-1][0]):
-                voiced = "".join(letters for _, letters in _kana_units(unicodedata.normalize("NFKC", units[-1][0] + word[:marks])))
-                units[-1] = (units[-1][0], voiced or units[-1][1])
             # ｰ is the half-width long-vowel mark.
             letters = _romanize_lyric_word(word.replace("ー", "").replace("ｰ", ""), alphabet)
             if letters is None:

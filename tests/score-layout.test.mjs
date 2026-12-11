@@ -213,6 +213,22 @@ test('alignDisplayWordsToAudio interpolates smoothly when Whisper misses words',
     assert.ok(aligned[2].end <= 12.0 + 1e-6);
 });
 
+// The aligner keeps a half-width voicing mark with its kana (ｷﾞｬ is one
+// mora); the display shows ｷ, ﾞ and ｬ apart, so the word's time is split over
+// its kana, as for any CJK word (Codex audit 128).
+test('an aligned half-width voiced contraction is timed over the kana the display shows', () => {
+    const words = parseDisplayWords('ｷﾞｬﾝ');
+    assert.deepEqual(words.map(w => w.text), ['ｷ', 'ﾞ', 'ｬ', 'ﾝ']);
+    const aligned = alignDisplayWordsToAudio(words, [
+        {start: 10.0, end: 10.4, word: 'ｷﾞｬ'},
+        {start: 10.4, end: 10.8, word: 'ﾝ'},
+    ], 10.0, 10.8);
+    const at = Object.fromEntries(aligned.map(w => [w.text, w]));
+    assert.equal(at['ｷ'].matched, true);
+    assert.equal(at['ｬ'].matched, true);
+    assert.ok(Math.abs(at['ｷ'].start - 10.0) < 1e-6 && Math.abs(at['ｬ'].start - 10.2) < 1e-6, `ｷ ${at['ｷ'].start}, ｬ ${at['ｬ'].start}`);
+});
+
 test('buildLeadSheet produces numbered measures, opening chord, ties across barlines, and systems', () => {
     const raw = {
         bpm: 96,

@@ -464,7 +464,9 @@ export function alignDisplayWordsToAudio(displayWords, scoreWords, lineStart, li
         if (!raw)
             continue;
         const cjkChars = [...raw].filter(ch => CJK_CHAR.test(ch));
-        if (cjkChars.length && cjkChars.length === [...raw].filter(ch => !/\s/u.test(ch)).length) {
+        // A half-width voicing mark (ﾞ ﾟ) belongs to the kana before it: the
+        // aligner's ｷﾞｬ is the display's ｷ and ｬ.
+        if (cjkChars.length && cjkChars.length === [...raw].filter(ch => !/[\s\uff9e\uff9f]/u.test(ch)).length) {
             const dur = Math.max(0.04, we - ws) / cjkChars.length;
             for (let k = 0; k < cjkChars.length; k++) {
                 audioTokens.push({

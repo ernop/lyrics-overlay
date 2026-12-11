@@ -584,8 +584,8 @@ Active when `scoreGenerator` is configured in `settings.json` and either
   and Greek text (transliterated), and one per CJK display character
   group: a Japanese mora (Hepburn; a small ya/yu/yo joins its kana, a
   small tsu sings the next consonant, ー the vowel before it; half-width
-  katakana reads as its full-width form, a half-width voicing mark
-  voices the kana before it and is no unit of its own) or kanji
+  katakana reads as its full-width form, a voicing mark joined to the
+  kana before it, while units keep the text as written) or kanji
   run (its reading from SudachiPy through `service/furigana.py`, the
   furigana reader), a hanzi (toneless pinyin from `pypinyin`), a Hangul
   syllable (Revised Romanization). A song's Han characters are read as
