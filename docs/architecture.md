@@ -650,7 +650,9 @@ Active when `scoreGenerator` is configured in `settings.json` and either
   chooses); a second-voice extraction error keeps the lead and is
   reported as `harmonyErrors` and in the service log. The lead-vocal
   split tries a second karaoke model when the first fails (reported as
-  `karaokeErrors` and in the log); a model counts as failed when it
+  `karaokeErrors` and in the log; `scripts/install-score.sh` pre-caches
+  both karaoke models so the second model never downloads during live
+  playback); a model counts as failed when it
   raises, returns no stem, an empty stem, one at another sample rate, or
   one silent throughout (every 1 s window under -80 dBFS) while the vocal
   stem has sound. When both fail the run fails with both

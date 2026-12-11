@@ -73,16 +73,10 @@ sep = Separator(model_file_dir=sep_dir, output_dir="/tmp")
 for model in [
     "model_bs_roformer_ep_317_sdr_12.9755.ckpt",
     "mel_band_roformer_karaoke_becruily.ckpt",
+    "mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt",
 ]:
-    try:
-        sep.download_model_files(model)
-        print("Cached", model, flush=True)
-    except Exception as exc:
-        print("Warning:", model, exc, flush=True)
-        if "becruily" in model:
-            alt = "mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt"
-            sep.download_model_files(alt)
-            print("Cached fallback", alt, flush=True)
+    sep.download_model_files(model)
+    print("Cached", model, flush=True)
 
 load_checkpoint("final0", device="cpu")
 print("Cached beat_this final0", flush=True)
