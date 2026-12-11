@@ -342,14 +342,25 @@ function fineTuneDrawer(id, label, watchedKeys, children, {compact = false} = {}
     return details;
 }
 
+function createSwitchElement(onClick, {prefix = ''} = {}) {
+    const track = el('span', {class: 'switch-track', 'aria-hidden': 'true'});
+    const stateNode = el('span', {class: 'switch-state'}, 'Off');
+    const children = prefix ? [el('span', {class: 'switch-label'}, prefix), track, stateNode] : [track, stateNode];
+    const button = el('button', {type: 'button', class: 'switch', role: 'switch'}, ...children);
+    button.addEventListener('click', onClick);
+    const update = on => {
+        const active = Boolean(on);
+        button.setAttribute('aria-pressed', String(active));
+        button.setAttribute('aria-checked', String(active));
+        stateNode.textContent = active ? 'On' : 'Off';
+    };
+    return {button, update};
+}
+
 function sectionSwitchButton(key, prefix = '') {
-    const button = pressButton('', () => set(key, !model.values[key]), {class: 'switch'});
-    view(values => {
-        const on = Boolean(values[key]);
-        button.setAttribute('aria-pressed', String(on));
-        button.textContent = prefix ? `${prefix}: ${on ? 'On' : 'Off'}` : (on ? 'On' : 'Off');
-    });
-    return button;
+    const sw = createSwitchElement(() => set(key, !model.values[key]), {prefix});
+    view(values => sw.update(values[key]));
+    return sw.button;
 }
 
 function cell(label, {span = false} = {}, ...controls) {
@@ -381,12 +392,9 @@ function segmentedCell(key, label, choices, {span = false, compact = false, extr
 }
 
 function switchCell(key, label, {span = false, extra = []} = {}) {
-    const button = pressButton('', () => set(key, !model.values[key]), {class: 'switch'});
-    view(values => {
-        button.setAttribute('aria-pressed', String(values[key]));
-        button.textContent = values[key] ? 'On' : 'Off';
-    });
-    return cell(label, {span}, button, ...extra);
+    const sw = createSwitchElement(() => set(key, !model.values[key]));
+    view(values => sw.update(values[key]));
+    return cell(label, {span}, sw.button, ...extra);
 }
 
 function sliderCell(key, label, {ticks, format, log = false, integer = false, stepBy = null, span = false}) {
@@ -398,6 +406,10 @@ function sliderCell(key, label, {ticks, format, log = false, integer = false, st
     };
     const shown = el('span', {class: 'value'});
     const input = el('input', {type: 'range', min: 0, max: SLIDER_STEPS, step: 1, 'aria-label': label});
+    const setFill = pos => {
+        const clamped = Math.min(1, Math.max(0, Number.isFinite(pos) ? pos : 0));
+        input.style.setProperty('--pct', `${(clamped * 100).toFixed(2)}%`);
+    };
     const nudge = direction => {
         const current = model.values[key];
         let next;
@@ -420,14 +432,21 @@ function sliderCell(key, label, {ticks, format, log = false, integer = false, st
     input.addEventListener('pointerup', release);
     input.addEventListener('pointercancel', release);
     input.addEventListener('blur', release);
-    input.addEventListener('input', () => set(key, fromPosition(Number(input.value) / SLIDER_STEPS)));
+    input.addEventListener('input', () => {
+        const pos = Number(input.value) / SLIDER_STEPS;
+        setFill(pos);
+        set(key, fromPosition(pos));
+    });
     const tickMarks = el('div', {class: 'ticks', 'aria-hidden': 'true'}, ...ticks.map(value =>
         el('span', {class: 'tick', style: {left: `${toPosition(value) * 100}%`}}, format(value))));
     view(values => {
         const value = values[key];
+        const pos = toPosition(value);
         shown.textContent = format(value);
-        if (!model.held.has(key))
-            input.value = String(Math.round(toPosition(value) * SLIDER_STEPS));
+        if (!model.held.has(key)) {
+            input.value = String(Math.round(pos * SLIDER_STEPS));
+            setFill(pos);
+        }
         input.setAttribute('aria-valuetext', format(value));
     });
     return el('div', {class: span ? 'cell cell-slider span-2' : 'cell cell-slider'},
@@ -454,11 +473,11 @@ function buildTopBar() {
     });
 
     const fullLyricsBtn = pressButton('Full lyrics', () => model.lyricsModal?.open('read'), {
-        class: 'compact',
+        class: 'btn-modal compact',
         disabled: 'disabled',
     });
     const leadSheetBtn = pressButton('Lead sheet', () => model.scoreModal?.open(), {
-        class: 'compact',
+        class: 'btn-modal compact',
         title: 'Open interactive white-paper piano lead sheet & editor (shortcut S)',
     });
     const overlayBtn = sectionSwitchButton('overlay-enabled', 'Lyrics');
@@ -884,7 +903,7 @@ const RING_RESET_KEYS = [
 function borderCells() {
     let activeIdx = 0;
 
-    const cloudBtn = pressButton('', () => set('text-border-cloud', !model.values['text-border-cloud']), {class: 'compact'});
+    const cloudBtn = pressButton('Soft cloud', () => set('text-border-cloud', !model.values['text-border-cloud']), {class: 'check-chip compact'});
     const resetBtn = pressButton('Reset rings', () => post('/api/settings/reset', {keys: RING_RESET_KEYS}), {
         class: 'compact',
         hidden: 'hidden',
@@ -935,7 +954,11 @@ function borderCells() {
     widthInput.addEventListener('pointerup', releaseWidth);
     widthInput.addEventListener('pointercancel', releaseWidth);
     widthInput.addEventListener('blur', releaseWidth);
-    widthInput.addEventListener('input', () => set(`text-border-${activeIdx + 1}-width`, fromPos(Number(widthInput.value))));
+    widthInput.addEventListener('input', () => {
+        const pos = Number(widthInput.value);
+        widthInput.style.setProperty('--pct', `${(pos / SLIDER_STEPS) * 100}%`);
+        set(`text-border-${activeIdx + 1}-width`, fromPos(pos));
+    });
     const widthCell = el('div', {class: 'cell cell-slider'},
         el('div', {class: 'slider-head'}, widthLabel, widthVal),
         el('div', {class: 'slider-bar'},
@@ -1002,7 +1025,6 @@ function borderCells() {
             || customHexes.slice(0, count).some(Boolean)
             || customWidths.slice(0, count).some(w => w > 0);
         cloudBtn.setAttribute('aria-pressed', String(Boolean(values['text-border-cloud'])));
-        cloudBtn.textContent = values['text-border-cloud'] ? 'Soft cloud: On' : 'Soft cloud: Off';
         resetBtn.hidden = !hasCustom;
 
         ringChipsWrap.replaceChildren(...spec.rings.map((entry, idx) => {
@@ -1035,8 +1057,11 @@ function borderCells() {
         const em = activeRing.em;
         const px = Math.round(activeRing.width);
         widthVal.textContent = `${Math.round(em * 100)}% \u00b7 ${px} px`;
-        if (!model.held.has(`text-border-${activeIdx + 1}-width`))
-            widthInput.value = String(toPos(Math.min(RING_MAX, Math.max(RING_MIN, em))));
+        if (!model.held.has(`text-border-${activeIdx + 1}-width`)) {
+            const pos = toPos(Math.min(RING_MAX, Math.max(RING_MIN, em)));
+            widthInput.value = String(pos);
+            widthInput.style.setProperty('--pct', `${(pos / SLIDER_STEPS) * 100}%`);
+        }
         autoWidthBtn.hidden = !(customWidths[activeIdx] > 0);
     };
 
@@ -1045,7 +1070,7 @@ function borderCells() {
 }
 
 function furiganaCell() {
-    const toggle = pressButton('', () => set('text-furigana', !model.values['text-furigana']), {class: 'switch'});
+    const sw = createSwitchElement(() => set('text-furigana', !model.values['text-furigana']));
     const statusPill = el('span', {class: 'pill pill-alert', hidden: 'hidden'});
     const syncStatus = () => {
         const showError = Boolean(model.values?.['text-furigana']) && model.furigana && !model.furigana.available;
@@ -1053,22 +1078,21 @@ function furiganaCell() {
         statusPill.textContent = showError ? (model.furigana.error || 'Japanese dictionary unavailable') : '';
     };
     view(values => {
-        toggle.setAttribute('aria-pressed', String(values['text-furigana']));
-        toggle.textContent = values['text-furigana'] ? 'On' : 'Off';
+        sw.update(values['text-furigana']);
         syncStatus();
     });
     model.stateViews.push(syncStatus);
-    return cell('Furigana', {}, toggle, statusPill);
+    return cell('Furigana', {}, sw.button, statusPill);
 }
 
 function buildLyricsGrid() {
-    const boldBtn = pressButton('Bold', () => set('font-bold', !model.values['font-bold']), {class: 'compact'});
-    const italicBtn = pressButton('Italic', () => set('font-italic', !model.values['font-italic']), {class: 'compact'});
+    const boldBtn = pressButton('Bold', () => set('font-bold', !model.values['font-bold']), {class: 'check-chip compact'});
+    const italicBtn = pressButton('Italic', () => set('font-italic', !model.values['font-italic']), {class: 'check-chip compact'});
     view(v => {
         boldBtn.setAttribute('aria-pressed', String(v['font-bold']));
         italicBtn.setAttribute('aria-pressed', String(v['font-italic']));
     });
-    const [fontCell, fontBrowser] = fontPickerCells({extra: [el('div', {class: 'seg compact'}, boldBtn, italicBtn)]});
+    const [fontCell, fontBrowser] = fontPickerCells({extra: [el('div', {class: 'check-group'}, boldBtn, italicBtn)]});
     const {borderModeCell, chipsCell, widthCell, colorCell} = borderCells();
 
     const mainGrid = el('div', {class: 'grid-2'},
@@ -1139,7 +1163,7 @@ function buildScoreGrid() {
     }), {class: 'compact'});
 
     const showToggle = (key, label) => {
-        const b = pressButton(label, () => set(key, !model.values?.[key]), {class: 'compact'});
+        const b = pressButton(label, () => set(key, !model.values?.[key]), {class: 'check-chip compact'});
         view(values => b.setAttribute('aria-pressed', String(Boolean(values[key]))));
         return b;
     };
@@ -1258,7 +1282,7 @@ function noteCell(key, label) {
     view(values => {
         shown.textContent = noteLabel(values[key], SHARPS);
     });
-    return cell(label, {}, steps[0], steps[1], shown, steps[2], steps[3]);
+    return cell(label, {}, el('div', {class: 'stepper-group'}, steps[0], steps[1], shown, steps[2], steps[3]));
 }
 
 function rootCell() {
@@ -1297,26 +1321,22 @@ function microphoneBand() {
     refresh();
     setInterval(refresh, MICROPHONE_POLL_MS);
 
-    const echoBtn = pressButton('', () => set('pitch-echo-cancel', !model.values['pitch-echo-cancel']), {class: 'switch'});
-    view(values => {
-        echoBtn.setAttribute('aria-pressed', String(values['pitch-echo-cancel']));
-        echoBtn.textContent = values['pitch-echo-cancel'] ? 'On' : 'Off';
-    });
+    const echoSwitch = createSwitchElement(() => set('pitch-echo-cancel', !model.values['pitch-echo-cancel']));
+    view(values => echoSwitch.update(values['pitch-echo-cancel']));
 
     return el('div', {class: 'mic-band'},
         el('div', {class: 'mic-col'}, el('div', {class: 'label'}, 'Microphone'), list),
-        el('div', {class: 'mic-col'}, el('div', {class: 'label'}, 'Echo cancel'), echoBtn),
+        el('div', {class: 'mic-col'}, el('div', {class: 'label'}, 'Echo cancel'), echoSwitch.button),
     );
 }
 
 function buildPitchGrid() {
     const pitchSwitch = sectionSwitchButton('pitch-enabled');
     const scaleTypes = Object.fromEntries(Object.entries(SCALES).map(([type, scale]) => [type, scale.name[0].toUpperCase() + scale.name.slice(1)]));
-    const centsBtn = pressButton('', () => set('pitch-readout-cents', !model.values['pitch-readout-cents']), {class: 'compact'});
+    const centsBtn = pressButton('Cents', () => set('pitch-readout-cents', !model.values['pitch-readout-cents']), {class: 'check-chip compact'});
     view(values => {
         centsBtn.hidden = values['pitch-readout'] === 'off';
         centsBtn.setAttribute('aria-pressed', String(values['pitch-readout-cents']));
-        centsBtn.textContent = values['pitch-readout-cents'] ? 'Cents: On' : 'Cents: Off';
     });
 
     const mainGrid = el('div', {class: 'grid-2'},
@@ -1414,7 +1434,7 @@ function buildSongDeck() {
         title: 'Edit & publish to LRCLIB',
     });
     const wrong = pressButton('Hide wrong', () => command({op: 'reject'}), {
-        class: 'compact',
+        class: 'btn-danger-ghost compact',
         title: 'Wrong lyrics: hide this set',
     });
     const again = pressButton('Search again', () => command({op: 'searchAgain'}), {class: 'compact'});
@@ -1434,8 +1454,8 @@ function buildSongDeck() {
         title: 'Time the sheet\'s words again to the lyrics now chosen, from the kept lead vocal (a few seconds)',
     });
     const timingButtons = [
-        pressButton('Too fast (\u22120.5 s)', () => command({op: 'tooFast'}), {class: 'compact'}),
-        pressButton('Too slow (+0.5 s)', () => command({op: 'tooSlow'}), {class: 'compact'}),
+        pressButton('\u22120.5 s', () => command({op: 'tooFast'}), {class: 'compact', title: 'Lyrics too fast'}),
+        pressButton('+0.5 s', () => command({op: 'tooSlow'}), {class: 'compact', title: 'Lyrics too slow'}),
         pressButton('Reset', () => command({op: 'resetOffset'}), {class: 'compact'}),
     ];
 
@@ -1628,8 +1648,7 @@ function buildSongDeck() {
 
     const offsetRow = el('div', {class: 'deck-offset-row'},
         el('span', {class: 'deck-label'}, 'Offset'),
-        timing,
-        ...timingButtons);
+        el('div', {class: 'stepper-group'}, timing, ...timingButtons));
 
     const actionsBar = el('div', {class: 'deck-actions'},
         refreshAllBtn, retimeWords, publishBtn, wrong, generate, markMusic, cancelGenerate, cancelScore);

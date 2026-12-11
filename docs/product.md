@@ -157,9 +157,14 @@ from scratch when they are not.
   offered and is not built.
 - **The settings page (owner, 2026-11-10; redesigned 2026-11-19/20/21; refined 2026-12-07).**
   Every setting is on one centered two-column studio page (`max-width: 1480px`)
-  in Firefox, `http://localhost:8792/settings`: a frosted top bar (title,
-  active song and status pill, `Full lyrics`, `Lead sheet`, `Lyrics: On/Off`,
-  `Lead sheet: On/Off`, `Pitch: On/Off`), a sticky left card holding the
+  in Firefox, `http://localhost:8792/settings`: visually separating section
+  headers (left-accented tinted bands), uppercase property labels,
+  warm-monospace readout wells, italic prose/hints, and six distinct control
+  types — sliding emerald toggle switches, recessed exclusive radio tabs,
+  teal multi-select check chips, beveled action buttons / ghost `↗` modal
+  launchers, joined steppers, and filled range sliders. A frosted top bar
+  (title, active song and status pill, `Full lyrics`, `Lead sheet`, `Lyrics`,
+  `Lead sheet`, `Pitch` switches), sits above a sticky left card holding the
   live preview (`Lyrics` over Video/Dark/Light scenes, `Lead sheet` live
   white-paper engraving preview, `Pitch`, or interactive `Screen map` with
   exact monitor aspect ratio, resizable-width snug-height lyric placement,
