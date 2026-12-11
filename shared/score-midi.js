@@ -219,6 +219,59 @@ export function buildMidiPlaybackPlan(leadSheet) {
     };
 }
 
+/**
+ * Deterministic audio-content signature of a MIDI playback plan. Changes
+ * whenever pitches, timings, voices, chords, beats, or tempo change, even if
+ * song ID, note count, edits, and `editedAt` stay the same; ignores visual-only
+ * layout settings like system breaks or lyric text.
+ */
+export function midiPlaybackPlanSignature(plan) {
+    if (!plan)
+        return 'null';
+    return JSON.stringify([
+        plan.bpm,
+        plan.duration,
+        plan.melody.map(n => [n.voice, n.midi, n.start, n.end]),
+        plan.chords.map(c => [c.midis, c.start, c.end]),
+        plan.beats.map(b => [b.time, b.downbeat ? 1 : 0]),
+    ]);
+}
+
+/**
+ * Computes WebAudio `{when, duration}` for a planned note or chord span
+ * `[start, end]` given playback starting at `startSongTime` (mapped to
+ * `startCtxTime`) at `speed`. Spans already sounding at `startSongTime` resume
+ * for only their remaining duration (`end - max(start, startSongTime)`), never
+ * extending past `end`; already-finished spans or sub-threshold tails return
+ * `null`.
+ */
+export function schedulePlaybackSpan(start, end, {
+    startSongTime,
+    startCtxTime,
+    speed = 1,
+    minDuration = 0.05,
+    minResumeDuration = 0.02,
+} = {}) {
+    if (!Number.isFinite(start) || !Number.isFinite(end) || !Number.isFinite(startSongTime)
+        || !Number.isFinite(startCtxTime) || !Number.isFinite(speed) || speed <= 0)
+        return null;
+    const resumed = start < startSongTime;
+    const effectiveStart = resumed ? startSongTime : start;
+    const remainingSong = end - effectiveStart;
+    if (remainingSong <= 0.01)
+        return null;
+    const rawDuration = remainingSong / speed;
+    if (resumed) {
+        if (rawDuration < minResumeDuration)
+            return null;
+        return {when: startCtxTime, duration: rawDuration};
+    }
+    return {
+        when: startCtxTime + (effectiveStart - startSongTime) / speed,
+        duration: Math.max(minDuration, rawDuration),
+    };
+}
+
 // ----- Binary SMF Format 1 encoder
 
 function encodeVlq(value) {

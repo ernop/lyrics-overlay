@@ -16,7 +16,9 @@ import {
     MIDDLE_STAFF_STEP, STAFF_BOTTOM_STEP, STAFF_TOP_STEP,
     applyScoreEdits, findActiveLeadSheetPosition, layoutSystemLyrics,
 } from '/shared/score-layout.js';
-import {buildMidiPlaybackPlan, encodeLeadSheetMidi} from '/shared/score-midi.js';
+import {
+    buildMidiPlaybackPlan, encodeLeadSheetMidi, midiPlaybackPlanSignature, schedulePlaybackSpan,
+} from '/shared/score-midi.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 // Lengths in beats the [ / ] keys step through: the lead sheet's eighth grid.
@@ -828,6 +830,7 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
     let lastActiveBar = null;
     let lastFetchedVideo = null;
     let lastFetchedEditedAt = null;
+    let lastFetchedScoreSig = null;
     let lastFetchedStatus = null;
 
     const titleEl = el('h2', {class: 'modal-title'}, 'Piano Lead Sheet');
@@ -1070,10 +1073,12 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
         const subGain = ctx.createGain();
         subGain.gain.setValueAtTime(bright ? 0.22 : 0.12, when);
 
-        const dur = Math.max(0.06, duration);
+        const dur = Math.max(0.02, duration);
+        const attackEnd = when + Math.min(0.012, dur * 0.3);
+        const decayEnd = when + Math.max(Math.min(dur * 0.65, 0.35), Math.min(0.012, dur * 0.3) + 0.005);
         gain.gain.setValueAtTime(0.0001, when);
-        gain.gain.linearRampToValueAtTime(gainPeak, when + 0.012);
-        gain.gain.exponentialRampToValueAtTime(Math.max(0.0008, gainPeak * 0.45), when + Math.min(dur * 0.65, 0.35));
+        gain.gain.linearRampToValueAtTime(gainPeak, attackEnd);
+        gain.gain.exponentialRampToValueAtTime(Math.max(0.0008, gainPeak * 0.45), decayEnd);
         gain.gain.exponentialRampToValueAtTime(0.0001, when + dur + 0.08);
 
         osc1.connect(gain);
@@ -1122,28 +1127,33 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
         return midiStartSongTime + Math.max(0, audioCtx.currentTime - midiStartCtxTime) * midiSpeed;
     }
 
-    function scoreAudioSignature(vals) {
-        return JSON.stringify([
-            isSample,
-            payload?.videoId ?? null,
-            payload?.score?.editedAt ?? null,
-            payload?.score?.notes?.length ?? 0,
-            payload?.score?.edits ?? null,
-            vals['score-scale-snap'] ?? 'soft',
-            vals['score-harmony'] ?? 'off',
-            vals['score-voices'] ?? 'both',
-            vals['score-show-chords'] !== false,
-        ]);
+    function scorePayloadSignature(score) {
+        if (!score)
+            return 'null';
+        return JSON.stringify({
+            at: score.at ?? null,
+            editedAt: score.editedAt ?? null,
+            quality: score.quality ?? null,
+            bpm: score.bpm ?? null,
+            meter: score.meter ?? null,
+            key: score.key ?? null,
+            voiceCount: score.voiceCount ?? null,
+            edits: score.edits ?? null,
+            notes: score.notes ?? null,
+            chords: score.chords ?? null,
+            beats: score.beats ?? null,
+            downbeats: score.downbeats ?? null,
+        });
     }
 
-    function startMidiPlayback(fromSongTime = null, {track = true} = {}) {
+    function startMidiPlayback(fromSongTime = null, {track = true, plan = null} = {}) {
         stopMidiPlayback();
         if (!leadSheet)
             return;
-        midiPlan = buildMidiPlaybackPlan(leadSheet);
+        midiPlan = plan ?? buildMidiPlaybackPlan(leadSheet);
         if (!midiPlan)
             return;
-        midiPlanKey = scoreAudioSignature(model.values ?? {});
+        midiPlanKey = midiPlaybackPlanSignature(midiPlan);
         const AudioCtor = window.AudioContext || window.webkitAudioContext;
         if (!AudioCtor) {
             updateStatus('WebAudio is unavailable in this browser');
@@ -1190,19 +1200,31 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
                 const n = midiPlan.melody[midiMelIdx++];
                 if (n.voice === 2 ? !midiPlaySecondVoice : !midiPlayMelody)
                     continue;
-                const when = midiStartCtxTime + Math.max(0, (n.start - midiStartSongTime) / midiSpeed);
-                const dur = Math.max(0.05, (n.end - n.start) / midiSpeed);
-                schedulePianoVoice(audioCtx, n.midi, when, dur, 0.22, true);
+                const span = schedulePlaybackSpan(n.start, n.end, {
+                    startSongTime: midiStartSongTime,
+                    startCtxTime: midiStartCtxTime,
+                    speed: midiSpeed,
+                    minDuration: 0.05,
+                });
+                if (!span)
+                    continue;
+                schedulePianoVoice(audioCtx, n.midi, span.when, span.duration, 0.22, true);
             }
             while (midiChordIdx < midiPlan.chords.length && midiPlan.chords[midiChordIdx].start <= horizon) {
                 const ch = midiPlan.chords[midiChordIdx++];
                 if (!midiPlayChords)
                     continue;
-                const when = midiStartCtxTime + Math.max(0, (ch.start - midiStartSongTime) / midiSpeed);
-                const dur = Math.max(0.15, (ch.end - ch.start) / midiSpeed);
+                const span = schedulePlaybackSpan(ch.start, ch.end, {
+                    startSongTime: midiStartSongTime,
+                    startCtxTime: midiStartCtxTime,
+                    speed: midiSpeed,
+                    minDuration: 0.15,
+                });
+                if (!span)
+                    continue;
                 const perNote = 0.14 / Math.max(2, ch.midis.length);
                 for (const m of ch.midis)
-                    schedulePianoVoice(audioCtx, m, when, dur, perNote, false);
+                    schedulePianoVoice(audioCtx, m, span.when, span.duration, perNote, false);
             }
             while (midiBeatIdx < midiPlan.beats.length && midiPlan.beats[midiBeatIdx].time <= horizon) {
                 const b = midiPlan.beats[midiBeatIdx++];
@@ -1488,6 +1510,7 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
             });
             payload = {...payload, score: res.score};
             lastFetchedEditedAt = res.score.editedAt ?? null;
+            lastFetchedScoreSig = scorePayloadSignature(res.score);
             updateStatus('Saved');
         } catch (error) {
             rollBack(error.message);
@@ -1816,7 +1839,8 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
         const voiceMode = vals['score-voices'] ?? 'both';
         // Bottom mode replaces overlapping main-voice notes with voice 2, so
         // entering it enables voice 2 in Play MIDI rather than playing gaps.
-        if (voiceMode === 'bottom' && lastVoiceMode !== 'bottom')
+        const autoEnabledVoice2 = voiceMode === 'bottom' && lastVoiceMode !== 'bottom' && !midiPlaySecondVoice;
+        if (autoEnabledVoice2)
             midiPlaySecondVoice = true;
         lastVoiceMode = voiceMode;
         const noteNames = vals['score-note-names'] ?? 'letters';
@@ -1959,10 +1983,15 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
         lastActiveItemId = null;
         lastActiveBar = null;
         if (midiPlaying) {
-            if (!leadSheet)
+            if (!leadSheet) {
                 stopMidiPlayback();
-            else if (scoreAudioSignature(vals) !== midiPlanKey)
-                startMidiPlayback(midiCurrentSongTime(), {track: false});
+            } else {
+                const nextPlan = buildMidiPlaybackPlan(leadSheet);
+                if (!nextPlan)
+                    stopMidiPlayback();
+                else if (autoEnabledVoice2 || midiPlaybackPlanSignature(nextPlan) !== midiPlanKey)
+                    startMidiPlayback(midiCurrentSongTime(), {track: false, plan: nextPlan});
+            }
         }
         syncToolbarState();
         paintLivePlayhead(false);
@@ -2072,12 +2101,13 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
             return;
         try {
             const next = await call('GET', '/api/score');
+            const nextScoreSig = scorePayloadSignature(next.score);
             const changed = force
                 || next.videoId !== lastFetchedVideo
                 || next.status !== lastFetchedStatus
                 || (next.score?.editedAt ?? null) !== lastFetchedEditedAt
                 || Boolean(next.score) !== Boolean(payload?.score)
-                || (next.score?.notes?.length ?? 0) !== (payload?.score?.notes?.length ?? 0)
+                || nextScoreSig !== lastFetchedScoreSig
                 || (next.score?.wordsAt ?? null) !== (payload?.score?.wordsAt ?? null)
                 || (next.lyricsLines?.length ?? 0) !== (payload?.lyricsLines?.length ?? 0);
             if (next.videoId !== lastFetchedVideo) {
@@ -2092,6 +2122,7 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
             lastFetchedVideo = next.videoId;
             lastFetchedStatus = next.status;
             lastFetchedEditedAt = next.score?.editedAt ?? null;
+            lastFetchedScoreSig = nextScoreSig;
             syncWordsBar();
             if (changed)
                 rebuildAndRender();

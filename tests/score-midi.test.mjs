@@ -2,7 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {sampleLeadSheetForPreview} from '../shared/lead-sheet-engraver.js';
-import {buildMidiPlaybackPlan, encodeLeadSheetMidi, parseChordSymbolToMidi} from '../shared/score-midi.js';
+import {
+    buildMidiPlaybackPlan, encodeLeadSheetMidi, midiPlaybackPlanSignature,
+    parseChordSymbolToMidi, schedulePlaybackSpan,
+} from '../shared/score-midi.js';
 
 function readU32(bytes, offset) {
     return ((bytes[offset] << 24) >>> 0)
@@ -162,4 +165,77 @@ test('a 12/8 sheet plays in quarters per minute and clicks once per dotted quart
     assert.equal((bytes[tempo] << 16) | (bytes[tempo + 1] << 8) | bytes[tempo + 2], Math.round(60e6 / 180));
     const timeSig = at([0xff, 0x58, 0x04]);
     assert.deepEqual([...bytes.slice(timeSig, timeSig + 4)], [12, 3, 36, 8]);
+});
+
+test('schedulePlaybackSpan clips resumed notes and chords to remaining duration and skips finished spans', () => {
+    // Future note: starts at 2.0, ends at 3.0, playing from 1.0 at 1x -> starts at +1.0s, duration 1.0s.
+    const future = schedulePlaybackSpan(2.0, 3.0, {startSongTime: 1.0, startCtxTime: 10.05, speed: 1.0, minDuration: 0.05});
+    assert.deepEqual(future, {when: 11.05, duration: 1.0});
+
+    // Mid-note restart: sustained note [1.0, 3.0] resumed at 2.2 -> starts immediately for only 0.8s, not 2.0s.
+    const resumedNote = schedulePlaybackSpan(1.0, 3.0, {startSongTime: 2.2, startCtxTime: 10.05, speed: 1.0, minDuration: 0.05});
+    assert.ok(resumedNote);
+    assert.equal(resumedNote.when, 10.05);
+    assert.ok(Math.abs(resumedNote.duration - 0.8) < 1e-9);
+
+    // Mid-chord restart with 0.08s left must NOT inflate to the 0.15s full-chord minimum.
+    const resumedChord = schedulePlaybackSpan(1.0, 3.0, {startSongTime: 2.92, startCtxTime: 10.05, speed: 1.0, minDuration: 0.15});
+    assert.ok(resumedChord);
+    assert.equal(resumedChord.when, 10.05);
+    assert.ok(Math.abs(resumedChord.duration - 0.08) < 1e-9);
+
+    // Playback speed scales remaining duration cleanly.
+    const halfSpeed = schedulePlaybackSpan(1.0, 3.0, {startSongTime: 2.5, startCtxTime: 10.05, speed: 0.5, minDuration: 0.05});
+    assert.ok(halfSpeed);
+    assert.equal(halfSpeed.when, 10.05);
+    assert.ok(Math.abs(halfSpeed.duration - 1.0) < 1e-9);
+
+    // Already-finished span (e.g., short Voice 2 note behind an earlier long Voice 1 note) is skipped.
+    assert.equal(schedulePlaybackSpan(0.0, 0.5, {startSongTime: 1.2, startCtxTime: 10.05, speed: 1.0}), null);
+
+    // Sub-threshold tail (<20 ms) of a resumed note is skipped rather than re-attacked.
+    assert.equal(schedulePlaybackSpan(0.0, 1.215, {startSongTime: 1.2, startCtxTime: 10.05, speed: 1.0}), null);
+});
+
+test('midiPlaybackPlanSignature detects score replacements with identical metadata and ignores layout-only changes', async () => {
+    const {buildLeadSheet} = await import('../shared/lead-sheet-engraver.js');
+    const makeRecord = (pitch, chordRoot = 0, noteEnd = 0.9) => ({
+        version: 2,
+        videoId: 'samevideo01',
+        duration: 4,
+        bpm: 120,
+        meter: [4, 4],
+        key: {root: 0, type: 'major'},
+        beats: [0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5],
+        downbeats: [0, 2.0],
+        words: [],
+        chords: [{start: 0, end: 2.0, root: chordRoot, quality: 'major'}],
+        notes: [
+            {id: 1, start: 0.0, end: noteEnd, pitch, durBeats: 2.0, voice: 1},
+            {id: 2, start: 0.0, end: 0.9, pitch: 60, durBeats: 2.0, voice: 2},
+        ],
+        edits: {},
+    });
+
+    const basePlan = buildMidiPlaybackPlan(buildLeadSheet(makeRecord(64), {lyricLines: [], scaleSnap: 'soft', voiceMode: 'both', barsPerSystem: 4}));
+    const baseSig = midiPlaybackPlanSignature(basePlan);
+
+    // Visual-only change (barsPerSystem) keeps the exact same audio signature.
+    const reflowPlan = buildMidiPlaybackPlan(buildLeadSheet(makeRecord(64), {lyricLines: [], scaleSnap: 'soft', voiceMode: 'both', barsPerSystem: 2}));
+    assert.equal(midiPlaybackPlanSignature(reflowPlan), baseSig);
+
+    // Replacing a pitch, timing, chord, or voice mode changes the signature even with identical song ID, note count, edits, and no editedAt.
+    const diffPitch = buildMidiPlaybackPlan(buildLeadSheet(makeRecord(67), {lyricLines: [], scaleSnap: 'soft', voiceMode: 'both', barsPerSystem: 4}));
+    assert.notEqual(midiPlaybackPlanSignature(diffPitch), baseSig);
+
+    const diffTiming = buildMidiPlaybackPlan(buildLeadSheet(makeRecord(64, 0, 0.45), {lyricLines: [], scaleSnap: 'soft', voiceMode: 'both', barsPerSystem: 4}));
+    assert.notEqual(midiPlaybackPlanSignature(diffTiming), baseSig);
+
+    const diffChord = buildMidiPlaybackPlan(buildLeadSheet(makeRecord(64, 7), {lyricLines: [], scaleSnap: 'soft', voiceMode: 'both', barsPerSystem: 4}));
+    assert.notEqual(midiPlaybackPlanSignature(diffChord), baseSig);
+
+    const topOnly = buildMidiPlaybackPlan(buildLeadSheet(makeRecord(64), {lyricLines: [], scaleSnap: 'soft', voiceMode: 'top', barsPerSystem: 4}));
+    assert.notEqual(midiPlaybackPlanSignature(topOnly), baseSig);
+
+    assert.equal(midiPlaybackPlanSignature(null), 'null');
 });

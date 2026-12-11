@@ -209,6 +209,7 @@ test('every command op and setting key referenced by settings.js and lead-sheet.
 test('settings page switches use aria-checked with accessible labels and timing buttons keep visible labels', () => {
     const settingsJs = fs.readFileSync(path.join(SETTINGS_DIR, 'settings.js'), 'utf8');
     const settingsCss = fs.readFileSync(path.join(SETTINGS_DIR, 'settings.css'), 'utf8');
+    const leadSheetJs = fs.readFileSync(path.join(SETTINGS_DIR, 'lead-sheet.js'), 'utf8');
 
     assert.ok(!settingsCss.includes('button.switch[aria-pressed'),
         'settings.css must style role="switch" via aria-checked, not aria-pressed');
@@ -221,9 +222,45 @@ test('settings page switches use aria-checked with accessible labels and timing 
         'role="switch" controls must not set aria-pressed');
     assert.ok(switchBlock[0].includes('aria-checked'),
         'role="switch" controls must set aria-checked');
+    assert.ok(switchBlock[0].includes("'aria-label'") && switchBlock[0].includes("'aria-hidden': 'true'"),
+        'createSwitchElement must wire accessible labels and hide decorative state text');
+
+    // Every instantiated switch on the settings page (outside helper definitions) must have an accessible name.
+    const switchCalls = [];
+    for (const m of settingsJs.matchAll(/(?<!function\s)sectionSwitchButton\(([^)\n]+)\)/gu)) {
+        const args = m[1];
+        const prefixMatch = args.match(/^'[^']+',\s*'([^']*)'/u);
+        const labelMatch = args.match(/label:\s*'([^']+)'/u);
+        const name = (labelMatch?.[1] || prefixMatch?.[1] || '').trim();
+        assert.ok(name && name !== 'On' && name !== 'Off', `sectionSwitchButton(${args}) lacks a real accessible name`);
+        switchCalls.push(name);
+    }
+    for (const m of settingsJs.matchAll(/(?<!function\s)switchCell\(([^)\n]+)\)/gu)) {
+        const args = m[1];
+        const labelMatch = args.match(/^'[^']+',\s*'([^']+)'/u);
+        const name = (labelMatch?.[1] || '').trim();
+        assert.ok(name && name !== 'On' && name !== 'Off', `switchCell(${args}) lacks a real accessible name`);
+        switchCalls.push(name);
+    }
+    for (const m of settingsJs.matchAll(/(?<!function\s)createSwitchElement\(([^\n]+)\)/gu)) {
+        const args = m[1];
+        if (args.includes('{prefix, label}') || args.includes('{label}'))
+            continue; // inside helper wrappers checked above
+        const labelMatch = args.match(/(?:label|prefix):\s*'([^']+)'/u);
+        const name = (labelMatch?.[1] || '').trim();
+        assert.ok(name && name !== 'On' && name !== 'Off', `createSwitchElement(${args}) lacks a real accessible name`);
+        switchCalls.push(name);
+    }
+    assert.equal(switchCalls.length, 10, `expected all 10 settings-page switches to be named, found ${switchCalls.length}: ${switchCalls.join(', ')}`);
 
     assert.ok(settingsJs.includes("pressButton('Too fast ("),
         'timing too-fast button must carry a visible explanatory label');
     assert.ok(settingsJs.includes("pressButton('Too slow ("),
         'timing too-slow button must carry a visible explanatory label');
+
+    // Lead-sheet live MIDI playback must clip resumed spans and track audio-plan content signatures.
+    assert.ok(leadSheetJs.includes('schedulePlaybackSpan(') && leadSheetJs.includes('midiPlaybackPlanSignature('),
+        'lead-sheet.js must schedule spans via schedulePlaybackSpan and detect replacements via midiPlaybackPlanSignature');
+    assert.ok(!leadSheetJs.includes('(n.end - n.start) / midiSpeed') && !leadSheetJs.includes('(ch.end - ch.start) / midiSpeed'),
+        'lead-sheet.js must not use unclipped full note/chord durations when resuming playback');
 });

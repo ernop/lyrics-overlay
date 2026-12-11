@@ -547,10 +547,24 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
             const scheduled = [];
             const proto = (window.AudioContext || window.webkitAudioContext)?.prototype;
             const origCreateOsc = proto?.createOscillator;
+            const baseProto = Object.getPrototypeOf(proto || {});
+            const currentTimeDesc = Object.getOwnPropertyDescriptor(proto || {}, 'currentTime')
+                || Object.getOwnPropertyDescriptor(baseProto || {}, 'currentTime');
+            let liveCtx = null;
+            let virtualOffset = 0;
             if (origCreateOsc) {
                 proto.createOscillator = function (...args) {
+                    if (liveCtx !== this) {
+                        liveCtx = this;
+                        if (currentTimeDesc?.get) {
+                            Object.defineProperty(this, 'currentTime', {
+                                configurable: true,
+                                get: () => currentTimeDesc.get.call(this) + virtualOffset,
+                            });
+                        }
+                    }
                     const osc = origCreateOsc.apply(this, args);
-                    const rec = {type: osc.type, freqs: []};
+                    const rec = {type: osc.type, freqs: [], startTime: null, stopTime: null, immediateStop: false};
                     const origSet = osc.frequency.setValueAtTime.bind(osc.frequency);
                     osc.frequency.setValueAtTime = (v, t) => {
                         rec.freqs.push(v);
@@ -559,18 +573,29 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
                     const origStart = osc.start.bind(osc);
                     osc.start = (...sargs) => {
                         rec.type = osc.type;
+                        rec.startTime = sargs.length ? Number(sargs[0]) : (this.currentTime ?? 0);
                         scheduled.push(rec);
                         return origStart(...sargs);
+                    };
+                    const origStop = osc.stop.bind(osc);
+                    osc.stop = (...sargs) => {
+                        if (sargs.length === 0)
+                            rec.immediateStop = true;
+                        else if (rec.stopTime === null)
+                            rec.stopTime = Number(sargs[0]);
+                        return origStop(...sargs);
                     };
                     return osc;
                 };
             }
-            const hasHz = target => scheduled.some(r => r.type === 'triangle' && r.freqs.some(f => Math.abs(f - target) < 2));
+            const findTri = target => scheduled.find(r => r.type === 'triangle' && r.freqs.some(f => Math.abs(f - target) < 2));
+            const hasHz = target => Boolean(findTri(target));
+            const realFetch = window.fetch;
             try {
                 // Mute chords so triangle oscillators represent vocal voices only.
                 if (chordsBtn?.getAttribute('aria-pressed') === 'true')
                     chordsBtn.click();
-                // Turn on 2nd voice and start MIDI from bar 2 (voice 1 = C5 ~523 Hz, voice 2 = G4 ~392 Hz).
+                // Turn on 2nd voice and start MIDI from bar 2 (voice 1 = C5 ~523 Hz, voice 2 = G4 ~392 Hz, 1.33 s sustained).
                 if (midiVoice.getAttribute('aria-pressed') !== 'true')
                     midiVoice.click();
                 const bar2 = [...document.querySelectorAll('.ls-system-svg text')].find(t => t.textContent?.trim().startsWith('2Click to play MIDI from bar 2'));
@@ -578,26 +603,46 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
                     return JSON.stringify({...seen, bar2Missing: true});
                 scheduled.length = 0;
                 bar2.dispatchEvent(new MouseEvent('click', {bubbles: true}));
-                await new Promise(r => setTimeout(r, 100));
+                await until(() => hasHz(392.0) && hasHz(523.25));
+                const initC5 = findTri(523.25);
+                const initC5Dur = initC5 && initC5.stopTime !== null && initC5.startTime !== null
+                    ? initC5.stopTime - initC5.startTime : null;
                 seen.initialVoice2Audio = hasHz(392.0) && hasHz(523.25);
+                seen.initC5Dur = initC5Dur;
 
-                // Hide 2nd voice while playing: scheduled audio must drop voice 2 immediately.
+                // Advance playback 0.45 s past start (0.40 s into the 1.33 s sustained bar-2 note; headless
+                // Firefox without an audio sink keeps AudioContext.currentTime at 0 unless stepped).
+                virtualOffset += 0.45;
+                const batchBeforeMute = [...scheduled];
+
+                // Hide 2nd voice while playing: old oscillators must stop immediately, voice 2 must
+                // drop, and resumed C5 must keep only its remaining duration.
                 scheduled.length = 0;
                 sheetToggle.click();
                 seen.hidden = await until(() => sheetToggle.getAttribute('aria-pressed') === 'false');
-                await new Promise(r => setTimeout(r, 100));
+                await until(() => hasHz(523.25));
                 seen.usableWhileHidden = !midiVoice.disabled && midiVoice.getAttribute('aria-pressed') === 'false';
+                seen.oldOscsStoppedOnMute = batchBeforeMute.length > 0 && batchBeforeMute.every(r => r.immediateStop);
+                const resumedC5 = findTri(523.25);
+                const resumedC5Dur = resumedC5 && resumedC5.stopTime !== null && resumedC5.startTime !== null
+                    ? resumedC5.stopTime - resumedC5.startTime : null;
+                seen.resumedC5Dur = resumedC5Dur;
+                seen.resumedDurationShortened = Number.isFinite(initC5Dur) && Number.isFinite(resumedC5Dur)
+                    && resumedC5Dur > 0.2 && resumedC5Dur < initC5Dur - 0.3 && resumedC5Dur > initC5Dur - 0.6;
                 seen.liveMuteDroppedVoice2 = hasHz(523.25) && !hasHz(392.0);
 
-                // Pressing "2nd voice" while playing draws it again and schedules voice 2 immediately.
+                // Pressing "2nd voice" while playing stops old oscillators, draws voice 2 again, and schedules it.
+                const batchBeforeUnmute = [...scheduled];
                 scheduled.length = 0;
                 midiVoice.click();
                 seen.drawnAgain = await until(() => sheetToggle.getAttribute('aria-pressed') === 'true');
                 seen.sounding = await until(() => midiVoice.getAttribute('aria-pressed') === 'true');
-                await new Promise(r => setTimeout(r, 100));
+                await until(() => hasHz(392.0));
+                seen.oldOscsStoppedOnUnmute = batchBeforeUnmute.length > 0 && batchBeforeUnmute.every(r => r.immediateStop);
                 seen.liveUnmuteRestoredVoice2 = hasHz(392.0);
 
-                // Stop playback, mute 2nd voice, then switch to Bottom: Bottom must enable 2nd voice.
+                // Stop playback, mute 2nd voice, then switch to Bottom: Bottom must enable 2nd voice
+                // AND actually sound voice 2 (G4 ~392 Hz) rather than the replaced voice 1 (C5 ~523 Hz).
                 if (playBtn?.getAttribute('aria-pressed') === 'true')
                     playBtn.click();
                 if (midiVoice.getAttribute('aria-pressed') === 'true')
@@ -607,12 +652,53 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
                 const bottomBtn = [...document.querySelectorAll('.ls-config-drawer button')].find(b => b.textContent === 'Bottom');
                 bottomBtn?.click();
                 seen.bottomEnablesVoice2 = await until(() => midiVoice.getAttribute('aria-pressed') === 'true');
+                scheduled.length = 0;
+                const bar2Bottom = [...document.querySelectorAll('.ls-system-svg text')].find(t => t.textContent?.trim().startsWith('2Click to play MIDI from bar 2'));
+                bar2Bottom?.dispatchEvent(new MouseEvent('click', {bubbles: true}));
+                await until(() => hasHz(392.0));
+                seen.bottomAudioSoundsVoice2 = hasHz(392.0) && !hasHz(523.25);
+
+                // Switch back to Both, play bar 2, then replace /api/score with same videoId, note count,
+                // edits, editedAt, and at, changing voice-1 pitches to D5 (74, ~587.33 Hz): live playback
+                // must detect the audio-plan replacement, stop old oscillators, and schedule D5.
                 const bothBtn = [...document.querySelectorAll('.ls-config-drawer button')].find(b => b.textContent === 'Both');
                 bothBtn?.click();
                 optsBtn?.click();
+                await until(() => [...document.querySelectorAll('.ls-system-svg text')].some(t => t.textContent?.trim().startsWith('2Click to play MIDI from bar 2')));
+                const bar2Both = [...document.querySelectorAll('.ls-system-svg text')].find(t => t.textContent?.trim().startsWith('2Click to play MIDI from bar 2'));
+                scheduled.length = 0;
+                bar2Both?.dispatchEvent(new MouseEvent('click', {bubbles: true}));
+                await until(() => hasHz(523.25));
+                const batchBeforeReplace = [...scheduled];
+                scheduled.length = 0;
+                window.fetch = async (url, init) => {
+                    const res = await realFetch(url, init);
+                    if (String(url).endsWith('/api/score')) {
+                        const data = await res.json();
+                        if (data?.score?.notes?.length) {
+                            data.score = {
+                                ...data.score,
+                                notes: data.score.notes.map(n => (n.voice === 1 ? {...n, pitch: 74} : n)),
+                            };
+                        }
+                        return new Response(JSON.stringify(data), {
+                            status: res.status,
+                            headers: {'Content-Type': 'application/json'},
+                        });
+                    }
+                    return res;
+                };
+                seen.scoreReplaceUpdatedAudio = await until(() => hasHz(587.33));
+                seen.oldOscsStoppedOnReplace = batchBeforeReplace.length > 0 && batchBeforeReplace.every(r => r.immediateStop);
+
+                if (playBtn?.getAttribute('aria-pressed') === 'true')
+                    playBtn.click();
                 if (chordsBtn?.getAttribute('aria-pressed') === 'false')
                     chordsBtn.click();
             } finally {
+                window.fetch = realFetch;
+                if (liveCtx)
+                    delete liveCtx.currentTime;
                 if (origCreateOsc && proto)
                     proto.createOscillator = origCreateOsc;
             }
@@ -621,15 +707,18 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
     });
     const voiceSteps = JSON.parse(voices.value);
     if (!voiceSteps.shown || !voiceSteps.initialVoice2Audio || !voiceSteps.hidden
-        || !voiceSteps.usableWhileHidden || !voiceSteps.liveMuteDroppedVoice2
-        || !voiceSteps.drawnAgain || !voiceSteps.sounding || !voiceSteps.liveUnmuteRestoredVoice2
-        || !voiceSteps.bottomEnablesVoice2)
+        || !voiceSteps.usableWhileHidden || !voiceSteps.oldOscsStoppedOnMute
+        || !voiceSteps.resumedDurationShortened || !voiceSteps.liveMuteDroppedVoice2
+        || !voiceSteps.drawnAgain || !voiceSteps.sounding || !voiceSteps.oldOscsStoppedOnUnmute
+        || !voiceSteps.liveUnmuteRestoredVoice2 || !voiceSteps.bottomEnablesVoice2
+        || !voiceSteps.bottomAudioSoundsVoice2 || !voiceSteps.scoreReplaceUpdatedAudio
+        || !voiceSteps.oldOscsStoppedOnReplace)
         throw new Error(`the second-voice live MIDI and Bottom checks failed: ${voices.value}`);
-    console.log('lead-sheet editor: live 2nd-voice toggles update scheduled WebAudio and Bottom mode enables 2nd voice');
+    console.log('lead-sheet editor: live MIDI stops old oscillators, clips resumed durations, sounds Bottom voice 2, and updates on score replacement');
 
-    // 9. Accessibility & responsive layout checks (Audit #151): switches use
-    // aria-checked with real names, timing buttons explain direction visibly,
-    // audition toolbar wraps on mobile, and pitch steppers do not clip at 1000 px.
+    // 9. Accessibility & responsive layout checks (Audit #151/#153): all 10 switches
+    // use aria-checked with real names, timing buttons explain direction visibly,
+    // audition toolbar wraps on mobile, and visible pitch & offset steppers do not clip at 1000 px.
     await session.send('browsingContext.setViewport', {context, viewport: {width: 420, height: 880}});
     await sleep(150);
     const {result: mobileModalRes} = await session.send('script.evaluate', {
@@ -652,10 +741,20 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
     await sleep(150);
     const {result: a11yRes} = await session.send('script.evaluate', {
         target: {context},
-        awaitPromise: false,
-        expression: `(() => {
+        awaitPromise: true,
+        expression: `(async () => {
             const closeBtn = [...document.querySelectorAll('.ls-header button')].find(b => b.textContent.includes('Close'));
             closeBtn?.click();
+            // Switch Pitch -> Notes to Fixed so Highest and Lowest steppers are visible and actually measured.
+            const notesCell = [...document.querySelectorAll('#pitch .cell')].find(c => c.querySelector('.label')?.textContent === 'Notes');
+            const fixedBtn = [...(notesCell?.querySelectorAll('button') ?? [])].find(b => b.textContent === 'Fixed');
+            const followBtn = [...(notesCell?.querySelectorAll('button') ?? [])].find(b => b.textContent === 'Follow voice');
+            fixedBtn?.click();
+            for (let i = 0; i < 40; i++) {
+                const visible = [...document.querySelectorAll('.cell-stepper .stepper-group')].filter(g => g.getBoundingClientRect().width > 0).length;
+                if (visible >= 2) break;
+                await new Promise(r => setTimeout(r, 50));
+            }
             const switches = [...document.querySelectorAll('[role="switch"]')];
             const badSwitches = switches.filter(sw => {
                 const hasChecked = sw.getAttribute('aria-checked') === 'true' || sw.getAttribute('aria-checked') === 'false';
@@ -667,19 +766,40 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
             const offsetBtns = [...document.querySelectorAll('#song .deck-offset-row button')].map(b => b.textContent);
             const hasTimingLabels = offsetBtns.some(t => t.includes('Too fast')) && offsetBtns.some(t => t.includes('Too slow'));
             const openEditorModal = [...document.querySelectorAll('#score button')].find(b => b.textContent.includes('Open editor'))?.classList.contains('btn-modal');
-            const steppers = [...document.querySelectorAll('.cell-stepper .stepper-group')];
-            const clippedSteppers = steppers.filter(g => {
+            const cellSteppers = [...document.querySelectorAll('.cell-stepper .stepper-group')];
+            const visibleCellSteppers = cellSteppers.filter(g => g.getBoundingClientRect().width > 0).length;
+            const allSteppers = [...document.querySelectorAll('.stepper-group')];
+            const visibleSteppers = allSteppers.filter(g => g.getBoundingClientRect().width > 0);
+            const clippedSteppers = visibleSteppers.filter(g => {
                 const gr = g.getBoundingClientRect();
-                if (gr.width === 0) return false;
-                return g.scrollWidth > g.clientWidth + 1 || [...g.querySelectorAll('button')].some(b => b.getBoundingClientRect().right > gr.right + 1);
+                const host = g.closest('.cell, .deck-offset-row') || g.parentElement;
+                const hr = host.getBoundingClientRect();
+                return g.scrollWidth > g.clientWidth + 1
+                    || gr.right > hr.right + 1
+                    || [...g.querySelectorAll('button')].some(b => {
+                        const br = b.getBoundingClientRect();
+                        return br.right > gr.right + 1 || br.right > hr.right + 1;
+                    });
             }).length;
-            return JSON.stringify({switchCount: switches.length, badSwitches, hasTimingLabels, openEditorModal, stepperCount: steppers.length, clippedSteppers});
+            followBtn?.click();
+            return JSON.stringify({
+                switchCount: switches.length,
+                badSwitches,
+                hasTimingLabels,
+                openEditorModal,
+                cellStepperCount: cellSteppers.length,
+                visibleCellSteppers,
+                visibleStepperCount: visibleSteppers.length,
+                clippedSteppers,
+            });
         })()`,
     });
     const a11y = JSON.parse(a11yRes.value);
-    if (a11y.switchCount < 7 || a11y.badSwitches !== 0 || !a11y.hasTimingLabels || !a11y.openEditorModal || a11y.stepperCount < 2 || a11y.clippedSteppers !== 0)
+    if (a11y.switchCount !== 10 || a11y.badSwitches !== 0 || !a11y.hasTimingLabels || !a11y.openEditorModal
+        || a11y.cellStepperCount !== 2 || a11y.visibleCellSteppers !== 2
+        || a11y.visibleStepperCount < 3 || a11y.clippedSteppers !== 0)
         throw new Error(`settings page accessibility or narrow-layout checks failed: ${a11yRes.value}`);
-    console.log(`settings page: ${a11y.switchCount} switches valid, visible timing labels, ${a11y.stepperCount} steppers unclipped at 1000 px, modal toolbar wraps at 420 px`);
+    console.log(`settings page: all ${a11y.switchCount} switches valid, visible timing labels, ${a11y.visibleStepperCount} visible steppers unclipped at 1000 px, modal toolbar wraps at 420 px`);
 
     await session.send('session.end', {});
     session.close();
