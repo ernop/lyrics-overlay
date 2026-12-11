@@ -1729,7 +1729,7 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
             // Its written length in the beats the shown tempo counts:
             // dotted quarters in compound time.
             const beats = Math.round(writtenTicks(leadSheet, note.id) / TICKS_PER_QUARTER / leadSheet.beatQuarters * 100) / 100;
-            const length = drawn ? `${beats} beat${beats === 1 ? '' : 's'}` : 'not on the sheet, so its length cannot be changed';
+            const length = drawn ? `${beats} beat${beats === 1 ? '' : 's'}` : 'not on the sheet (too short or merged), so its length cannot be changed';
             // Said here, not only by a greyed button: a note on one grid step cannot split.
             const split = drawn && !splittable ? ' (one grid step: too short to split)' : '';
             noteReadout.textContent = `${bar} \u00b7 ${label} \u00b7 ${length}${split} \u00b7 Keys: \u2191/\u2193 pitch, [/] length, X split, M merge, Del delete`;

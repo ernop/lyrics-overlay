@@ -267,6 +267,11 @@ function engrave({sheet, secondVoice, sources, report}, {displayKey, clefOverrid
     else
         drawn = [...backing, ...lead.filter(n => !backing.some(b => Math.min(n.end, b.end) - Math.max(n.start, b.start) >= VOICE_OVERLAP_TICKS))];
     drawn.sort((a, b) => a.start - b.start || a.voice - b.voice);
+    // Each record note's whole produced length, pieces hidden by the voice
+    // mode included: what a note edit changes.
+    const recordNoteTicks = {};
+    for (const n of [...lead, ...backing])
+        recordNoteTicks[n.source.recordId] = (recordNoteTicks[n.source.recordId] ?? 0) + n.end - n.start;
     const hasMultipleVoices = drawn.some(n => n.voice === 1) && drawn.some(n => n.voice === 2);
 
     const autoClef = chooseClef(null, drawn.map(n => ({pitch: n.midi, durBeats: (n.end - n.start) / Q})));
@@ -574,6 +579,7 @@ function engrave({sheet, secondVoice, sources, report}, {displayKey, clefOverrid
         // note's times by whole grid steps of the beat map stays on the grid.
         beatTicks: report.beatTicks,
         gridTicks: report.gridTicks,
+        recordNoteTicks,
         unplacedLyrics,
         measures,
         systems,
@@ -616,10 +622,14 @@ export function sampleLeadSheetForPreview({scaleSnap = 'soft', harmony = 'off', 
     return buildLeadSheet(record, {lyricLines, scaleSnap, harmony, barsPerSystem});
 }
 
-/** A record note's written length on an engraved sheet (all its tied pieces), in ticks; 0 when it is not drawn. */
+/**
+ * A record note's written length on an engraved sheet, in ticks: all the
+ * sheet notes made from it (split at words), drawn or hidden by the voice
+ * mode, since an edit moves the whole record note. 0 when the producer
+ * made nothing of it (dropped as too short, or merged).
+ */
 export function writtenTicks(sheet, recordNoteId) {
-    const pieces = sheet.measures.flatMap(m => m.items).filter(it => it.kind === 'note' && it.noteId === String(recordNoteId));
-    return Math.round(pieces.reduce((sum, it) => sum + it.beats, 0) * TICKS_PER_QUARTER);
+    return sheet.recordNoteTicks[String(recordNoteId)] ?? 0;
 }
 
 /**

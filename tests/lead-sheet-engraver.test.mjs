@@ -143,3 +143,19 @@ test('a note edit measured on the sheet\'s beat map reads back as the length cho
     }});
     assert.deepEqual([writtenTicks(split, 3), writtenTicks(split, 'u1')], [12, 12], 'two eighths');
 });
+
+// Codex audit 132: in "bottom" voice mode the part of a lead note under the
+// second voice is hidden, and its length was read from what was drawn, so
+// "Longer" on a whole note split by a word read a half note and shortened it.
+test('a note\'s length for editing counts its pieces hidden by the voice mode', () => {
+    const raw = record({notes: [[0, 4, 72], [4, 1, 74]]});
+    raw.notes.push({id: 3, start: 0, end: 0.98, pitch: 64, voice: 2});
+    raw.words = [{start: 0, end: 0.4, word: 'one'}, {start: 1.0, end: 1.4, word: 'two'}];
+    const options = {lyricLines: [{time: 0, text: 'one two'}]};
+    const both = engrave(raw, options);
+    const bottom = engrave(raw, {...options, voiceMode: 'bottom'});
+    const drawnTicks = sheet => Math.round(notesOf(sheet.measures[0]).filter(it => it.noteId === '1').reduce((sum, it) => sum + it.beats, 0) * 24);
+    assert.deepEqual([drawnTicks(both), drawnTicks(bottom)], [96, 48], 'the word splits it, and the bottom voice hides its first half');
+    assert.equal(writtenTicks(bottom, 1), 96);
+    assert.equal(writtenTicks(bottom, 3), 48);
+});
