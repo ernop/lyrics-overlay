@@ -151,12 +151,13 @@ overlay, and the testing lessons behind the rules. What it is for:
 
 ## Re-extract stored songs
 
-`node scripts/reextract-stored-songs.mjs` extracts again, one at a time,
-every stored song whose score cannot have its words re-timed (extracted
-before the kept lead vocal). The running service does the work in the
-GPU gate's backfill lane, about one to three minutes a song; the script
-starts each song and waits for it, printing video ids only. It is safe
-to stop and run again: it picks up the songs still to do. `--list` shows
+`node scripts/reextract-stored-songs.mjs --extracted-before <date-time>`
+extracts again, one at a time, every stored song whose sheet is older than
+that time, after a change to the extractor. The running service does the
+work in the GPU gate's backfill lane, about one to three minutes a song;
+the script starts each song and waits for it, printing video ids only. It
+is safe to stop and run again with the same time: it picks up the songs
+still to do. `--list` shows
 them, `--max N` stops after N songs, and `--before-each "<command>"`
 runs a check before each song and stops the batch when it fails. A song
 that fails keeps its sheet and is listed at the end (exit status 1).

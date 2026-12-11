@@ -1,15 +1,16 @@
 #!/usr/bin/env node
-// Re-extracts the melody of every stored song whose sheet predates the kept
-// lead vocal and word re-timing (docs/operations.md, "Re-extract stored
+// Re-extracts the melody of every stored song extracted before a given time,
+// after a change to the extractor (docs/operations.md, "Re-extract stored
 // songs"). The running service does the work (`reextractStored`), one song at
 // a time in the GPU gate's backfill lane; this script only picks the songs,
 // starts each and waits for it. Prints video ids, never lyrics.
 //
-//   node scripts/reextract-stored-songs.mjs [--list] [--max N] [--before-each "<command>"]
+//   node scripts/reextract-stored-songs.mjs --extracted-before <date-time> [--list] [--max N] [--before-each "<command>"]
 //
-// --list          print what would be re-extracted and stop
-// --max N         stop after N songs
-// --before-each   a command run before each song; the batch stops when it fails
+// --extracted-before  songs whose sheet is older than this (ISO 8601, e.g. 2026-12-10T17:00)
+// --list              print what would be re-extracted and stop
+// --max N             stop after N songs
+// --before-each       a command run before each song; the batch stops when it fails
 import fs from 'node:fs';
 import path from 'node:path';
 import {execFileSync} from 'node:child_process';
@@ -22,11 +23,16 @@ const BUSY_WAIT_MS = 30_000;
 const SONG_LIMIT_MS = 30 * 60_000;
 
 function parseArgs(argv) {
-    const args = {list: false, max: Infinity, beforeEach: ''};
+    const args = {list: false, max: Infinity, beforeEach: '', before: NaN};
     for (let i = 0; i < argv.length; i++) {
         const arg = argv[i];
         if (arg === '--list')
             args.list = true;
+        else if (arg === '--extracted-before') {
+            args.before = Date.parse(argv[++i] ?? '');
+            if (!Number.isFinite(args.before))
+                throw new Error('--extracted-before needs a date and time, like 2026-12-10T17:00');
+        }
         else if (arg === '--max') {
             args.max = Number(argv[++i]);
             if (!Number.isInteger(args.max) || args.max < 1)
@@ -39,6 +45,8 @@ function parseArgs(argv) {
             throw new Error(`unknown argument ${arg}`);
         }
     }
+    if (!Number.isFinite(args.before))
+        throw new Error('name which sheets to re-extract: --extracted-before <date-time>');
     return args;
 }
 
@@ -70,7 +78,7 @@ async function api(method, apiPath, body) {
 }
 
 const stored = () => api('GET', '/api/stored-scores');
-const pending = list => list.songs.filter(song => song.status === 'ready' && !song.retimable);
+const pending = list => list.songs.filter(song => song.status === 'ready' && song.at < args.before);
 const clock = () => new Date().toTimeString().slice(0, 8);
 
 const first = await stored();
@@ -125,10 +133,10 @@ for (const {videoId} of todo) {
                 continue;
             }
             outcome = {ok: false, error: after.failure.error};
-        } else if (after.at !== before.at && after.retimable) {
+        } else if (after.at !== before.at && after.status === 'ready' && after.retimable) {
             outcome = {ok: true};
         } else if (after.at !== before.at) {
-            throw new Error(`${videoId}: re-extracted, but the score still cannot be re-timed (status ${after.status})`);
+            throw new Error(`${videoId}: re-extracted, but the score is ${after.status} and ${after.retimable ? '' : 'cannot be re-timed'}`);
         } else {
             // It stepped aside for the song playing; try again once that is done.
             console.log(`${clock()} ${videoId}: stepped aside for the song playing`);
