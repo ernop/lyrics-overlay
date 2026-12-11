@@ -286,9 +286,49 @@ the sheet's.
 
 Tests: `tests/lead-sheet-engraver.test.mjs`, `tests/score-layout.test.mjs`.
 
+## Harmony parts (the generator)
+
+`harmonize(sheet, {voices})` in `shared/harmony.js` writes harmony parts
+for an L2 or L3 sheet's melody. It is not yet part of the document (see
+"Not in version 1"), and nothing in the service or the windows calls it
+yet. It returns the parts beside the sheet, as the producer returns
+`secondVoice`.
+
+- **Voices** are listed top voice first: exactly one `{name, melody:
+  true}`, and 1 to 3 others `{name, low, high}` with whole MIDI ranges of
+  at least a fifth. A part above the melody stays above it, a part below
+  stays below, and parts never cross or sit more than an octave from the
+  voice above them. There are no default ranges: the caller names the
+  singers.
+- **Rhythm:** each part sings on the melody's notes (same bar, tick and
+  length, `melodyId` naming the melody note), so the sheet's lyrics fit
+  every part as they fit the melody. Where the melody rests, the parts
+  rest.
+- **Pitches:** each part note is a tone of the chord at that point (a
+  slash chord's bass counts) or a note of the key; nothing chromatic
+  outside the chord. The choice for all parts at once is one Viterbi
+  search over the melody's notes, with costs (`COST` in the module) for
+  notes off the chord (heavier on the beat and on long notes), clashes (a
+  second, tritone or seventh between two voices that are not both chord
+  tones), a chord without its root or third, a doubled third, a bottom
+  part off the chord's bass (heavy for a slash chord), leaps (beyond a
+  major third), parallel fifths and octaves between any two voices, and
+  notes in the outer quarters of a part's range.
+- **A part rests** at a note only where no pitch in its range fits on
+  its side of the melody; `report.parts[].rests` counts those notes.
+- **Report:** per part `rests`, `repeats`, `leapsOverFour`,
+  `leapsOverSeven`, `nonChordOnStrong` of `strongWithChord`; and
+  `parallels` over all voices. `eval/harmony.mjs` totals them over every
+  stored song (docs/benchmark.md, "Harmony parts").
+- **Refusals** are `HarmonyError` (`isHarmonyError`): voices malformed,
+  no melody voice or two, the wrong number of parts, or an L1 sheet.
+
+Tests: `tests/harmony.test.mjs`.
+
 ## Not in version 1
 
-- Multi-part vocal harmony (named parts with ranges) is the planned
-  version 2 addition, alongside `melody`.
+- Multi-part vocal harmony in the document (named parts with ranges) is
+  the planned version 2 addition, alongside `melody`; until then the
+  generator returns parts beside the sheet (above).
 - Repeats, endings and D.S./coda: a version 1 sheet is written out in full.
 - Dynamics, articulation and swing marks.

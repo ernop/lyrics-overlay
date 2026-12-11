@@ -521,3 +521,32 @@ display word, so "near a note start" is counted per character.
   80.1 % against Whisper's 77.3 %, 73.5 % against 63.0 %, and 68.0 %
   against 70.6 % on a song whose notes are so dense that starts shifted
   0.3 s score 62-65 %. On the other two, shifted starts score 54-65 %.
+
+### Harmony parts (2026-12-10)
+
+`node eval/harmony.mjs` asks the running service for every stored song's
+L2 sheet and writes harmony parts for it (`shared/harmony.js`;
+docs/lead-sheet-schema.md, "Harmony parts") in three layouts of voices
+set around the song's median melody note m: two below (m-12 to m+1, m-19
+to m-5), one above and one below (m to m+12, m-12 to m), and three below
+(m-10 to m+2, m-15 to m-3, m-24 to m-9). Counts only. 65 songs, 14,735
+melody notes; percentages are of part notes, "off the chord" of part
+notes on a beat under a chord.
+
+| Layout | Rests | Repeated | Leaps over 4 | Off the chord |
+|--------|-------|----------|--------------|---------------|
+| two below | 1.9 % | 53 % | 2.4 % | 0.5 % |
+| one above, one below | 2.8 % | 49 % | 4.0 % | 1.5 % |
+| three below | 2.2 % | 57 % | 1.6 % | 1.0 % |
+
+No parallel fifths or octaves in any layout (cost 6 each; at 2.5 one
+song in a thousand moves had them). Leaps over a fifth: 0.0-0.2 %. The
+slowest song takes 0.45 s with three parts. Rests fall where the melody
+leaves the window its parts were set around.
+
+The parts repeat a note about half the time, against 20 % for the
+melody: they hold chord tones and move when the chord does, as inner
+voices of a hymn do. Backing vocals in popular songs often move with the
+melody instead, a third or sixth away. Which of the two a singer wants is
+the owner's call; these counts say the parts are singable and follow
+the rules, not that they sound good.
