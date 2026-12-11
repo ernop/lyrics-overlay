@@ -458,8 +458,9 @@ function retimable(score) {
 export function staleWordsReason(aligned, current) {
     if (aligned.length !== current.length || aligned.some((line, i) => line.text !== current[i].text))
         return current.length ? 'The words were timed to other lyrics.' : 'The words were timed to lyrics this song no longer uses.';
-    const shift = Math.max(0, ...aligned.map((line, i) => Math.abs(current[i].time - line.time)));
-    return shift >= RETIME_SHIFT_SECONDS ? `The lyrics moved ${shift.toFixed(1)} s since the words were timed.` : null;
+    // Whole milliseconds: 2.3 - 1.3 is a hair under 1 in floating point.
+    const shiftMs = Math.max(0, ...aligned.map((line, i) => Math.round(Math.abs(current[i].time - line.time) * 1000)));
+    return shiftMs >= RETIME_SHIFT_SECONDS * 1000 ? `The lyrics moved ${(shiftMs / 1000).toFixed(1)} s since the words were timed.` : null;
 }
 
 export class LyricsCore {
@@ -513,7 +514,8 @@ export class LyricsCore {
         this._stopping = false;
         this._retiming = null; // {videoId, lines, handle}
         this._retimeError = null; // {videoId, error}: the last failed re-timing, shown until the next try
-        this._scoreFailure = null; // {videoId, error, at, busy}: a failed re-extraction of a song that kept its sheet
+        this._scoreFailures = new Map(); // videoId -> {error, at, busy}: the last failed re-extraction of a song that kept its sheet
+        this._scoreYielded = new Map(); // videoId -> when its batch re-extraction stepped aside for the song playing
         this._generateSeq = 0;
         this._customSeq = 0;
         this._userRequestedNow = null;
@@ -1849,8 +1851,11 @@ export class LyricsCore {
         // A stored song re-extracted in the background steps aside for the
         // song playing; its batch tries it again later.
         if (this._scoring?.backfill && session && session.videoId !== this._scoring.videoId
-            && this._scoreWanted(session, this._video(session.videoId), now))
+            && this._scoreWanted(session, this._video(session.videoId), now)) {
+            // The batch reads this to try the song again (scripts/reextract-stored-songs.mjs).
+            this._scoreYielded.set(this._scoring.videoId, now);
             this._cancelScore('yielded to the song playing');
+        }
         if (this._scoring || this._scoreCancelling || !session)
             return;
         // Wait for an active LRCLIB lookup on this song before auto-starting score
@@ -1914,8 +1919,7 @@ export class LyricsCore {
         // A new extraction times the words itself.
         if (this._retiming?.videoId === videoId)
             this._cancelRetime('the melody is being extracted again');
-        if (this._scoreFailure?.videoId === videoId)
-            this._scoreFailure = null;
+        this._scoreFailures.delete(videoId);
         const job = {
             videoId,
             label: describeIdentity(identity) || videoId,
@@ -1987,7 +1991,7 @@ export class LyricsCore {
             // Storing the result failed (a full disk): the song keeps what
             // was saved before, and says why the run was lost.
             this._deps.log(`score ${videoId}: could not store the extraction: ${error.message}`);
-            this._scoreFailure = {videoId, error: `could not store the extraction: ${error.message}`, at: this._deps.clock.now(), busy: false};
+            this._scoreFailures.set(videoId, {error: `could not store the extraction: ${error.message}`, at: this._deps.clock.now(), busy: false});
             this._pruneLeadVocals(videoId);
             this._refresh();
         });
@@ -2006,7 +2010,7 @@ export class LyricsCore {
             // A failed re-extraction keeps the sheet the song had (docs/product.md,
             // "A failed re-extraction keeps the sheet"); the failure is shown beside it.
             if (this._score(videoId)?.status === 'ready') {
-                this._scoreFailure = {videoId, error, at: now, busy: Boolean(result?.busy)};
+                this._scoreFailures.set(videoId, {error, at: now, busy: Boolean(result?.busy)});
                 log(`score ${videoId}: re-extraction ${status} (${error}), kept the sheet it had, ${elapsedMs} ms`);
                 this._refresh();
                 return;
@@ -2054,8 +2058,7 @@ export class LyricsCore {
         };
         if (this._retimeError?.videoId === videoId)
             this._retimeError = null;
-        if (this._scoreFailure?.videoId === videoId)
-            this._scoreFailure = null;
+        this._scoreFailures.delete(videoId);
         // Saved before it is cached: a failed save must not leave the cache
         // naming a run the record on disk does not.
         store.saveScore(record);
@@ -2179,13 +2182,14 @@ export class LyricsCore {
             extracting: this._scoring?.videoId ?? null,
             songs: this._deps.store.listScoreIds().map(videoId => {
                 const score = this._score(videoId);
-                const failure = this._scoreFailure?.videoId === videoId ? this._scoreFailure : null;
+                const failure = this._scoreFailures.get(videoId) ?? null;
                 return {
                     videoId,
                     status: score?.status ?? 'missing',
                     at: score?.at ?? null,
                     retimable: retimable(score),
                     failure: failure ? {error: failure.error, at: failure.at, busy: failure.busy} : null,
+                    yieldedAt: this._scoreYielded.get(videoId) ?? null,
                 };
             }),
         };
@@ -2382,8 +2386,8 @@ export class LyricsCore {
             voiceCount: countScoreVoices(existing),
             edited: Boolean(existing.edits && Object.keys(existing.edits).length),
             ...(existing.status === 'ready' ? {wordTiming: this._wordTiming(session.videoId, existing)} : {}),
-            ...(existing.status === 'ready' && this._scoreFailure?.videoId === session.videoId
-                ? {failure: `Re-extracting the melody failed (${this._scoreFailure.error}); the sheet before it is kept.`}
+            ...(existing.status === 'ready' && this._scoreFailures.has(session.videoId)
+                ? {failure: `Re-extracting the melody failed (${this._scoreFailures.get(session.videoId).error}); the sheet before it is kept.`}
                 : {}),
             ...(background ? {background} : {}),
         };

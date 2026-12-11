@@ -610,13 +610,18 @@ Active when `scoreGenerator` is configured in `settings.json` and either
   lyrics shown.
 - **Re-extracting stored songs**: `GET /api/stored-scores` lists every
   stored score (`status`, `at`, `retimable`: has `alignedLines`,
-  `heardWords` and `leadVocalRun`, `failure`: the last failed re-extraction) and the video
-  being extracted. The `reextractStored` command (`videoId`) extracts a
+  `heardWords` and `leadVocalRun`, `failure`: the song's last failed
+  re-extraction, `yieldedAt`: when its batch run last stepped aside for
+  the song playing; both kept per song, in memory) and the video being
+  extracted. The `reextractStored` command (`videoId`) extracts a
   stored song that need not be playing: forced, at its stored quality,
   in the GPU gate's `backfill` lane with a 10-minute wait for the gate,
   and only when no extraction runs and the song playing has its melody.
   When a song plays that wants its melody, the stored song's run is
-  cancelled; `scripts/reextract-stored-songs.mjs` tries it again.
+  cancelled and `yieldedAt` set; `scripts/reextract-stored-songs.mjs`
+  tries it again. A run that ends with no new score, failure or
+  `yieldedAt` (cancelled from the page, a service restart) stops the
+  batch with that reason instead of being retried.
 - **A failed re-extraction keeps the sheet**: when a song with a ready
   score is extracted again and the run fails, the stored score is
   untouched; the failure is in `state.score.failure` (the settings page

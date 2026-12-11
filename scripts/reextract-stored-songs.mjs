@@ -5,12 +5,13 @@
 // a time in the GPU gate's backfill lane; this script only picks the songs,
 // starts each and waits for it. Prints video ids, never lyrics.
 //
-//   node scripts/reextract-stored-songs.mjs --extracted-before <date-time> [--list] [--max N] [--before-each "<command>"]
+//   node scripts/reextract-stored-songs.mjs --extracted-before <date-time> [--list] [--max N] [--before-each "<command>"] [--service-url <url>]
 //
 // --extracted-before  songs whose sheet is older than this (ISO 8601, e.g. 2026-12-10T17:00)
 // --list              print what would be re-extracted and stop
 // --max N             stop after N songs
-// --before-each       a command run before each song; the batch stops when it fails
+// --before-each       a command run before each song; the batch stops when it fails (exit status 2)
+// --service-url       the service to drive (tests); default: this computer, settings.json's port
 import fs from 'node:fs';
 import path from 'node:path';
 import {execFileSync} from 'node:child_process';
@@ -23,7 +24,7 @@ const BUSY_WAIT_MS = 30_000;
 const SONG_LIMIT_MS = 30 * 60_000;
 
 function parseArgs(argv) {
-    const args = {list: false, max: Infinity, beforeEach: '', before: NaN};
+    const args = {list: false, max: Infinity, beforeEach: '', before: NaN, serviceUrl: ''};
     for (let i = 0; i < argv.length; i++) {
         const arg = argv[i];
         if (arg === '--list')
@@ -37,6 +38,10 @@ function parseArgs(argv) {
             args.max = Number(argv[++i]);
             if (!Number.isInteger(args.max) || args.max < 1)
                 throw new Error('--max needs a whole number of songs');
+        } else if (arg === '--service-url') {
+            args.serviceUrl = argv[++i] ?? '';
+            if (!/^http:\/\/127\.0\.0\.1:\d+$/u.test(args.serviceUrl))
+                throw new Error('--service-url takes http://127.0.0.1:<port>');
         } else if (arg === '--before-each') {
             args.beforeEach = argv[++i] ?? '';
             if (!args.beforeEach)
@@ -51,10 +56,13 @@ function parseArgs(argv) {
 }
 
 const args = parseArgs(process.argv.slice(2));
-const settings = JSON.parse(fs.readFileSync(path.join(root, 'settings.json'), 'utf8'));
-if (!Number.isInteger(settings.port))
-    throw new Error('settings.json has no port for the service');
-const base = `http://127.0.0.1:${settings.port}`;
+function servicePort() {
+    const settings = JSON.parse(fs.readFileSync(path.join(root, 'settings.json'), 'utf8'));
+    if (!Number.isInteger(settings.port))
+        throw new Error('settings.json has no port for the service');
+    return settings.port;
+}
+const base = args.serviceUrl || `http://127.0.0.1:${servicePort()}`;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 async function api(method, apiPath, body) {
@@ -92,6 +100,7 @@ if (args.list) {
 
 const failed = [];
 let done = 0;
+let stoppedBy = '';
 for (const {videoId} of todo) {
     if (done >= args.max)
         break;
@@ -99,7 +108,8 @@ for (const {videoId} of todo) {
         try {
             execFileSync('sh', ['-c', args.beforeEach], {stdio: 'inherit'});
         } catch (error) {
-            console.log(`${clock()} stopping: "${args.beforeEach}" exited with status ${error.status}`);
+            stoppedBy = `"${args.beforeEach}" exited with status ${error.status}`;
+            console.log(`${clock()} stopping: ${stoppedBy}`);
             break;
         }
     }
@@ -137,9 +147,12 @@ for (const {videoId} of todo) {
             outcome = {ok: true};
         } else if (after.at !== before.at) {
             throw new Error(`${videoId}: re-extracted, but the score is ${after.status} and ${after.retimable ? '' : 'cannot be re-timed'}`);
-        } else {
+        } else if (after.yieldedAt !== null && after.yieldedAt > (before.yieldedAt ?? 0)) {
             // It stepped aside for the song playing; try again once that is done.
             console.log(`${clock()} ${videoId}: stepped aside for the song playing`);
+        } else {
+            // Cancelled from the page, or the service restarted: nothing says why.
+            throw new Error(`${videoId}: the run ended with no outcome the service reported (cancelled, or the service restarted?); the batch stops here`);
         }
     }
     done++;
@@ -156,4 +169,6 @@ const left = pending(await stored()).length;
 console.log(`${done} songs tried, ${failed.length} failed, ${left} still to re-extract`);
 for (const {videoId, error} of failed)
     console.log(`  failed ${videoId}: ${error}`);
-process.exit(failed.length ? 1 : 0);
+if (stoppedBy)
+    console.log(`stopped early: ${stoppedBy}`);
+process.exit(stoppedBy ? 2 : failed.length ? 1 : 0);

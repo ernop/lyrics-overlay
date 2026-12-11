@@ -6,7 +6,7 @@ import path from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 
-import {LyricsCore} from '../service/core.js';
+import {LyricsCore, staleWordsReason} from '../service/core.js';
 
 const TOPIC = `Provided to YouTube by Label
 
@@ -387,6 +387,7 @@ test('stored songs are re-extracted in the backfill lane, one at a time, and ste
     assert.equal(calls.at(-1).args.videoId, 'other0001');
     assert.equal(calls.at(-1).args.backfill, false);
     assert.equal(h.core.storedScores().extracting, 'other0001');
+    assert.ok(h.core.storedScores().songs.find(song => song.videoId === 'grace001').yieldedAt > 0, 'the batch reads that it stepped aside');
     assert.equal(h.core.command({op: 'reextractStored', videoId: 'grace001'}).busy, true);
 });
 
@@ -1161,4 +1162,33 @@ test('an extraction that puts its own lyrics on screen re-times its words to the
     await h.flush();
     assert.equal(retimes.length, 2);
     assert.equal(h.core._wordTiming('grace001', h.saved.scores.get('grace001')).state, 'current');
+});
+
+test('an exact one-second move makes the words stale, whatever the floating-point remainder', () => {
+    assert.ok(2.3 - 1.3 < 1, 'the case: 2.3 - 1.3 is a hair under 1');
+    assert.equal(staleWordsReason([{time: 1.3, text: 'a'}], [{time: 2.3, text: 'a'}]), 'The lyrics moved 1.0 s since the words were timed.');
+    assert.equal(staleWordsReason([{time: 1.3, text: 'a'}], [{time: 2.299, text: 'a'}]), null);
+});
+
+test('failed re-extractions are kept per song, and a batch run that stepped aside says when', async () => {
+    const gen = deferredGenerator();
+    const h = makeHarness({scoreEnabled: false, generateScore: gen.generateScore});
+    for (const id of ['grace001', 'other0001']) {
+        h.report(10.5, true, id);
+        await h.flush();
+        await h.flush();
+        h.core.command({op: 'generateScore', force: true});
+        gen.calls.at(-1).resolve(structuredClone(SAMPLE_SCORE));
+        await h.flush();
+    }
+    for (const id of ['other0001', 'grace001']) {
+        h.report(11, true, id);
+        await h.flush();
+        h.core.command({op: 'generateScore', force: true});
+        gen.calls.at(-1).resolve({ok: false, error: `stopped on ${id}`});
+        await h.flush();
+    }
+    const failures = Object.fromEntries(h.core.storedScores().songs.map(song => [song.videoId, song.failure?.error ?? null]));
+    assert.deepEqual(failures, {grace001: 'stopped on grace001', other0001: 'stopped on other0001'}, 'the second failure keeps the first');
+    assert.ok(h.core.storedScores().songs.every(song => song.yieldedAt === null));
 });
