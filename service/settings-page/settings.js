@@ -972,15 +972,28 @@ function borderCells() {
         class: 'compact',
         hidden: 'hidden',
     });
+    // A drag is on one ring. If that ring goes away under it (another page
+    // or the desktop picks fewer rings, or None), the drag is cancelled: its
+    // hold is dropped and the rest of the gesture writes nothing.
     let heldWidthKey = '';
+    let heldRingIdx = -1;
+    let dragCancelled = false;
     const releaseWidth = () => {
+        dragCancelled = false;
         if (heldWidthKey) {
             const key = heldWidthKey;
             heldWidthKey = '';
             release(key);
         }
     };
+    const cancelWidthDrag = () => {
+        model.held.delete(heldWidthKey);
+        heldWidthKey = '';
+        dragCancelled = true;
+    };
     widthInput.addEventListener('pointerdown', () => {
+        dragCancelled = false;
+        heldRingIdx = activeIdx;
         heldWidthKey = `text-border-${activeIdx + 1}-width`;
         model.held.add(heldWidthKey);
     });
@@ -988,11 +1001,11 @@ function borderCells() {
     widthInput.addEventListener('pointercancel', releaseWidth);
     widthInput.addEventListener('blur', releaseWidth);
     widthInput.addEventListener('input', () => {
+        if (dragCancelled)
+            return;
         const pos = Number(widthInput.value);
         widthInput.style.setProperty('--pct', `${(pos / SLIDER_STEPS) * 100}%`);
-        // A drag keeps the ring it started on, even if the ring count changes
-        // under it (another page, the desktop) and moves activeIdx.
-        set(heldWidthKey || `text-border-${activeIdx + 1}-width`, fromPos(pos));
+        set(`text-border-${activeIdx + 1}-width`, fromPos(pos));
     });
     const widthCell = el('div', {class: 'cell cell-slider'},
         el('div', {class: 'slider-head'}, widthLabel, widthVal),
@@ -1038,6 +1051,8 @@ function borderCells() {
         const defs = BORDER_DEFAULTS[border] ?? [];
         const count = defs.length;
         const hidden = count === 0;
+        if (heldWidthKey && heldRingIdx >= count)
+            cancelWidthDrag();
         cloudBtn.hidden = hidden;
         chipsCell.hidden = hidden;
         widthCell.hidden = hidden;

@@ -317,9 +317,13 @@ its settings, what it shows from `/api/score` (title, progress message,
 score, lyric lines) or the paper's width (a `ResizeObserver`) change.
 With no time to follow (MIDI stopped on the sample sheet, or a song whose
 video clock is missing) the paint loop takes the playhead and highlights
-off. A ring-width drag keeps the ring it started on. The settings-page
-probe checks each of these, and that an unchanged sheet is not redrawn
-while the video plays.
+off; closing the modal does too. A ring-width drag whose ring goes away
+under it (fewer rings or None chosen elsewhere) is cancelled: its hold
+is dropped and the rest of the gesture writes nothing. The settings-page
+probe checks, in headless Firefox with synthetic pointer events: stopping
+Play MIDI on a song served without a clock and on the sample sheet, a
+ring-3 drag cut to Double and a ring-1 drag cut to None, and that an
+unchanged sheet is not redrawn while the video plays.
 
 ## Pitch capture and the song's key
 

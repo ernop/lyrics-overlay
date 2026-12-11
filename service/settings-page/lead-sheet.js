@@ -1144,6 +1144,8 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
             svg._playheadLine?.setAttribute('visibility', 'hidden');
         lastActiveBar = null;
         lastActiveItemId = null;
+        // Restarting in the same system must scroll to it again.
+        lastActiveSys = -1;
     }
 
     function midiCurrentSongTime() {
@@ -2181,6 +2183,7 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
         if (!open)
             return;
         stopMidiPlayback();
+        clearPlaybackMarks();
         closeChordPopup();
         open = false;
         backdrop.hidden = true;
