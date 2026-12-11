@@ -270,7 +270,10 @@ from scratch when they are not.
     two-voice songs the Lead Sheet modal and the desktop sheet window each
     carry a one-tap 2nd-voice toggle (`score-voices` `top` = main line
     only), and Play MIDI has separate `Main voice` (on) and `2nd voice`
-    (off at first) buttons, so the main line can be heard alone.
+    (off at first) buttons, so the main line can be heard alone. With the
+    second voice hidden on the sheet, `2nd voice` stays pressable: it
+    draws the voice again and sounds it (never a greyed-out button
+    explained only on hover).
   - **Unified Ingest → Analyze → Display pipeline (`service/ingest.js`,
     `service/analyzer.js`, `op: 'analyzeSong'`)**: Song sources/overrides
     (Stage 1: Ingest), audio separation/beats/chords/multi-voice melody +

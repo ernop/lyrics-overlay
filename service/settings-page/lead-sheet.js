@@ -1239,8 +1239,16 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
     const midiVoice2Btn = el('button', {
         type: 'button', class: 'compact', 'aria-pressed': 'false', hidden: 'hidden',
         onClick: () => {
-            midiPlaySecondVoice = !midiPlaySecondVoice;
-            midiVoice2Btn.setAttribute('aria-pressed', String(midiPlaySecondVoice));
+            // A sheet drawing only the main line holds no second-voice notes
+            // to sound, so asking to hear them draws them again (one tap, no
+            // greyed-out button explained only on hover).
+            if (model.values?.['score-voices'] === 'top') {
+                set?.('score-voices', 'both');
+                midiPlaySecondVoice = true;
+            } else {
+                midiPlaySecondVoice = !midiPlaySecondVoice;
+            }
+            syncVoiceButtons();
         },
     }, '2nd voice');
     // Draws or hides the blue second voice on the sheet (setting score-voices:
@@ -1255,10 +1263,10 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
         const drawn = (model.values?.['score-voices'] ?? 'both') !== 'top';
         sheetVoice2Btn.hidden = !hasSecond;
         midiVoice2Btn.hidden = !hasSecond;
-        // The top-only sheet holds no second-voice notes to sound.
-        midiVoice2Btn.disabled = !drawn;
+        // Pressed only while it sounds: a top-only sheet has no second voice to sound.
+        midiVoice2Btn.setAttribute('aria-pressed', String(midiPlaySecondVoice && drawn));
         midiVoice2Btn.title = drawn ? 'Sound the second (blue) voice in Play MIDI'
-            : 'Show the 2nd voice on the sheet to sound it';
+            : 'Draw the 2nd voice on the sheet again and sound it';
     }
     const midiChordsBtn = el('button', {
         type: 'button', class: 'compact', 'aria-pressed': 'true',

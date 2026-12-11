@@ -88,7 +88,8 @@ function makeSeededScore(duration) {
         version: 2, videoId: SHEET_VIDEO_ID, status: 'ready', quality: 'standard', at: Date.now(), error: '',
         duration, language: 'en', bpm: 90, meter: [4, 4], key: {root: 0, type: 'major', margin: 1},
         tuningCents: 0, medianMidi: 67, beats, downbeats: beats.filter((_, i) => i % 4 === 0),
-        chords, notes, words: [], edits: {},
+        // Two voices, as the extractor stores it for a song with a second line.
+        chords, notes, voiceCount: 2, words: [], edits: {},
         // Timed to lyrics the song no longer has, so the editor offers to re-time its words.
         alignedLines: [{time: 1, text: 'A line this song no longer uses'}], heardWords: [], wordsAt: Date.now(),
     };
@@ -520,6 +521,38 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
         || !lengthened.before.includes('\u00b7 1 beat \u00b7') || !lengthened.after.includes('\u00b7 0.67 beats \u00b7'))
         throw new Error(`a 12/8 note did not shorten by the sheet's quarters (want end ${wantEnd}): ${lengthen.value}`);
     console.log(`lead-sheet editor: a 12/8 dotted quarter shortens to a quarter (${lengthened.after.split(' \u00b7 ')[2]})`);
+
+    // 8. The second voice: hidden on the sheet, Play MIDI's "2nd voice" is
+    // not a greyed-out dead end; pressing it draws the voice again and
+    // sounds it.
+    const {result: voices} = await session.send('script.evaluate', {
+        target: {context},
+        awaitPromise: true,
+        expression: `(async () => {
+            const button = text => [...document.querySelectorAll('.ls-toolbar button')].find(b => b.textContent === text);
+            const sheetToggle = button('Show 2nd voice');
+            const midiVoice = button('2nd voice');
+            const until = async test => {
+                for (let i = 0; i < 60 && !test(); i++)
+                    await new Promise(r => setTimeout(r, 50));
+                return test();
+            };
+            const seen = {shown: Boolean(sheetToggle && midiVoice && !sheetToggle.hidden && !midiVoice.hidden)};
+            if (!seen.shown)
+                return JSON.stringify(seen);
+            sheetToggle.click();
+            seen.hidden = await until(() => sheetToggle.getAttribute('aria-pressed') === 'false');
+            seen.usableWhileHidden = !midiVoice.disabled && midiVoice.getAttribute('aria-pressed') === 'false';
+            midiVoice.click();
+            seen.drawnAgain = await until(() => sheetToggle.getAttribute('aria-pressed') === 'true');
+            seen.sounding = await until(() => midiVoice.getAttribute('aria-pressed') === 'true');
+            return JSON.stringify(seen);
+        })()`,
+    });
+    const voiceSteps = JSON.parse(voices.value);
+    if (!voiceSteps.shown || !voiceSteps.hidden || !voiceSteps.usableWhileHidden || !voiceSteps.drawnAgain || !voiceSteps.sounding)
+        throw new Error(`the second-voice buttons are not a one-tap way back: ${voices.value}`);
+    console.log('lead-sheet editor: with the 2nd voice hidden, Play MIDI\'s "2nd voice" draws it again and sounds it');
 
     await session.send('session.end', {});
     session.close();
