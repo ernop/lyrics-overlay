@@ -82,6 +82,8 @@ const encoder = new TextEncoder();
 
 /** Seconds a cancelled extractor has to exit after SIGTERM before it is killed. */
 const KILL_AFTER_SECONDS = 20;
+/** Seconds the output pipes may stay open after the extractor exited. */
+const PIPE_GRACE_SECONDS = 5;
 
 /**
  * Runs one extractor process: writes `input` (when given) to a private JSON
@@ -129,15 +131,25 @@ function runExtractor({argv, input, inputArg, inputDir, inputName, projectDir, v
             if (cancelled)
                 return {ok: false, cancelled: true, error: 'cancelled'};
             proc = launcher.spawnv(argv);
-            const stdoutReader = new Gio.DataInputStream({base_stream: proc.get_stdout_pipe()});
-            const stderrReader = new Gio.DataInputStream({base_stream: proc.get_stderr_pipe()});
+            const child = proc;
+            const stdoutReader = new Gio.DataInputStream({base_stream: child.get_stdout_pipe()});
+            const stderrReader = new Gio.DataInputStream({base_stream: child.get_stderr_pipe()});
             const stderrErrors = [];
             let payload = null;
             let badStdout = false;
+            // Cut only when the pipes outlive the extractor (below).
+            const reading = new Gio.Cancellable();
+            // A failed read leaves the extractor writing into a pipe nobody
+            // drains, so it is stopped; the run still ends only at its exit.
+            let readError = null;
+            const failRead = error => {
+                readError ??= error;
+                child.force_exit();
+            };
 
             const readStderr = (async () => {
                 for (;;) {
-                    const [line] = await stderrReader.read_line_async(GLib.PRIORITY_DEFAULT, null);
+                    const [line] = await stderrReader.read_line_async(GLib.PRIORITY_DEFAULT, reading);
                     if (line === null)
                         break;
                     const trimmed = line.trim();
@@ -151,14 +163,11 @@ function runExtractor({argv, input, inputArg, inputDir, inputName, projectDir, v
                             stderrErrors.shift();
                     }
                 }
-            })().catch(error => {
-                if (!cancelled)
-                    log(`${what} stderr error for ${videoId}: ${error.message}`);
-            });
+            })();
 
             const readStdout = (async () => {
                 for (;;) {
-                    const [line] = await stdoutReader.read_line_async(GLib.PRIORITY_DEFAULT, null);
+                    const [line] = await stdoutReader.read_line_async(GLib.PRIORITY_DEFAULT, reading);
                     if (line === null)
                         break;
                     const trimmed = line.trim();
@@ -172,17 +181,37 @@ function runExtractor({argv, input, inputArg, inputDir, inputName, projectDir, v
                 }
             })();
 
-            await Promise.all([readStdout, readStderr]);
-            await proc.wait_async(null);
+            const reads = Promise.all([readStdout.catch(failRead), readStderr.catch(failRead)]);
+            await child.wait_async(null);
+            // A process the extractor started can outlive it holding the pipes.
+            let pipesHeld = false;
+            let pipeTimer = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, PIPE_GRACE_SECONDS, () => {
+                pipeTimer = 0;
+                pipesHeld = true;
+                reading.cancel();
+                return GLib.SOURCE_REMOVE;
+            });
+            await reads;
+            if (pipeTimer)
+                GLib.source_remove(pipeTimer);
+            if (pipesHeld) {
+                const error = `${what} exited, but a process it started still holds its output`;
+                log(`${error} (${videoId})`);
+                return cancelled ? {ok: false, cancelled: true, error: 'cancelled'} : {ok: false, error};
+            }
 
             if (cancelled)
                 return {ok: false, cancelled: true, error: 'cancelled'};
+            if (readError) {
+                log(`${what} output could not be read for ${videoId}: ${readError.message}`);
+                return {ok: false, error: `${what} output could not be read: ${readError.message}`};
+            }
 
-            const exitOk = proc.get_successful();
+            const exitOk = child.get_successful();
             if (!payload) {
                 if (badStdout)
-                    return {ok: false, error: `invalid ${what} output (exit ${exitOk ? 0 : proc.get_exit_status()})`};
-                const detail = stderrErrors.at(-1) || `exit status ${proc.get_exit_status()}`;
+                    return {ok: false, error: `invalid ${what} output (exit ${exitOk ? 0 : child.get_exit_status()})`};
+                const detail = stderrErrors.at(-1) || `exit status ${child.get_exit_status()}`;
                 return {ok: false, error: `${what} stopped: ${detail}`};
             }
 
@@ -196,9 +225,15 @@ function runExtractor({argv, input, inputArg, inputDir, inputName, projectDir, v
             }
             // A result is trusted only from an extractor that finished cleanly.
             if (!exitOk)
-                return {ok: false, error: `${what} exited with status ${proc.get_exit_status()} after its result`};
+                return {ok: false, error: `${what} exited with status ${child.get_exit_status()} after its result`};
             return payload;
         } catch (error) {
+            // Only a failure setting up its reads gets here with the process
+            // alive; the run still ends at its exit.
+            if (proc?.get_identifier()) {
+                proc.force_exit();
+                await proc.wait_async(null);
+            }
             if (cancelled)
                 return {ok: false, cancelled: true, error: 'cancelled'};
             log(`${what} error for ${videoId}: ${error.message}`);

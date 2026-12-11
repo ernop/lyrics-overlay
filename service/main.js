@@ -125,6 +125,7 @@ const core = new LyricsCore({
     },
     log,
 });
+core.reconcileLeadVocals();
 if (settings.ytarchiveUrl !== null) {
     archive = new ArchiveSync({
         store,
@@ -188,7 +189,10 @@ loop.run();
 telemetry.flush();
 http.disconnect();
 archive?.shutdown();
-core.shutdown();
+// The extractor and re-timer exit, and clean up their files, first.
+const coreStopped = new GLib.MainLoop(null, false);
+core.shutdown().then(() => coreStopped.quit());
+coreStopped.run();
 furigana.shutdown();
 songKey.shutdown();
 pitch.shutdown();

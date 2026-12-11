@@ -7,8 +7,9 @@
 //   keys/<videoId>.json     chroma heard so far for the song's key (song-key.js)
 //   scores/<videoId>.json   extracted lead-vocal melody score (score-generator.js)
 //   vocals/<videoId>.<run>.flac  a run's lead vocal, 16 kHz mono, kept for
-//                           re-timing the words (written by generate-score.py);
-//                           the score names its run (`leadVocalRun`)
+//                           re-timing the words (written by generate-score.py,
+//                           through .<videoId>.<run>.flac.partial.flac); the
+//                           score names its run (`leadVocalRun`)
 
 import GLib from 'gi://GLib';
 import Gio from 'gi://Gio';
@@ -18,6 +19,16 @@ import {isValidVideoId} from './report-schema.js';
 
 const decoder = new TextDecoder();
 const encoder = new TextEncoder();
+
+/** A kept lead vocal's file name read back: `{videoId, run, partial}`, or null for any other file. */
+function leadVocalName(name) {
+    const match = /^(?:([\w-]+)\.(\d+)\.flac|\.([\w-]+)\.(\d+)\.flac\.partial\.flac)$/u.exec(name);
+    if (!match)
+        return null;
+    const videoId = match[1] ?? match[3];
+    const run = Number(match[2] ?? match[4]);
+    return isValidVideoId(videoId) && Number.isSafeInteger(run) ? {videoId, run, partial: match[3] !== undefined} : null;
+}
 
 export function expandHome(path) {
     return path.startsWith('~/') ? GLib.build_filenamev([GLib.get_home_dir(), path.slice(2)]) : path;
@@ -43,25 +54,41 @@ export class JsonStore {
         return this._videoPath('vocals', videoId, `.${run}.flac`);
     }
 
-    /** Deletes every kept lead vocal of the song but run `keep` (null: all); returns how many. */
+    /**
+     * Deletes the song's kept lead vocals but run `keep` (null: all), and its
+     * partial files; returns how many. Called only while no run of the song
+     * is writing.
+     */
     pruneLeadVocals(videoId, keep) {
-        const prefix = GLib.path_get_basename(this._videoPath('vocals', videoId, '.'));
+        if (!isValidVideoId(videoId))
+            throw new Error('Invalid video id');
+        const doomed = this._leadVocalFiles().filter(file => file.videoId === videoId && (file.partial || file.run !== keep));
+        const dir = Gio.File.new_for_path(this._path('vocals'));
+        for (const {name} of doomed)
+            dir.get_child(name).delete(null);
+        return doomed.length;
+    }
+
+    /** Video ids with a kept lead vocal or a partial one. */
+    leadVocalVideoIds() {
+        return [...new Set(this._leadVocalFiles().map(file => file.videoId))].sort();
+    }
+
+    _leadVocalFiles() {
         const dir = Gio.File.new_for_path(this._path('vocals'));
         // The owner may delete the folder to remove the kept vocals (README).
         if (!dir.query_exists(null))
-            return 0;
+            return [];
         const children = dir.enumerate_children('standard::name', Gio.FileQueryInfoFlags.NONE, null);
-        const doomed = [];
+        const files = [];
         for (let info = children.next_file(null); info; info = children.next_file(null)) {
             const name = info.get_name();
-            const run = name.startsWith(prefix) && name.endsWith('.flac') ? name.slice(prefix.length, -'.flac'.length) : null;
-            if (run !== null && /^\d+$/u.test(run) && Number(run) !== keep)
-                doomed.push(name);
+            const parsed = leadVocalName(name);
+            if (parsed)
+                files.push({name, ...parsed});
         }
         children.close(null);
-        for (const name of doomed)
-            dir.get_child(name).delete(null);
-        return doomed.length;
+        return files;
     }
 
     /** Video ids of every stored score. */

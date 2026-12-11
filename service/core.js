@@ -510,6 +510,7 @@ export class LyricsCore {
         this._scoring = null;
         this._scoreCancelling = null; // a cancelled job until its extractor has exited
         this._scoreAfterCancel = null; // {videoId, identity, options}: started once it has
+        this._stopping = false;
         this._retiming = null; // {videoId, lines, handle}
         this._retimeError = null; // {videoId, error}: the last failed re-timing, shown until the next try
         this._scoreFailure = null; // {videoId, error, at, busy}: a failed re-extraction of a song that kept its sheet
@@ -532,11 +533,45 @@ export class LyricsCore {
         this._lastFocusedTabId = null;
     }
 
-    /** Stops any active lyric or score generation subprocess cleanly on service shutdown. */
+    /**
+     * Stops lyric generation, melody extraction and re-timing on service
+     * shutdown; resolves when the extractor and re-timer have exited, so
+     * their files are cleaned up before the service does.
+     */
     shutdown() {
+        this._stopping = true;
+        const running = [this._scoring?.handle, this._scoreCancelling?.handle, this._retiming?.handle]
+            .filter(handle => handle?.promise).map(handle => handle.promise);
         this._cancelGeneration('service stopping');
         this._cancelScore('service stopping');
         this._cancelRetime('service stopping');
+        return Promise.allSettled(running).then(() => {});
+    }
+
+    /**
+     * Deletes kept lead vocals no stored score names, left by runs the
+     * service did not see end (a crash, a kill); called at start.
+     */
+    reconcileLeadVocals() {
+        for (const videoId of this._deps.store.leadVocalVideoIds())
+            this._pruneLeadVocals(videoId);
+    }
+
+    /**
+     * Deletes the song's kept lead vocals but the one its saved score names.
+     * The saved record decides, not the cache: deleting the file a score on
+     * disk names would break its re-timing for good. A failed delete leaves
+     * a file the next prune tries again, so it is logged, not raised.
+     */
+    _pruneLeadVocals(videoId) {
+        const {store, log} = this._deps;
+        try {
+            const deleted = store.pruneLeadVocals(videoId, store.loadScore(videoId)?.leadVocalRun ?? null);
+            if (deleted)
+                log(`score ${videoId}: deleted ${deleted} lead vocal file${deleted === 1 ? '' : 's'} no score names`);
+        } catch (error) {
+            log(`score ${videoId}: could not delete old lead vocals: ${error.message}`);
+        }
     }
 
     // ----- browser reports
@@ -884,14 +919,10 @@ export class LyricsCore {
         case 'cancelScore': {
             if (this._pendingRefreshAll?.videoId === session?.videoId)
                 this._pendingRefreshAll = null;
-            if (!this._scoring && this._scoreAfterCancel) {
-                this._scoreAfterCancel = null;
-                this._refresh();
-                return {ok: true, cancelled: true};
-            }
-            if (!this._scoring)
+            // The run going, or the one waiting for a cancelled run to exit.
+            const videoId = this._scoring?.videoId ?? this._scoreAfterCancel?.videoId;
+            if (!videoId)
                 return {ok: true, cancelled: false};
-            const {videoId} = this._scoring;
             this._cancelScore('cancelled by user');
             const existing = this._score(videoId);
             if (!existing || existing.status !== 'ready') {
@@ -1767,7 +1798,10 @@ export class LyricsCore {
     // ----- automatic lead-vocal melody score extraction
 
     _cancelScore(reason) {
-        this._scoreAfterCancel = null;
+        if (this._scoreAfterCancel) {
+            this._deps.log(`score ${this._scoreAfterCancel.videoId}: waiting request dropped (${reason})`);
+            this._scoreAfterCancel = null;
+        }
         const active = this._scoring;
         if (!active)
             return;
@@ -1866,6 +1900,8 @@ export class LyricsCore {
     }
 
     _startScore(videoId, identity, options) {
+        if (this._stopping)
+            return;
         if (this._scoreCancelling) {
             this._scoreAfterCancel = {videoId, identity, options};
             return;
@@ -1898,12 +1934,13 @@ export class LyricsCore {
         const finish = result => {
             if (this._scoreCancelling === job) {
                 this._scoreCancelling = null;
-                this._deps.store.pruneLeadVocals(videoId, this._score(videoId)?.leadVocalRun ?? null);
+                this._pruneLeadVocals(videoId);
                 const next = this._scoreAfterCancel;
                 this._scoreAfterCancel = null;
                 if (next)
                     this._startScore(next.videoId, next.identity, next.options);
-                this._refresh();
+                if (!this._stopping)
+                    this._refresh();
                 return;
             }
             if (this._scoring !== job)
@@ -1945,7 +1982,14 @@ export class LyricsCore {
         job.handle = handle;
         // Two-argument then: an error thrown while finishing is not caught
         // here, where the job is already cleared and it would vanish.
-        handle.promise.then(finish, error => finish({ok: false, error: error.message}));
+        handle.promise.then(finish, error => finish({ok: false, error: error.message})).catch(error => {
+            // Storing the result failed (a full disk): the song keeps what
+            // was saved before, and says why the run was lost.
+            this._deps.log(`score ${videoId}: could not store the extraction: ${error.message}`);
+            this._scoreFailure = {videoId, error: `could not store the extraction: ${error.message}`, at: this._deps.clock.now(), busy: false};
+            this._pruneLeadVocals(videoId);
+            this._refresh();
+        });
     }
 
     _finishScore(videoId, identity, result, {elapsedMs, quality = 'standard', activateLyrics = false, alignedLines, vocalRun}) {
@@ -1953,7 +1997,7 @@ export class LyricsCore {
         const now = clock.now();
         if (!result?.ok || !Array.isArray(result.notes) || !result.notes.length) {
             // A run that did not make the stored score leaves no lead vocal.
-            store.pruneLeadVocals(videoId, this._score(videoId)?.leadVocalRun ?? null);
+            this._pruneLeadVocals(videoId);
             if (result?.cancelled)
                 return;
             const status = result?.skip ? 'skipped' : 'error';
@@ -2011,10 +2055,12 @@ export class LyricsCore {
             this._retimeError = null;
         if (this._scoreFailure?.videoId === videoId)
             this._scoreFailure = null;
+        // Saved before it is cached: a failed save must not leave the cache
+        // naming a run the record on disk does not.
+        store.saveScore(record);
         this._scores.set(videoId, record);
-        store.saveScore?.(record);
         // Only now, with the new score saved, does the old lead vocal go.
-        store.pruneLeadVocals(videoId, record.leadVocalRun ?? null);
+        this._pruneLeadVocals(videoId);
 
         // Reuse the isolated lead-vocal Whisper transcript to produce fused
         // lyrics (combining LRCLIB's exact words & relative timing with the
@@ -2571,6 +2617,9 @@ export class LyricsCore {
     }
 
     _refresh() {
+        // While stopping, nothing new starts and nothing more is sent.
+        if (this._stopping)
+            return;
         const {clock, timers, emit} = this._deps;
         const now = clock.now();
         this._pruneSessions(now);

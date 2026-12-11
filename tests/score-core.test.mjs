@@ -58,7 +58,8 @@ const SAMPLE_SCORE = {
 function makeHarness({generateScore, retimeWords, scoreEnabled = false, onSearch = null} = {}) {
     let now = 1_700_000_000_000;
     // vocals: the kept lead-vocal files present, as `${videoId}.${run}`
-    const saved = {videos: new Map(), searches: new Map(), scores: new Map(), vocals: new Set(), budget: null};
+    // failSaves: how many coming saveScore calls fail
+    const saved = {videos: new Map(), searches: new Map(), scores: new Map(), vocals: new Set(), failSaves: 0, budget: null};
     const states = [];
     const lines = [];
     const scores = [];
@@ -70,8 +71,15 @@ function makeHarness({generateScore, retimeWords, scoreEnabled = false, onSearch
         loadBudget: () => saved.budget,
         saveBudget: state => { saved.budget = state; },
         loadScore: id => (saved.scores.has(id) ? structuredClone(saved.scores.get(id)) : null),
-        saveScore: rec => saved.scores.set(rec.videoId, structuredClone(rec)),
+        saveScore: rec => {
+            if (saved.failSaves) {
+                saved.failSaves--;
+                throw new Error('No space left on device');
+            }
+            saved.scores.set(rec.videoId, structuredClone(rec));
+        },
         leadVocalPath: (id, run) => `/state/vocals/${id}.${run}.flac`,
+        leadVocalVideoIds: () => [...new Set([...saved.vocals].map(file => file.split('.')[0]))].sort(),
         pruneLeadVocals: (id, keep) => {
             for (const file of [...saved.vocals]) {
                 if (file.startsWith(`${id}.`) && file !== `${id}.${keep}`)
@@ -993,4 +1001,105 @@ test('each run keeps its own lead vocal; the score adopts it only on success, an
     const second = h.saved.scores.get('grace001').leadVocalRun;
     assert.notEqual(second, first);
     assert.deepEqual([...h.saved.vocals], [`grace001.${second}`]);
+});
+
+function deferredGenerator() {
+    const calls = [];
+    return {
+        calls,
+        generateScore: args => {
+            const call = {args, cancelled: false, resolve: null};
+            calls.push(call);
+            return {promise: new Promise(r => { call.resolve = r; }), cancel: () => { call.cancelled = true; }};
+        },
+    };
+}
+const vocalOf = call => call.args.leadVocalPath.replace('/state/vocals/', '').replace(/\.flac$/u, '');
+
+test('a score that cannot be saved leaves the saved one and its vocal in place, and says why', async () => {
+    const gen = deferredGenerator();
+    const h = makeHarness({scoreEnabled: false, generateScore: gen.generateScore});
+    h.report(10.5, true);
+    await h.flush();
+    h.core.command({op: 'generateScore', force: true});
+    h.saved.vocals.add(vocalOf(gen.calls[0]));
+    gen.calls[0].resolve(structuredClone(SAMPLE_SCORE));
+    await h.flush();
+    const first = h.saved.scores.get('grace001').leadVocalRun;
+
+    h.advance(60_000);
+    h.report(20, true);
+    h.core.command({op: 'generateScore', force: true});
+    h.saved.vocals.add(vocalOf(gen.calls[1]));
+    h.saved.failSaves = 1;
+    gen.calls[1].resolve(structuredClone(SAMPLE_SCORE));
+    await h.flush();
+    await h.flush();
+    assert.equal(h.saved.scores.get('grace001').leadVocalRun, first);
+    assert.deepEqual([...h.saved.vocals], [`grace001.${first}`], 'the unsaved run\'s vocal is gone, the saved one stays');
+    assert.match(h.core.storedScores().songs[0].failure.error, /could not store the extraction: No space left on device/u);
+
+    // A later failed run prunes by the saved record, so the saved vocal stays.
+    h.advance(60_000);
+    h.report(30, true);
+    h.core.command({op: 'generateScore', force: true});
+    gen.calls[2].resolve({ok: false, error: 'extractor stopped'});
+    await h.flush();
+    assert.deepEqual([...h.saved.vocals], [`grace001.${first}`]);
+});
+
+test('cancelling a request that waits for a cancelled run keeps it from starting on its own', async () => {
+    const gen = deferredGenerator();
+    const h = makeHarness({scoreEnabled: true, generateScore: gen.generateScore});
+    h.report(10.5, true);
+    await h.flush();
+    await h.flush();
+    assert.equal(gen.calls.length, 1, 'the song playing is extracted on its own');
+    h.core.command({op: 'generateScore', force: true, quality: 'high'});
+    assert.equal(gen.calls[0].cancelled, true);
+    assert.deepEqual(h.core.command({op: 'cancelScore'}), {ok: true, cancelled: true});
+    assert.equal(h.saved.scores.get('grace001').status, 'skipped');
+    gen.calls[0].resolve({ok: false, cancelled: true, error: 'cancelled'});
+    await h.flush();
+    await h.flush();
+    h.report(12, true);
+    await h.flush();
+    assert.equal(gen.calls.length, 1, 'neither the waiting request nor automatic extraction starts');
+});
+
+test('shutdown resolves once the cancelled extractor has exited, and nothing starts meanwhile', async () => {
+    const gen = deferredGenerator();
+    const h = makeHarness({scoreEnabled: true, generateScore: gen.generateScore});
+    h.report(10.5, true);
+    await h.flush();
+    await h.flush();
+    h.saved.vocals.add(vocalOf(gen.calls[0]));
+    let stopped = false;
+    h.core.shutdown().then(() => { stopped = true; });
+    await h.flush();
+    assert.equal(gen.calls[0].cancelled, true);
+    assert.equal(stopped, false, 'the extractor has not exited yet');
+    gen.calls[0].resolve({ok: false, cancelled: true, error: 'cancelled'});
+    await h.flush();
+    await h.flush();
+    assert.equal(stopped, true);
+    assert.equal(gen.calls.length, 1, 'no new run while stopping');
+    assert.deepEqual([...h.saved.vocals], [], 'the cancelled run left no file');
+});
+
+test('at start, kept vocals no saved score names are deleted', async () => {
+    const gen = deferredGenerator();
+    const h = makeHarness({scoreEnabled: false, generateScore: gen.generateScore});
+    h.report(10.5, true);
+    await h.flush();
+    h.core.command({op: 'generateScore', force: true});
+    h.saved.vocals.add(vocalOf(gen.calls[0]));
+    gen.calls[0].resolve(structuredClone(SAMPLE_SCORE));
+    await h.flush();
+    const run = h.saved.scores.get('grace001').leadVocalRun;
+    // Left by runs a crashed service never saw end.
+    h.saved.vocals.add('grace001.123');
+    h.saved.vocals.add('nosong0001.456');
+    h.core.reconcileLeadVocals();
+    assert.deepEqual([...h.saved.vocals], [`grace001.${run}`]);
 });

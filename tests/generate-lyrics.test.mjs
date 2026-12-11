@@ -938,3 +938,39 @@ loop.run();
         fs.rmSync(tmp, {recursive: true, force: true});
     }
 });
+
+test('a score extraction whose leftover child holds its output ends a few seconds after it exits, with that reason', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'lyrics-overlay-pipes-'));
+    const pidFile = path.join(tmp, 'leftover.pid');
+    try {
+        const leaver = path.join(tmp, 'leaver.py');
+        fs.writeFileSync(leaver, `#!/usr/bin/env python3
+import json, pathlib, subprocess, sys
+child = subprocess.Popen(["sleep", "30"])
+pathlib.Path(${JSON.stringify(pidFile)}).write_text(str(child.pid))
+print(json.dumps({"ok": True, "notes": []}), flush=True)
+`, {mode: 0o755});
+        const driver = path.join(tmp, 'pipes-driver.js');
+        fs.writeFileSync(driver, `
+import GLib from 'gi://GLib';
+import {createScoreGenerator, validateScoreGeneratorConfig} from ${JSON.stringify(`file://${path.join(root, 'service', 'score-generator.js')}`)};
+const loop = new GLib.MainLoop(null, false);
+const cfg = validateScoreGeneratorConfig({command: [${JSON.stringify(leaver)}]}, 's.json');
+const gen = createScoreGenerator({config: cfg, projectDir: ${JSON.stringify(root)}, runtimeDir: ${JSON.stringify(tmp)}, ytarchiveUrl: null, log: () => {}});
+const started = GLib.get_monotonic_time();
+gen({videoId: 'v1', identity: {artist: 'A', title: 'B', durationSeconds: 10}, force: true}).promise.then(result => {
+    print(JSON.stringify({result, seconds: (GLib.get_monotonic_time() - started) / 1e6}));
+    loop.quit();
+});
+loop.run();
+`);
+        const {stdout} = await execFileAsync('gjs', ['-m', driver], {timeout: 20_000});
+        const out = JSON.parse(stdout);
+        assert.deepEqual(out.result, {ok: false, error: 'score extractor exited, but a process it started still holds its output'});
+        assert.ok(out.seconds >= 4.5 && out.seconds < 15, `ended after ${out.seconds} s`);
+    } finally {
+        if (fs.existsSync(pidFile))
+            process.kill(Number(fs.readFileSync(pidFile, 'utf8')), 'SIGKILL');
+        fs.rmSync(tmp, {recursive: true, force: true});
+    }
+});

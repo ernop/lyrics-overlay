@@ -535,16 +535,26 @@ Active when `scoreGenerator` is configured in `settings.json` and either
      every stage has succeeded with notes (partial files cleaned up in a
      `finally`) and reported as `keptLeadVocal`. The score names its file
      (`leadVocalRun`), and re-timing reads that file. The service deletes the
-     song's other kept vocals (`store.pruneLeadVocals`) only after the new
-     score is saved; a run that fails, or is cancelled, leaves the stored
-     score and its vocal as they were and its own file is deleted, so a score
-     and its vocal always come from the same run.
+     song's other kept vocals and partial files (`store.pruneLeadVocals`)
+     only after the new score is saved, keeping the run the record on disk
+     names (never the cache's: a failed save leaves the old record and its
+     vocal); a run that fails, or is cancelled, leaves the stored score and
+     its vocal as they were and its own file is deleted, so a score and its
+     vocal always come from the same run. A delete that fails is logged and
+     tried again at the song's next prune. At start the service prunes every
+     song with a kept vocal (`reconcileLeadVocals`), for runs a crash or kill
+     left behind.
   4. Cancelling a run (another song, a new request, shutdown) sends SIGTERM
      and waits: the generator's promise settles only when the extractor has
      exited (it is killed, with a log line, 20 s after SIGTERM), and the
      service starts nothing new until then; a request made meanwhile starts
      as soon as it has (the panel says it is waiting for the previous run to
-     stop, and Cancel drops it).
+     stop, and Cancel drops it). Every run ends at the extractor's exit: a
+     failed read of its output stops it first, and output pipes still open
+     5 s after the exit (a process it started holds them) end the run with
+     that reason. On shutdown the service waits for the extractor and the
+     re-timer to exit, so their lyrics files and partial vocals are cleaned
+     up, and starts nothing meanwhile.
 - **Lyric words on the vocal** (`_align_lyric_words`): when the reference
   lyrics are synced, the record's `words` are those lyric words, timed by
   forced alignment against the isolated lead vocal (torchaudio `MMS_FA`, a
