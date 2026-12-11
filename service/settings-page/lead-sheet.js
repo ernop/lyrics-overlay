@@ -1038,6 +1038,8 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
     let audioCtx = null;
     let midiPlaying = false;
     let midiPlan = null;
+    let midiPlanKey = null;
+    let lastVoiceMode = null;
     let midiStartCtxTime = 0;
     let midiStartSongTime = 0;
     let midiSpeed = 1.0;
@@ -1120,13 +1122,28 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
         return midiStartSongTime + Math.max(0, audioCtx.currentTime - midiStartCtxTime) * midiSpeed;
     }
 
-    function startMidiPlayback(fromSongTime = null) {
+    function scoreAudioSignature(vals) {
+        return JSON.stringify([
+            isSample,
+            payload?.videoId ?? null,
+            payload?.score?.editedAt ?? null,
+            payload?.score?.notes?.length ?? 0,
+            payload?.score?.edits ?? null,
+            vals['score-scale-snap'] ?? 'soft',
+            vals['score-harmony'] ?? 'off',
+            vals['score-voices'] ?? 'both',
+            vals['score-show-chords'] !== false,
+        ]);
+    }
+
+    function startMidiPlayback(fromSongTime = null, {track = true} = {}) {
         stopMidiPlayback();
         if (!leadSheet)
             return;
         midiPlan = buildMidiPlaybackPlan(leadSheet);
         if (!midiPlan)
             return;
+        midiPlanKey = scoreAudioSignature(model.values ?? {});
         const AudioCtor = window.AudioContext || window.webkitAudioContext;
         if (!AudioCtor) {
             updateStatus('WebAudio is unavailable in this browser');
@@ -1155,10 +1172,12 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
         midiPlaying = true;
         midiPlayBtn.textContent = '\u23f9 Stop MIDI';
         midiPlayBtn.setAttribute('aria-pressed', 'true');
-        trackEvent?.('lead_sheet.audition', {
-            target: payload?.videoId ?? model.state?.videoId ?? undefined,
-            meta: {speed: midiSpeed, fromSongTime: Number.isFinite(fromSongTime)},
-        });
+        if (track) {
+            trackEvent?.('lead_sheet.audition', {
+                target: payload?.videoId ?? model.state?.videoId ?? undefined,
+                meta: {speed: midiSpeed, fromSongTime: Number.isFinite(fromSongTime)},
+            });
+        }
 
         const lookahead = 0.2;
         const pump = () => {
@@ -1230,23 +1249,27 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
         onClick: () => (midiPlaying ? stopMidiPlayback() : startMidiPlayback()),
     }, '\u25b6 Play MIDI');
     const midiMelBtn = el('button', {
-        type: 'button', class: 'compact', 'aria-pressed': 'true',
+        type: 'button', class: 'check-chip compact', 'aria-pressed': 'true',
         onClick: () => {
             midiPlayMelody = !midiPlayMelody;
             midiMelBtn.setAttribute('aria-pressed', String(midiPlayMelody));
+            if (midiPlaying)
+                startMidiPlayback(midiCurrentSongTime(), {track: false});
         },
     }, 'Main voice');
     const midiVoice2Btn = el('button', {
-        type: 'button', class: 'compact', 'aria-pressed': 'false', hidden: 'hidden',
+        type: 'button', class: 'check-chip compact', 'aria-pressed': 'false', hidden: 'hidden',
         onClick: () => {
             // A sheet drawing only the main line holds no second-voice notes
             // to sound, so asking to hear them draws them again (one tap, no
             // greyed-out button explained only on hover).
             if (model.values?.['score-voices'] === 'top') {
-                set?.('score-voices', 'both');
                 midiPlaySecondVoice = true;
+                set?.('score-voices', 'both');
             } else {
                 midiPlaySecondVoice = !midiPlaySecondVoice;
+                if (midiPlaying)
+                    startMidiPlayback(midiCurrentSongTime(), {track: false});
             }
             syncVoiceButtons();
         },
@@ -1254,7 +1277,7 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
     // Draws or hides the blue second voice on the sheet (setting score-voices:
     // top = main line only). Independent of what Play MIDI sounds.
     const sheetVoice2Btn = el('button', {
-        type: 'button', class: 'compact', 'aria-pressed': 'true', hidden: 'hidden',
+        type: 'button', class: 'check-chip compact', 'aria-pressed': 'true', hidden: 'hidden',
         onClick: () => set?.('score-voices', model.values?.['score-voices'] === 'top' ? 'both' : 'top'),
     }, 'Show 2nd voice');
     cfgUpdaters.push(vals => sheetVoice2Btn.setAttribute('aria-pressed', String(vals['score-voices'] !== 'top')));
@@ -1269,17 +1292,21 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
             : 'Draw the 2nd voice on the sheet again and sound it';
     }
     const midiChordsBtn = el('button', {
-        type: 'button', class: 'compact', 'aria-pressed': 'true',
+        type: 'button', class: 'check-chip compact', 'aria-pressed': 'true',
         onClick: () => {
             midiPlayChords = !midiPlayChords;
             midiChordsBtn.setAttribute('aria-pressed', String(midiPlayChords));
+            if (midiPlaying)
+                startMidiPlayback(midiCurrentSongTime(), {track: false});
         },
     }, 'Chords');
     const midiClickBtn = el('button', {
-        type: 'button', class: 'compact', 'aria-pressed': 'false',
+        type: 'button', class: 'check-chip compact', 'aria-pressed': 'false',
         onClick: () => {
             midiPlayClick = !midiPlayClick;
             midiClickBtn.setAttribute('aria-pressed', String(midiPlayClick));
+            if (midiPlaying)
+                startMidiPlayback(midiCurrentSongTime(), {track: false});
         },
     }, 'Click');
     const midiSpeedBtns = [0.5, 0.75, 1.0, 1.25].map(sp => {
@@ -1291,7 +1318,7 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
                 for (const [val, btn] of midiSpeedBtns)
                     btn.setAttribute('aria-pressed', String(val === midiSpeed));
                 if (midiPlaying && curT !== null)
-                    startMidiPlayback(curT);
+                    startMidiPlayback(curT, {track: false});
             },
         }, `${Math.round(sp * 100)}%`);
         return [sp, b];
@@ -1787,6 +1814,11 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
         const scaleSnap = vals['score-scale-snap'] ?? 'soft';
         const harmony = vals['score-harmony'] ?? 'off';
         const voiceMode = vals['score-voices'] ?? 'both';
+        // Bottom mode replaces overlapping main-voice notes with voice 2, so
+        // entering it enables voice 2 in Play MIDI rather than playing gaps.
+        if (voiceMode === 'bottom' && lastVoiceMode !== 'bottom')
+            midiPlaySecondVoice = true;
+        lastVoiceMode = voiceMode;
         const noteNames = vals['score-note-names'] ?? 'letters';
         const showHeader = vals['score-show-header'] !== false;
         const showMeasureNumbers = vals['score-show-measure-numbers'] !== false;
@@ -1926,6 +1958,12 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
         lastActiveSys = -1;
         lastActiveItemId = null;
         lastActiveBar = null;
+        if (midiPlaying) {
+            if (!leadSheet)
+                stopMidiPlayback();
+            else if (scoreAudioSignature(vals) !== midiPlanKey)
+                startMidiPlayback(midiCurrentSongTime(), {track: false});
+        }
         syncToolbarState();
         paintLivePlayhead(false);
     }
@@ -2043,6 +2081,7 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
                 || (next.score?.wordsAt ?? null) !== (payload?.score?.wordsAt ?? null)
                 || (next.lyricsLines?.length ?? 0) !== (payload?.lyricsLines?.length ?? 0);
             if (next.videoId !== lastFetchedVideo) {
+                stopMidiPlayback();
                 wordsRefusal = '';
                 selectedNoteId = null;
                 selectedBar = null;

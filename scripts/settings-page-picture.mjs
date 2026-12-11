@@ -524,7 +524,8 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
 
     // 8. The second voice: hidden on the sheet, Play MIDI's "2nd voice" is
     // not a greyed-out dead end; pressing it draws the voice again and
-    // sounds it.
+    // sounds it—including live during playback, and Bottom mode defaults
+    // voice 2 on so vocals do not drop out.
     const {result: voices} = await session.send('script.evaluate', {
         target: {context},
         awaitPromise: true,
@@ -532,6 +533,8 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
             const button = text => [...document.querySelectorAll('.ls-toolbar button')].find(b => b.textContent === text);
             const sheetToggle = button('Show 2nd voice');
             const midiVoice = button('2nd voice');
+            const chordsBtn = button('Chords');
+            const playBtn = [...document.querySelectorAll('.ls-toolbar button')].find(b => b.textContent.includes('Play MIDI') || b.textContent.includes('Stop MIDI'));
             const until = async test => {
                 for (let i = 0; i < 60 && !test(); i++)
                     await new Promise(r => setTimeout(r, 50));
@@ -540,19 +543,143 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
             const seen = {shown: Boolean(sheetToggle && midiVoice && !sheetToggle.hidden && !midiVoice.hidden)};
             if (!seen.shown)
                 return JSON.stringify(seen);
-            sheetToggle.click();
-            seen.hidden = await until(() => sheetToggle.getAttribute('aria-pressed') === 'false');
-            seen.usableWhileHidden = !midiVoice.disabled && midiVoice.getAttribute('aria-pressed') === 'false';
-            midiVoice.click();
-            seen.drawnAgain = await until(() => sheetToggle.getAttribute('aria-pressed') === 'true');
-            seen.sounding = await until(() => midiVoice.getAttribute('aria-pressed') === 'true');
+
+            const scheduled = [];
+            const proto = (window.AudioContext || window.webkitAudioContext)?.prototype;
+            const origCreateOsc = proto?.createOscillator;
+            if (origCreateOsc) {
+                proto.createOscillator = function (...args) {
+                    const osc = origCreateOsc.apply(this, args);
+                    const rec = {type: osc.type, freqs: []};
+                    const origSet = osc.frequency.setValueAtTime.bind(osc.frequency);
+                    osc.frequency.setValueAtTime = (v, t) => {
+                        rec.freqs.push(v);
+                        return origSet(v, t);
+                    };
+                    const origStart = osc.start.bind(osc);
+                    osc.start = (...sargs) => {
+                        rec.type = osc.type;
+                        scheduled.push(rec);
+                        return origStart(...sargs);
+                    };
+                    return osc;
+                };
+            }
+            const hasHz = target => scheduled.some(r => r.type === 'triangle' && r.freqs.some(f => Math.abs(f - target) < 2));
+            try {
+                // Mute chords so triangle oscillators represent vocal voices only.
+                if (chordsBtn?.getAttribute('aria-pressed') === 'true')
+                    chordsBtn.click();
+                // Turn on 2nd voice and start MIDI from bar 2 (voice 1 = C5 ~523 Hz, voice 2 = G4 ~392 Hz).
+                if (midiVoice.getAttribute('aria-pressed') !== 'true')
+                    midiVoice.click();
+                const bar2 = [...document.querySelectorAll('.ls-system-svg text')].find(t => t.textContent?.trim().startsWith('2Click to play MIDI from bar 2'));
+                if (!bar2)
+                    return JSON.stringify({...seen, bar2Missing: true});
+                scheduled.length = 0;
+                bar2.dispatchEvent(new MouseEvent('click', {bubbles: true}));
+                await new Promise(r => setTimeout(r, 100));
+                seen.initialVoice2Audio = hasHz(392.0) && hasHz(523.25);
+
+                // Hide 2nd voice while playing: scheduled audio must drop voice 2 immediately.
+                scheduled.length = 0;
+                sheetToggle.click();
+                seen.hidden = await until(() => sheetToggle.getAttribute('aria-pressed') === 'false');
+                await new Promise(r => setTimeout(r, 100));
+                seen.usableWhileHidden = !midiVoice.disabled && midiVoice.getAttribute('aria-pressed') === 'false';
+                seen.liveMuteDroppedVoice2 = hasHz(523.25) && !hasHz(392.0);
+
+                // Pressing "2nd voice" while playing draws it again and schedules voice 2 immediately.
+                scheduled.length = 0;
+                midiVoice.click();
+                seen.drawnAgain = await until(() => sheetToggle.getAttribute('aria-pressed') === 'true');
+                seen.sounding = await until(() => midiVoice.getAttribute('aria-pressed') === 'true');
+                await new Promise(r => setTimeout(r, 100));
+                seen.liveUnmuteRestoredVoice2 = hasHz(392.0);
+
+                // Stop playback, mute 2nd voice, then switch to Bottom: Bottom must enable 2nd voice.
+                if (playBtn?.getAttribute('aria-pressed') === 'true')
+                    playBtn.click();
+                if (midiVoice.getAttribute('aria-pressed') === 'true')
+                    midiVoice.click();
+                const optsBtn = [...document.querySelectorAll('.ls-header button')].find(b => b.textContent.includes('Sheet options'));
+                optsBtn?.click();
+                const bottomBtn = [...document.querySelectorAll('.ls-config-drawer button')].find(b => b.textContent === 'Bottom');
+                bottomBtn?.click();
+                seen.bottomEnablesVoice2 = await until(() => midiVoice.getAttribute('aria-pressed') === 'true');
+                const bothBtn = [...document.querySelectorAll('.ls-config-drawer button')].find(b => b.textContent === 'Both');
+                bothBtn?.click();
+                optsBtn?.click();
+                if (chordsBtn?.getAttribute('aria-pressed') === 'false')
+                    chordsBtn.click();
+            } finally {
+                if (origCreateOsc && proto)
+                    proto.createOscillator = origCreateOsc;
+            }
             return JSON.stringify(seen);
         })()`,
     });
     const voiceSteps = JSON.parse(voices.value);
-    if (!voiceSteps.shown || !voiceSteps.hidden || !voiceSteps.usableWhileHidden || !voiceSteps.drawnAgain || !voiceSteps.sounding)
-        throw new Error(`the second-voice buttons are not a one-tap way back: ${voices.value}`);
-    console.log('lead-sheet editor: with the 2nd voice hidden, Play MIDI\'s "2nd voice" draws it again and sounds it');
+    if (!voiceSteps.shown || !voiceSteps.initialVoice2Audio || !voiceSteps.hidden
+        || !voiceSteps.usableWhileHidden || !voiceSteps.liveMuteDroppedVoice2
+        || !voiceSteps.drawnAgain || !voiceSteps.sounding || !voiceSteps.liveUnmuteRestoredVoice2
+        || !voiceSteps.bottomEnablesVoice2)
+        throw new Error(`the second-voice live MIDI and Bottom checks failed: ${voices.value}`);
+    console.log('lead-sheet editor: live 2nd-voice toggles update scheduled WebAudio and Bottom mode enables 2nd voice');
+
+    // 9. Accessibility & responsive layout checks (Audit #151): switches use
+    // aria-checked with real names, timing buttons explain direction visibly,
+    // audition toolbar wraps on mobile, and pitch steppers do not clip at 1000 px.
+    await session.send('browsingContext.setViewport', {context, viewport: {width: 420, height: 880}});
+    await sleep(150);
+    const {result: mobileModalRes} = await session.send('script.evaluate', {
+        target: {context},
+        awaitPromise: false,
+        expression: `(() => {
+            const modal = document.querySelector('.ls-modal');
+            const mRect = modal.getBoundingClientRect();
+            const overflow = [...document.querySelectorAll('.ls-toolbar .ls-tool-group button')].filter(b => !b.hidden && b.getBoundingClientRect().right > mRect.right + 1).length;
+            const modalCheckChips = ['Main voice', '2nd voice', 'Show 2nd voice', 'Chords', 'Click']
+                .every(t => [...document.querySelectorAll('.ls-toolbar button')].find(b => b.textContent === t)?.classList.contains('check-chip'));
+            return JSON.stringify({overflow, modalCheckChips});
+        })()`,
+    });
+    const mobileModal = JSON.parse(mobileModalRes.value);
+    if (mobileModal.overflow !== 0 || !mobileModal.modalCheckChips)
+        throw new Error(`lead-sheet modal toolbar overflowed on mobile or lacked check-chip styling: ${mobileModalRes.value}`);
+
+    await session.send('browsingContext.setViewport', {context, viewport: {width: 1000, height: 880}});
+    await sleep(150);
+    const {result: a11yRes} = await session.send('script.evaluate', {
+        target: {context},
+        awaitPromise: false,
+        expression: `(() => {
+            const closeBtn = [...document.querySelectorAll('.ls-header button')].find(b => b.textContent.includes('Close'));
+            closeBtn?.click();
+            const switches = [...document.querySelectorAll('[role="switch"]')];
+            const badSwitches = switches.filter(sw => {
+                const hasChecked = sw.getAttribute('aria-checked') === 'true' || sw.getAttribute('aria-checked') === 'false';
+                const hasPressed = sw.hasAttribute('aria-pressed');
+                const label = (sw.getAttribute('aria-label') || sw.querySelector('.switch-label')?.textContent || '').trim();
+                const stateHidden = sw.querySelector('.switch-state')?.getAttribute('aria-hidden') === 'true';
+                return !hasChecked || hasPressed || !label || label === 'On' || label === 'Off' || !stateHidden;
+            }).length;
+            const offsetBtns = [...document.querySelectorAll('#song .deck-offset-row button')].map(b => b.textContent);
+            const hasTimingLabels = offsetBtns.some(t => t.includes('Too fast')) && offsetBtns.some(t => t.includes('Too slow'));
+            const openEditorModal = [...document.querySelectorAll('#score button')].find(b => b.textContent.includes('Open editor'))?.classList.contains('btn-modal');
+            const steppers = [...document.querySelectorAll('.cell-stepper .stepper-group')];
+            const clippedSteppers = steppers.filter(g => {
+                const gr = g.getBoundingClientRect();
+                if (gr.width === 0) return false;
+                return g.scrollWidth > g.clientWidth + 1 || [...g.querySelectorAll('button')].some(b => b.getBoundingClientRect().right > gr.right + 1);
+            }).length;
+            return JSON.stringify({switchCount: switches.length, badSwitches, hasTimingLabels, openEditorModal, stepperCount: steppers.length, clippedSteppers});
+        })()`,
+    });
+    const a11y = JSON.parse(a11yRes.value);
+    if (a11y.switchCount < 7 || a11y.badSwitches !== 0 || !a11y.hasTimingLabels || !a11y.openEditorModal || a11y.stepperCount < 2 || a11y.clippedSteppers !== 0)
+        throw new Error(`settings page accessibility or narrow-layout checks failed: ${a11yRes.value}`);
+    console.log(`settings page: ${a11y.switchCount} switches valid, visible timing labels, ${a11y.stepperCount} steppers unclipped at 1000 px, modal toolbar wraps at 420 px`);
 
     await session.send('session.end', {});
     session.close();

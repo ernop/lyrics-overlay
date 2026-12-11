@@ -205,3 +205,25 @@ test('every command op and setting key referenced by settings.js and lead-sheet.
         }
     }
 });
+
+test('settings page switches use aria-checked with accessible labels and timing buttons keep visible labels', () => {
+    const settingsJs = fs.readFileSync(path.join(SETTINGS_DIR, 'settings.js'), 'utf8');
+    const settingsCss = fs.readFileSync(path.join(SETTINGS_DIR, 'settings.css'), 'utf8');
+
+    assert.ok(!settingsCss.includes('button.switch[aria-pressed'),
+        'settings.css must style role="switch" via aria-checked, not aria-pressed');
+    assert.ok(settingsCss.includes('button.switch[aria-checked="true"]'),
+        'settings.css must style checked switches via aria-checked');
+
+    const switchBlock = settingsJs.match(/function createSwitchElement[\s\S]*?\n\}/u);
+    assert.ok(switchBlock, 'createSwitchElement definition present');
+    assert.ok(!switchBlock[0].includes('aria-pressed'),
+        'role="switch" controls must not set aria-pressed');
+    assert.ok(switchBlock[0].includes('aria-checked'),
+        'role="switch" controls must set aria-checked');
+
+    assert.ok(settingsJs.includes("pressButton('Too fast ("),
+        'timing too-fast button must carry a visible explanatory label');
+    assert.ok(settingsJs.includes("pressButton('Too slow ("),
+        'timing too-slow button must carry a visible explanatory label');
+});

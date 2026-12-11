@@ -342,29 +342,32 @@ function fineTuneDrawer(id, label, watchedKeys, children, {compact = false} = {}
     return details;
 }
 
-function createSwitchElement(onClick, {prefix = ''} = {}) {
+function createSwitchElement(onClick, {prefix = '', label = ''} = {}) {
     const track = el('span', {class: 'switch-track', 'aria-hidden': 'true'});
-    const stateNode = el('span', {class: 'switch-state'}, 'Off');
+    const stateNode = el('span', {class: 'switch-state', 'aria-hidden': 'true'}, 'Off');
     const children = prefix ? [el('span', {class: 'switch-label'}, prefix), track, stateNode] : [track, stateNode];
-    const button = el('button', {type: 'button', class: 'switch', role: 'switch'}, ...children);
+    const attrs = {type: 'button', class: 'switch', role: 'switch', 'aria-checked': 'false'};
+    if (label)
+        attrs['aria-label'] = label;
+    const button = el('button', attrs, ...children);
     button.addEventListener('click', onClick);
     const update = on => {
         const active = Boolean(on);
-        button.setAttribute('aria-pressed', String(active));
         button.setAttribute('aria-checked', String(active));
         stateNode.textContent = active ? 'On' : 'Off';
     };
     return {button, update};
 }
 
-function sectionSwitchButton(key, prefix = '') {
-    const sw = createSwitchElement(() => set(key, !model.values[key]), {prefix});
+function sectionSwitchButton(key, prefix = '', {label = ''} = {}) {
+    const sw = createSwitchElement(() => set(key, !model.values[key]), {prefix, label});
     view(values => sw.update(values[key]));
     return sw.button;
 }
 
-function cell(label, {span = false} = {}, ...controls) {
-    return el('div', {class: span ? 'cell span-2' : 'cell'},
+function cell(label, {span = false, className = ''} = {}, ...controls) {
+    const classes = ['cell', span ? 'span-2' : '', className].filter(Boolean).join(' ');
+    return el('div', {class: classes},
         el('div', {class: 'label'}, label),
         el('div', {class: 'controls'}, ...controls));
 }
@@ -392,7 +395,7 @@ function segmentedCell(key, label, choices, {span = false, compact = false, extr
 }
 
 function switchCell(key, label, {span = false, extra = []} = {}) {
-    const sw = createSwitchElement(() => set(key, !model.values[key]));
+    const sw = createSwitchElement(() => set(key, !model.values[key]), {label});
     view(values => sw.update(values[key]));
     return cell(label, {span}, sw.button, ...extra);
 }
@@ -1070,7 +1073,7 @@ function borderCells() {
 }
 
 function furiganaCell() {
-    const sw = createSwitchElement(() => set('text-furigana', !model.values['text-furigana']));
+    const sw = createSwitchElement(() => set('text-furigana', !model.values['text-furigana']), {label: 'Furigana'});
     const statusPill = el('span', {class: 'pill pill-alert', hidden: 'hidden'});
     const syncStatus = () => {
         const showError = Boolean(model.values?.['text-furigana']) && model.furigana && !model.furigana.available;
@@ -1145,8 +1148,8 @@ function buildLyricsGrid() {
 // ----- Lead sheet (floating white-paper Piano Lead Sheet + browser editor)
 
 function buildScoreGrid() {
-    const scoreSwitch = sectionSwitchButton('score-enabled');
-    const openEditorBtn = pressButton('Open editor (S)', () => model.scoreModal?.open(), {class: 'primary compact'});
+    const scoreSwitch = sectionSwitchButton('score-enabled', '', {label: 'Lead sheet'});
+    const openEditorBtn = pressButton('Open editor (S)', () => model.scoreModal?.open(), {class: 'btn-modal compact'});
     const previewSheetBtn = pressButton('Preview in stage', () => {
         model.stageMode = 'score';
         model.stageSync();
@@ -1282,7 +1285,7 @@ function noteCell(key, label) {
     view(values => {
         shown.textContent = noteLabel(values[key], SHARPS);
     });
-    return cell(label, {}, el('div', {class: 'stepper-group'}, steps[0], steps[1], shown, steps[2], steps[3]));
+    return cell(label, {className: 'cell-stepper'}, el('div', {class: 'stepper-group'}, steps[0], steps[1], shown, steps[2], steps[3]));
 }
 
 function rootCell() {
@@ -1321,7 +1324,7 @@ function microphoneBand() {
     refresh();
     setInterval(refresh, MICROPHONE_POLL_MS);
 
-    const echoSwitch = createSwitchElement(() => set('pitch-echo-cancel', !model.values['pitch-echo-cancel']));
+    const echoSwitch = createSwitchElement(() => set('pitch-echo-cancel', !model.values['pitch-echo-cancel']), {label: 'Echo cancel'});
     view(values => echoSwitch.update(values['pitch-echo-cancel']));
 
     return el('div', {class: 'mic-band'},
@@ -1331,7 +1334,7 @@ function microphoneBand() {
 }
 
 function buildPitchGrid() {
-    const pitchSwitch = sectionSwitchButton('pitch-enabled');
+    const pitchSwitch = sectionSwitchButton('pitch-enabled', '', {label: 'Pitch'});
     const scaleTypes = Object.fromEntries(Object.entries(SCALES).map(([type, scale]) => [type, scale.name[0].toUpperCase() + scale.name.slice(1)]));
     const centsBtn = pressButton('Cents', () => set('pitch-readout-cents', !model.values['pitch-readout-cents']), {class: 'check-chip compact'});
     view(values => {
@@ -1454,8 +1457,8 @@ function buildSongDeck() {
         title: 'Time the sheet\'s words again to the lyrics now chosen, from the kept lead vocal (a few seconds)',
     });
     const timingButtons = [
-        pressButton('\u22120.5 s', () => command({op: 'tooFast'}), {class: 'compact', title: 'Lyrics too fast'}),
-        pressButton('+0.5 s', () => command({op: 'tooSlow'}), {class: 'compact', title: 'Lyrics too slow'}),
+        pressButton('Too fast (\u22120.5 s)', () => command({op: 'tooFast'}), {class: 'compact'}),
+        pressButton('Too slow (+0.5 s)', () => command({op: 'tooSlow'}), {class: 'compact'}),
         pressButton('Reset', () => command({op: 'resetOffset'}), {class: 'compact'}),
     ];
 

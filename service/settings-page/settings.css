@@ -601,6 +601,15 @@ h2 {
     grid-column: 1 / -1;
 }
 
+.cell.cell-stepper {
+    flex-wrap: wrap;
+    row-gap: 0.3rem;
+}
+
+.cell.cell-stepper > .controls {
+    flex: 1 1 11.5rem;
+}
+
 .cell > .label {
     font-size: 0.69rem;
     font-weight: 700;
@@ -884,7 +893,9 @@ button.step {
 /* Joined horizontal stepper bar (Highest, Lowest, Offset) */
 .stepper-group {
     display: inline-flex;
+    flex-wrap: wrap;
     align-items: stretch;
+    max-width: 100%;
     border: 1px solid var(--border-strong);
     border-radius: 7px;
     overflow: hidden;
@@ -1006,32 +1017,32 @@ button.switch:hover {
     color: var(--ink-3);
 }
 
-button.switch[aria-pressed="true"] {
+button.switch[aria-checked="true"] {
     background: rgba(16, 185, 129, 0.12);
     border-color: rgba(52, 211, 153, 0.42);
     box-shadow: none;
     color: #dcfce7;
 }
 
-button.switch[aria-pressed="true"] .switch-label {
+button.switch[aria-checked="true"] .switch-label {
     color: #ecfdf5;
 }
 
-button.switch[aria-pressed="true"] .switch-track {
+button.switch[aria-checked="true"] .switch-track {
     background: #10b981;
     border-color: rgba(52, 211, 153, 0.75);
 }
 
-button.switch[aria-pressed="true"] .switch-track::after {
+button.switch[aria-checked="true"] .switch-track::after {
     transform: translateX(14px);
     background: #ffffff;
 }
 
-button.switch[aria-pressed="true"] .switch-state {
+button.switch[aria-checked="true"] .switch-state {
     color: #6ee7b7;
 }
 
-button.switch[aria-pressed="true"]:hover {
+button.switch[aria-checked="true"]:hover {
     background: rgba(16, 185, 129, 0.19);
     border-color: rgba(52, 211, 153, 0.62);
 }
@@ -1902,8 +1913,10 @@ kbd {
 
 .ls-tool-group {
     display: inline-flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 0.35rem;
+    max-width: 100%;
 }
 
 .ls-tool-right {
