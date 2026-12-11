@@ -185,12 +185,28 @@ function rubyForPreview(text) {
 
 // Runs the views when a setting changes; never on a timer, since the views
 // rebuild whole parts of the page (the lead sheet, the font list).
+// A view can end a drag, which redraws; that redraw runs after the current one.
+let rendering = false;
+let renderAgain = false;
+
 function render() {
     if (!model.values)
         return;
-    for (const view of model.views)
-        view(model.values);
-    renderPreviews();
+    if (rendering) {
+        renderAgain = true;
+        return;
+    }
+    rendering = true;
+    try {
+        do {
+            renderAgain = false;
+            for (const view of model.views)
+                view(model.values);
+            renderPreviews();
+        } while (renderAgain);
+    } finally {
+        rendering = false;
+    }
 }
 
 // The previews also show the playing line and the song's key, which change
@@ -244,15 +260,25 @@ function release(...keys) {
 // answering late would pull the thumb back). The drag ends when its pointer
 // is let go anywhere, so the window watches: on pointerup or pointercancel,
 // on a move with the main button no longer down (a release that went to a
-// context menu or another window), or when the window loses focus.
+// context menu or another window), or when the window loses focus. The
+// returned gesture lets the control cancel a drag that no longer edits what
+// it shows: holds go at once, and its input handler ignores the rest of the
+// gesture (`cancelled`) until the pointer is let go.
 function holdWhileDragged(input, keys) {
-    let dragging = false;
+    const gesture = {active: false, cancelled: false, cancel: () => {}};
     input.addEventListener('pointerdown', down => {
-        if (down.button !== 0 || dragging)
+        if (down.button !== 0 || gesture.active)
             return;
-        dragging = true;
+        gesture.active = true;
+        gesture.cancelled = false;
         const held = keys();
         hold(held);
+        gesture.cancel = () => {
+            if (!gesture.active || gesture.cancelled)
+                return;
+            gesture.cancelled = true;
+            release(...held);
+        };
         const ends = ['pointerup', 'pointercancel', 'pointermove'];
         const end = event => {
             if (event.type !== 'blur' && event.pointerId !== down.pointerId)
@@ -262,13 +288,19 @@ function holdWhileDragged(input, keys) {
             for (const type of ends)
                 window.removeEventListener(type, end, true);
             window.removeEventListener('blur', end);
-            dragging = false;
-            release(...held);
+            const wasCancelled = gesture.cancelled;
+            gesture.active = false;
+            gesture.cancelled = false;
+            if (wasCancelled)
+                render();
+            else
+                release(...held);
         };
         for (const type of ends)
             window.addEventListener(type, end, true);
         window.addEventListener('blur', end);
     });
+    return gesture;
 }
 
 function setMany(changes) {
@@ -979,7 +1011,9 @@ function borderCells() {
     const widthVal = el('span', {class: 'value'});
     const widthInput = el('input', {type: 'range', min: '0', max: String(SLIDER_STEPS), step: '1', 'aria-label': 'Ring width'});
     const toPos = v => Math.round(((v - RING_MIN) / (RING_MAX - RING_MIN)) * SLIDER_STEPS);
-    const fromPos = p => Number((RING_MIN + (p / SLIDER_STEPS) * (RING_MAX - RING_MIN)).toFixed(3));
+    // Four decimals: three is about three slider steps, so an arrow key's
+    // one step rounded back to where it started and the thumb snapped back.
+    const fromPos = p => Number((RING_MIN + (p / SLIDER_STEPS) * (RING_MAX - RING_MIN)).toFixed(4));
     const widthTicks = el('div', {class: 'ticks', 'aria-hidden': 'true'}, ...RING_TICKS.map(tick => el('span', {
         class: 'tick',
         style: {left: `${((tick - RING_MIN) / (RING_MAX - RING_MIN)) * 100}%`},
@@ -1003,8 +1037,20 @@ function borderCells() {
     // The slider edits the ring it shows. A drag also holds the ring count,
     // so another page or the desktop choosing fewer rings (or None) cannot
     // swap the ring under the pointer: the change shows once it is let go.
-    holdWhileDragged(widthInput, () => ['text-border', `text-border-${activeIdx + 1}-width`]);
+    // A ring chosen on this page mid-drag (a second finger on a chip or on
+    // fewer rings) cancels the drag: the rest of it moves nothing.
+    let dragRing = -1;
+    let shownPos = 0;
+    const widthDrag = holdWhileDragged(widthInput, () => {
+        dragRing = activeIdx;
+        return ['text-border', `text-border-${activeIdx + 1}-width`];
+    });
     widthInput.addEventListener('input', () => {
+        if (widthDrag.cancelled) {
+            widthInput.value = String(shownPos);
+            widthInput.style.setProperty('--pct', `${(shownPos / SLIDER_STEPS) * 100}%`);
+            return;
+        }
         const pos = Number(widthInput.value);
         widthInput.style.setProperty('--pct', `${(pos / SLIDER_STEPS) * 100}%`);
         set(`text-border-${activeIdx + 1}-width`, fromPos(pos));
@@ -1053,6 +1099,10 @@ function borderCells() {
         const defs = BORDER_DEFAULTS[border] ?? [];
         const count = defs.length;
         const hidden = count === 0;
+        if (!hidden && activeIdx >= count)
+            activeIdx = count - 1;
+        if (widthDrag.active && (hidden || activeIdx !== dragRing))
+            widthDrag.cancel();
         cloudBtn.hidden = hidden;
         chipsCell.hidden = hidden;
         widthCell.hidden = hidden;
@@ -1061,8 +1111,6 @@ function borderCells() {
             resetBtn.hidden = true;
             return;
         }
-        if (activeIdx >= count)
-            activeIdx = count - 1;
 
         const fontSize = values['font-size'] ?? 48;
         const fill = resolveTextColor(values['text-color'], values['text-custom-color'] ?? '');
@@ -1107,10 +1155,10 @@ function borderCells() {
         const em = activeRing.em;
         const px = Math.round(activeRing.width);
         widthVal.textContent = `${Math.round(em * 100)}% \u00b7 ${px} px`;
+        shownPos = toPos(Math.min(RING_MAX, Math.max(RING_MIN, em)));
         if (!model.held.has(`text-border-${activeIdx + 1}-width`)) {
-            const pos = toPos(Math.min(RING_MAX, Math.max(RING_MIN, em)));
-            widthInput.value = String(pos);
-            widthInput.style.setProperty('--pct', `${(pos / SLIDER_STEPS) * 100}%`);
+            widthInput.value = String(shownPos);
+            widthInput.style.setProperty('--pct', `${(shownPos / SLIDER_STEPS) * 100}%`);
         }
         autoWidthBtn.hidden = !(customWidths[activeIdx] > 0);
     };

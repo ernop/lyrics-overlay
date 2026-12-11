@@ -695,6 +695,10 @@ export class ScreenPlacementMap {
         this._sampleText = sampleText || 'Amazing grace';
         this._stage.style.aspectRatio = `${monitor.width} / ${monitor.height}`;
         this._stage.style.setProperty('--map-aspect', String(monitor.width / Math.max(1, monitor.height)));
+        // A box turned off mid-drag (here or elsewhere) ends its drag, so
+        // the rest of the gesture cannot move a box no longer drawn.
+        if (this._drag && !this._boxes()[this._drag.target])
+            this._endDrag();
         this._paint();
     }
 
@@ -913,16 +917,20 @@ export class ScreenPlacementMap {
     _onUp(event) {
         if (!this._drag || event.pointerId !== this._drag.pointerId)
             return;
-        // Cleared first: releasing capture fires lostpointercapture, which
-        // comes back here and must find the drag already over.
-        const held = this._drag.heldKeys;
-        this._drag = null;
-        if (this._canvas.hasPointerCapture(event.pointerId))
-            this._canvas.releasePointerCapture(event.pointerId);
-        this._guides = {x: [], y: []};
-        this._onHold(held, false);
-        this._canvas.style.cursor = 'default';
+        this._endDrag();
         this._paint();
+    }
+
+    _endDrag() {
+        // Cleared first: releasing capture fires lostpointercapture, which
+        // comes to _onUp and must find the drag already over.
+        const {heldKeys, pointerId} = this._drag;
+        this._drag = null;
+        if (this._canvas.hasPointerCapture(pointerId))
+            this._canvas.releasePointerCapture(pointerId);
+        this._guides = {x: [], y: []};
+        this._canvas.style.cursor = 'default';
+        this._onHold(heldKeys, false);
     }
 
     _paint() {

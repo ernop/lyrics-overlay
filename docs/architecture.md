@@ -319,15 +319,21 @@ slider, and ends when its pointer is let go anywhere: on the window's
 pointerup or pointercancel, a move with no button down (its release went
 to a context menu or another window), or the window losing focus. A map
 drag belongs to the pointer that started it (other pointers are ignored)
-and ends when the canvas loses that pointer's capture. The lead-sheet modal redraws when
+and ends when the canvas loses that pointer's capture or its box is
+turned off. A view that ends a drag redraws; `render` runs that redraw
+after the current one rather than inside it. The lead-sheet modal redraws when
 its settings, what it shows from `/api/score` (title, progress message,
 score, lyric lines) or the paper's width (a `ResizeObserver`) change.
 With no time to follow (MIDI stopped on the sample sheet, or a song whose
 video clock is missing) the paint loop takes the playhead and highlights
 off; closing the modal does too. The ring-width slider edits the ring it
 shows, and a drag also holds the ring count, so fewer rings (or None)
-chosen elsewhere mid-drag shows only once the pointer is let go: the
-drag cannot be moved to another ring under the pointer.
+chosen elsewhere mid-drag shows only once the pointer is let go. A ring
+chosen on this page mid-drag (a second finger on a ring chip or on fewer
+rings) cancels the drag: its holds go, and the rest of the gesture moves
+nothing, the thumb staying on the ring shown. The drag can never move to
+another ring under the pointer. Ring widths are saved to four decimals,
+so one slider step (an arrow key) survives the round trip to the thumb.
 
 The settings-page probe checks, in headless Firefox: stopping Play MIDI
 on a song served without a clock, on the sample sheet and by closing the
@@ -338,11 +344,18 @@ ring 3 until let go and never writes ring 2, after which thumb, fill and
 readout show ring 2; None likewise waits for the let-go; drags let go
 outside the slider end (Bars per row, ring width), as does a move with
 no button down; a right-button press holds nothing; a second finger on a
-dragged slider neither holds nor releases. With a real mouse (WebDriver
-input actions, real pointer capture): another pointer's down and up do
-not end or take a map drag, and after the canvas loses capture (released
-by script) a release outside the map ends the drag, so later moves only
-hover. Page-script exceptions fail the probe, and a test keeps its
+dragged slider neither holds nor releases, whichever finger is let go
+first; a ring chip or Double chosen on the page mid-drag cancels it.
+Then real arrow keys (WebDriver input actions) edit the ring shown from
+its own width. With a real mouse (real pointer capture), dragging the
+score box: another pointer's up does not end the drag; after the canvas
+loses capture (released by script, standing in for the browser) a
+release outside the map ends it, later moves only hover, and its hold
+is gone (a Bars per row value set elsewhere shows: the score box holds
+that key too); the score box turned off elsewhere mid-drag ends the
+drag before the button comes up, writing nothing more. Not covered: a
+second real touch on the map, since synthetic pointers cannot take
+capture. Page-script exceptions fail the probe, and a test keeps its
 clicks off optional chaining, which turned missing elements into silent
 no-ops.
 
