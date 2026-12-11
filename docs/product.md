@@ -266,7 +266,11 @@ from scratch when they are not.
     songs strictly single-voice. Engraves Voice 1 stems UP in pure black and
     Voice 2 stems DOWN in deep royal indigo (`#1e3a8a`) with per-voice
     beaming, 2nd-interval collision horizontal offset, separate MIDI tracks,
-    and a live `Vocal voices` selector (`Both` / `Top` / `Bottom`).
+    and a live `Vocal voices` selector (`Both` / `Top` / `Bottom`). On
+    two-voice songs the Lead Sheet modal and the desktop sheet window each
+    carry a one-tap 2nd-voice toggle (`score-voices` `top` = main line
+    only), and Play MIDI has separate `Main voice` (on) and `2nd voice`
+    (off at first) buttons, so the main line can be heard alone.
   - **Unified Ingest → Analyze → Display pipeline (`service/ingest.js`,
     `service/analyzer.js`, `op: 'analyzeSong'`)**: Song sources/overrides
     (Stage 1: Ingest), audio separation/beats/chords/multi-voice melody +

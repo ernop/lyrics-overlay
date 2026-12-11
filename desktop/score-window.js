@@ -401,6 +401,15 @@ export class ScoreWindow {
         this._wordsLbl.get_style_context().add_class('score-win-val');
         bar.pack_start(this._wordsLbl, false, false, 4);
 
+        // Hidden on one-voice songs. "Top" shows only the main (black) line.
+        this._voiceBtn = new Gtk.Button({label: '2nd voice', no_show_all: true});
+        this._voiceBtn.get_style_context().add_class('score-tb-btn');
+        this._voiceBtn.connect('clicked', () => {
+            const shown = this._settings.get_string('score-voices') !== 'top';
+            this._settings.set_string('score-voices', shown ? 'top' : 'both');
+        });
+        bar.pack_end(this._voiceBtn, false, false, 0);
+
         this._onTopBtn = new Gtk.Button({label: 'On top'});
         this._onTopBtn.get_style_context().add_class('score-tb-btn');
         this._onTopBtn.set_tooltip_text('Keep Piano Lead Sheet above other windows');
@@ -439,6 +448,19 @@ export class ScoreWindow {
             onTopCtx.add_class('selected');
         else
             onTopCtx.remove_class('selected');
+
+        const hasSecondVoice = (this._payload?.score?.voiceCount ?? 1) >= 2;
+        const voicesShown = this._settings.get_string('score-voices') !== 'top';
+        const voiceCtx = this._voiceBtn.get_style_context();
+        this._voiceBtn.set_visible(hasSecondVoice);
+        this._voiceBtn.set_label(voicesShown ? '2nd voice: on' : '2nd voice: off');
+        this._voiceBtn.set_tooltip_text(voicesShown
+            ? 'Hide the blue second voice (show only the main line)'
+            : 'Show the blue second voice');
+        if (voicesShown)
+            voiceCtx.add_class('selected');
+        else
+            voiceCtx.remove_class('selected');
 
         const optCtx = this._optBtn.get_style_context();
         if (this._configPanel.visible)
