@@ -8,7 +8,7 @@ import {BORDER_DEFAULTS, PLACEMENT_PRESETS, borderSpec} from '/shared/overlay-ge
 import {keyName, noteLabel, pitchClassNames, SCALES} from '/shared/scales.js';
 import {TEXT_COLORS, hexColor, nearestNamedColor, parseHexColor, resolveRingColors, resolveTextColor} from '/shared/text-ink.js';
 import {createLeadSheetModal} from '/lead-sheet.js';
-import {LeadSheetPreviewCanvas, LyricPreviewCanvas, PitchPreviewCanvas, ScreenPlacementMap} from '/preview.js';
+import {DragSnapshot, LeadSheetPreviewCanvas, LyricPreviewCanvas, PitchPreviewCanvas, ScreenPlacementMap} from '/preview.js';
 
 const POLL_MS = 1000;
 const MICROPHONE_POLL_MS = 10_000;
@@ -200,6 +200,10 @@ function render() {
     try {
         do {
             renderAgain = false;
+            for (const gesture of sliderGestures) {
+                if (gesture.active && !gesture.cancelled && gesture.snapshot.changedIn(model.values))
+                    gesture.cancel();
+            }
             for (const view of model.views)
                 view(model.values);
             renderPreviews();
@@ -261,17 +265,35 @@ function release(...keys) {
 // is let go anywhere, so the window watches: on pointerup or pointercancel,
 // on a move with the main button no longer down (a release that went to a
 // context menu or another window), or when the window loses focus. The
-// returned gesture lets the control cancel a drag that no longer edits what
-// it shows: holds go at once, and its input handler ignores the rest of the
-// gesture (`cancelled`) until the pointer is let go.
+// returned gesture writes through `set`, so its own writes are known; any
+// other setting changing under the drag cancels it (render does that, as
+// the map does in its update), as can the control itself: holds go at once,
+// and its input handler ignores the rest of the gesture (`cancelled`) until
+// the pointer is let go.
+const sliderGestures = new Set();
+
 function holdWhileDragged(input, keys) {
-    const gesture = {active: false, cancelled: false, cancel: () => {}};
+    const gesture = {
+        active: false,
+        cancelled: false,
+        snapshot: null,
+        held: [],
+        cancel: () => {},
+        set: (key, value) => {
+            if (gesture.active)
+                gesture.snapshot.wrote({[key]: value});
+            set(key, value);
+        },
+    };
+    sliderGestures.add(gesture);
     input.addEventListener('pointerdown', down => {
         if (down.button !== 0 || gesture.active)
             return;
         gesture.active = true;
         gesture.cancelled = false;
+        gesture.snapshot = new DragSnapshot(model.values);
         const held = keys();
+        gesture.held = held;
         hold(held);
         gesture.cancel = () => {
             if (!gesture.active || gesture.cancelled)
@@ -331,6 +353,18 @@ async function flush() {
         model.sending = false;
     }
     flush();
+}
+
+// A reset is a choice made on this page, but its answer comes back through
+// absorb, which skips held keys: drags holding those keys end first, or they
+// would go on writing over the reset.
+function resetKeys(keys) {
+    for (const gesture of sliderGestures) {
+        if (gesture.active && gesture.held.some(key => keys.includes(key)))
+            gesture.cancel();
+    }
+    model.placementMap?.endDragOn(keys);
+    return post('/api/settings/reset', {keys});
 }
 
 async function post(path, body) {
@@ -528,11 +562,17 @@ function sliderCell(key, label, {ticks, format, log = false, integer = false, st
     const minus = pressButton('\u2212', () => nudge(-1), {class: 'step', 'aria-label': `Decrease ${label}`});
     const plus = pressButton('+', () => nudge(1), {class: 'step', 'aria-label': `Increase ${label}`});
 
-    holdWhileDragged(input, () => [key]);
+    const drag = holdWhileDragged(input, () => [key]);
     input.addEventListener('input', () => {
+        if (drag.cancelled) {
+            const pos = toPosition(model.values[key]);
+            input.value = String(Math.round(pos * SLIDER_STEPS));
+            setFill(pos);
+            return;
+        }
         const pos = Number(input.value) / SLIDER_STEPS;
         setFill(pos);
-        set(key, fromPosition(pos));
+        drag.set(key, fromPosition(pos));
     });
     const tickMarks = el('div', {class: 'ticks', 'aria-hidden': 'true'}, ...ticks.map(value =>
         el('span', {class: 'tick', style: {left: `${toPosition(value) * 100}%`}}, format(value))));
@@ -772,7 +812,7 @@ function buildStage() {
                 trackEvent('ui.placement_preset', {target: preset.label});
                 set('box', {...preset.box});
             }))),
-        pressButton('Reset', () => post('/api/settings/reset', {keys: ['box', 'box-monitor']}), {class: 'compact'}),
+        pressButton('Reset', () => resetKeys(['box', 'box-monitor']), {class: 'compact'}),
     );
 
     const mapPane = el('div', {class: 'map-stage-wrap', hidden: 'hidden'},
@@ -996,7 +1036,7 @@ function borderCells() {
     let activeIdx = 0;
 
     const cloudBtn = pressButton('Soft cloud', () => set('text-border-cloud', !model.values['text-border-cloud']), {class: 'check-chip compact'});
-    const resetBtn = pressButton('Reset rings', () => post('/api/settings/reset', {keys: RING_RESET_KEYS}), {
+    const resetBtn = pressButton('Reset rings', () => resetKeys(RING_RESET_KEYS), {
         class: 'compact',
         hidden: 'hidden',
     });
@@ -1037,15 +1077,14 @@ function borderCells() {
     // The slider edits the ring it shows. A drag also holds the ring count,
     // so another page or the desktop choosing fewer rings (or None) cannot
     // swap the ring under the pointer: the change shows once it is let go.
-    // A ring or border chosen on this page mid-drag (a second finger on a
-    // chip, fewer rings, or Glow, whose ring 2 is the Halo) cancels the
-    // drag: the rest of it moves nothing.
+    // Another ring chosen on this page mid-drag (a second finger on a chip)
+    // cancels the drag, as does any setting changing under it (fewer rings,
+    // Glow, whose ring 2 is the Halo, Auto, Reset): the rest of it moves
+    // nothing.
     let dragRing = -1;
-    let dragBorder = '';
     let shownPos = 0;
     const widthDrag = holdWhileDragged(widthInput, () => {
         dragRing = activeIdx;
-        dragBorder = model.values['text-border'] ?? 'triple';
         return ['text-border', `text-border-${activeIdx + 1}-width`];
     });
     widthInput.addEventListener('input', () => {
@@ -1056,7 +1095,7 @@ function borderCells() {
         }
         const pos = Number(widthInput.value);
         widthInput.style.setProperty('--pct', `${(pos / SLIDER_STEPS) * 100}%`);
-        set(`text-border-${activeIdx + 1}-width`, fromPos(pos));
+        widthDrag.set(`text-border-${activeIdx + 1}-width`, fromPos(pos));
     });
     const widthCell = el('div', {class: 'cell cell-slider'},
         el('div', {class: 'slider-head'}, widthLabel, widthVal),
@@ -1104,7 +1143,7 @@ function borderCells() {
         const hidden = count === 0;
         if (!hidden && activeIdx >= count)
             activeIdx = count - 1;
-        if (widthDrag.active && (border !== dragBorder || activeIdx !== dragRing))
+        if (widthDrag.active && activeIdx !== dragRing)
             widthDrag.cancel();
         cloudBtn.hidden = hidden;
         chipsCell.hidden = hidden;
@@ -1453,7 +1492,7 @@ function buildPitchGrid() {
                 model.stageMode = 'map';
                 model.stageSync();
             }, {class: 'compact'}),
-            pressButton('Reset box', () => post('/api/settings/reset', {keys: ['pitch-box', 'pitch-box-monitor']}), {class: 'compact'}),
+            pressButton('Reset box', () => resetKeys(['pitch-box', 'pitch-box-monitor']), {class: 'compact'}),
         ), v => v['pitch-dock'] === 'separate'),
 
         segmentedCell('pitch-range', 'Notes', {fixed: 'Fixed', follow: 'Follow voice'}),

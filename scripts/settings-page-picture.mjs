@@ -1158,7 +1158,10 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
             const seen = {};
             try {
                 await post({'text-border': 'triple', 'text-border-2-width': 0.05, 'text-border-3-width': 0.3});
-                seen.triple = await until(() => chips().length === 3);
+                // Pressed only once the page shows this: a setting changing under
+                // a drag (as these would, arriving late) cancels it.
+                seen.triple = await until(() => chips().length === 3
+                    && chips()[1].textContent.includes('5%') && chips()[2].textContent.includes('30%'));
 
                 chips()[2].click();
                 const ring3Label = label();
@@ -1448,6 +1451,36 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
             await p.afterPolls(2);
             seen.noneCancelsDrag = p.posts === 0 && (await p.saved())['text-border-2-width'] === want;
             p.pointer('pointerup', document.body);
+
+            // Auto and Reset rings pressed mid-drag cancel it; Reset's answer
+            // would otherwise skip the held width and the drag write over it.
+            const customRing2 = async () => {
+                await p.post({'text-border': 'triple', 'text-border-2-width': 0.2});
+                await p.until(() => p.chips().length === 3 && p.chips()[1].textContent.includes('20%'));
+                p.chips()[1].click();
+                p.pointer('pointerdown', p.width);
+            };
+            await customRing2();
+            const before = p.posts;
+            [...p.cellOf.querySelectorAll('button')].find(b => b.textContent === 'Auto').click();
+            await p.until(() => p.posts > before);
+            await new Promise(r => setTimeout(r, 300));
+            p.posts = 0;
+            p.move('950');
+            await p.afterPolls(2);
+            seen.autoCancelsDrag = p.posts === 0 && (await p.saved())['text-border-2-width'] === 0;
+            seen.thumbOnAuto = p.thumbAgrees();
+            p.pointer('pointerup', document.body);
+
+            await customRing2();
+            [...document.querySelectorAll('button')].find(b => b.textContent === 'Reset rings').click();
+            seen.resetSaved = await p.until(async () => (await p.saved())['text-border-2-width'] === 0);
+            p.posts = 0;
+            p.move('950');
+            await p.afterPolls(2);
+            seen.resetCancelsDrag = p.posts === 0 && (await p.saved())['text-border-2-width'] === 0;
+            seen.thumbOnReset = p.thumbAgrees() && !p.chips()[1].textContent.includes('20%');
+            p.pointer('pointerup', document.body);
             return JSON.stringify(seen);
         })()`)));
     } finally {
@@ -1466,7 +1499,7 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
     delete ringSeen.pos;
     if (Object.values(ringSeen).some(v => v !== true))
         throw new Error(`a ring or border chosen on this page mid-drag did not cancel the drag, or arrow keys did not edit the ring shown: ${JSON.stringify(ringSeen)}`);
-    console.log('settings page: a ring chip, Double, Glow or None chosen on this page mid-drag cancels the drag; real arrow keys then edit the ring shown');
+    console.log('settings page: a ring chip, Double, Glow, None, Auto or Reset rings chosen on this page mid-drag cancels the drag; real arrow keys then edit the ring shown');
 
     // 11. Screen-map drags with a real mouse (WebDriver input actions, so
     // pointer capture is real), on the score box placed where nothing else
@@ -1482,7 +1515,7 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
     const mapBefore = JSON.parse(await mapEval(`(async () => {
         const values = (await (await fetch('/api/settings')).json()).values;
         return JSON.stringify(Object.fromEntries(['score-enabled', 'score-box', 'score-bars-per-system',
-            'pitch-enabled', 'pitch-dock', 'pitch-box', 'pitch-docked-height'].map(key => [key, values[key]])));
+            'pitch-enabled', 'pitch-dock', 'pitch-box', 'pitch-docked-height', 'font-size', 'box'].map(key => [key, values[key]])));
     })()`));
     const mapAt = JSON.parse(await mapEval(`(async () => {
         [...document.querySelectorAll('#stage .stage-bar button')].find(b => b.textContent.trim() === 'Screen map').click();
@@ -1646,6 +1679,77 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
             return p.until(() => docked.closest('.cell-slider').querySelector('.value').textContent === '30%');
         })()`);
         await mouse([{type: 'pointerUp', button: 0}]);
+
+        // (d) A pitch-panel move keeps writing across moves, and a dock
+        // chosen on the page mid-move ends it: the move does not write
+        // Separate back over it.
+        await mapEval(`(async () => {
+            const p = window.__probeMap;
+            await p.post({'pitch-enabled': true, 'pitch-dock': 'separate', 'pitch-box': {cx: 0.75, cy: 0.25, width: 0.2, height: 0.25}});
+            await p.afterPolls(2);
+            p.posts = 0;
+            return true;
+        })()`);
+        const panel = {x: edge.x - Math.round(0.1 * Number(mapAt.stage.split('x')[0])), y: edge.y};
+        await mouse([
+            {type: 'pointerMove', x: panel.x, y: panel.y},
+            {type: 'pointerDown', button: 0},
+            {type: 'pointerMove', x: panel.x - 20, y: panel.y + 20, duration: 50},
+        ]);
+        mapSeen.panelMoveWrites = await mapEval(writesSince) > 0;
+        await mouse([{type: 'pointerMove', x: panel.x - 30, y: panel.y + 30, duration: 50}]);
+        mapSeen.panelMoveKeepsWriting = await mapEval(writesSince) > 0;
+        await mapEval(`(async () => {
+            const p = window.__probeMap;
+            const placement = [...document.querySelectorAll('#pitch .cell')].find(c => c.querySelector('.label')?.textContent === 'Placement');
+            [...placement.querySelectorAll('button')].find(b => b.textContent === 'Below').click();
+            await p.until(() => p.posts > 0);
+            await p.afterPolls(2);
+            p.posts = 0;
+            return true;
+        })()`);
+        await mouse([{type: 'pointerMove', x: panel.x - 50, y: panel.y + 40, duration: 50}]);
+        mapSeen.manualDockEndsMove = await mapEval(writesSince) === 0
+            && await mapEval(`(async () => (await window.__probeMap.saved())['pitch-dock'])()`) === 'below';
+        await mouse([{type: 'pointerUp', button: 0}]);
+
+        // (e) A lyric drag ends when the font size changes on the page
+        // mid-drag (its box height was taken at the start).
+        const lyricAt = JSON.parse(await mapEval(`(async () => {
+            const p = window.__probeMap;
+            await p.post({'pitch-enabled': false, 'score-enabled': false});
+            await p.afterPolls(2);
+            const rect = p.canvas.getBoundingClientRect();
+            for (let gy = 1; gy < 12; gy++) {
+                for (let gx = 1; gx < 20; gx++) {
+                    const x = Math.round(rect.left + rect.width * gx / 20);
+                    const y = Math.round(rect.top + rect.height * gy / 12);
+                    p.canvas.dispatchEvent(new PointerEvent('pointermove', {bubbles: true, clientX: x, clientY: y}));
+                    if (p.canvas.style.cursor === 'move' && document.elementFromPoint(x, y) === p.canvas) {
+                        p.posts = 0;
+                        return JSON.stringify({x, y});
+                    }
+                }
+            }
+            throw new Error('no lyric box found on the screen map');
+        })()`));
+        await mouse([
+            {type: 'pointerMove', x: lyricAt.x, y: lyricAt.y},
+            {type: 'pointerDown', button: 0},
+            {type: 'pointerMove', x: lyricAt.x + 10, y: lyricAt.y - 10, duration: 50},
+        ]);
+        mapSeen.lyricDragWrites = await mapEval(writesSince) > 0;
+        await mapEval(`(async () => {
+            const p = window.__probeMap;
+            document.querySelector('button[aria-label="Increase Size"]').click();
+            await p.until(() => p.posts > 0);
+            await p.afterPolls(2);
+            p.posts = 0;
+            return true;
+        })()`);
+        await mouse([{type: 'pointerMove', x: lyricAt.x + 25, y: lyricAt.y - 20, duration: 50}]);
+        mapSeen.fontChangeEndsLyricDrag = await mapEval(writesSince) === 0;
+        await mouse([{type: 'pointerUp', button: 0}]);
     } finally {
         await session.send('input.releaseActions', {context});
         await mapEval(`(async () => {
@@ -1661,7 +1765,7 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
     })()`) === JSON.stringify(mapBefore);
     if (Object.values(mapSeen).some(v => v !== true))
         throw new Error(`a screen-map drag was ended by another pointer, outlived its capture or its box, or kept its hold: ${JSON.stringify({...mapSeen, at: mapAt})}`);
-    console.log(`settings page: real-mouse screen-map drags (${mapAt.stage} map) keep their pointer, end when capture is lost, the box is turned off or a resized panel's dock changes, and let go of their hold`);
+    console.log(`settings page: real-mouse screen-map drags (${mapAt.stage} map) keep their pointer and keep writing, end when capture is lost or a setting they did not write changes (box off, dock, font size), and let go of their hold`);
 
     await session.send('session.end', {});
     session.close();

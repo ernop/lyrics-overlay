@@ -319,10 +319,17 @@ slider, and ends when its pointer is let go anywhere: on the window's
 pointerup or pointercancel, a move with no button down (its release went
 to a context menu or another window), or the window losing focus. A map
 drag belongs to the pointer that started it (other pointers are ignored)
-and ends when the canvas loses that pointer's capture, or when what its
-arithmetic took from its start changes (`_dragContext`): the monitor's
-size, its box being drawn at all, or the dock a pitch resize writes a
-size for. A view that ends a drag redraws; `render` runs that redraw
+and ends when the canvas loses that pointer's capture. Every drag (map or
+slider) takes its arithmetic from the settings at its start, so it keeps
+a `DragSnapshot` of them plus what it has written since, and ends when
+any other setting changes under it (a choice made on this page with
+another finger, or a poll's value for a key it does not hold) or, for
+the map, when the monitor's size changes. Listing what each drag depends
+on kept missing cases (font size, the lyric's anchor, a manual dock).
+Nothing changes settings on its own while idle, so drags are not cut
+short in normal use. Reset buttons (`resetKeys`) end drags holding the
+keys they reset first, since the reset's answer comes back through
+`absorb`, which skips held keys. A view that ends a drag redraws; `render` runs that redraw
 after the current one rather than inside it. The lead-sheet modal redraws when
 its settings, what it shows from `/api/score` (title, progress message,
 score, lyric lines) or the paper's width (a `ResizeObserver`) change.
@@ -330,9 +337,10 @@ With no time to follow (MIDI stopped on the sample sheet, or a song whose
 video clock is missing) the paint loop takes the playhead and highlights
 off; closing the modal does too. The ring-width slider edits the ring it
 shows, and a drag also holds the ring count, so fewer rings (or None)
-chosen elsewhere mid-drag shows only once the pointer is let go. A ring
-or border chosen on this page mid-drag (a second finger on a ring chip,
-fewer rings, None, or Glow, whose ring 2 is the Halo) cancels the drag: its holds go, and the rest of the gesture moves
+chosen elsewhere mid-drag shows only once the pointer is let go. Another
+ring chip chosen mid-drag cancels the drag, as does any setting changed
+under it (fewer rings, None, Glow, whose ring 2 is the Halo, Auto, Reset
+rings): its holds go, and the rest of the gesture moves
 nothing, the thumb staying on the ring shown. The drag can never move to
 another ring under the pointer. Ring widths are saved to four decimals,
 so one slider step (an arrow key) survives the round trip to the thumb.
@@ -347,8 +355,8 @@ readout show ring 2; None likewise waits for the let-go; drags let go
 outside the slider end (Bars per row, ring width), as does a move with
 no button down or a window blur; a right-button press holds nothing; a
 second finger on a dragged slider neither holds nor releases, whichever
-finger is let go first; a ring chip, Double, Glow or None chosen on the
-page mid-drag cancels it.
+finger is let go first; a ring chip, Double, Glow, None, Auto or Reset
+rings chosen on the page mid-drag cancels it.
 Then real arrow keys (WebDriver input actions) edit the ring shown from
 its own width. With a real mouse (real pointer capture), dragging the
 score box: another pointer's up does not end the drag; after the canvas
@@ -358,7 +366,9 @@ is gone (a Bars per row value set elsewhere shows: the score box holds
 that key too); the score box turned off elsewhere mid-drag ends the
 drag before the button comes up, writing nothing more; a separate pitch
 panel's resize ends when Below is chosen on the page mid-resize, and its
-hold goes. Waits for the page's settings polls fail the probe if no
+hold goes; a pitch-panel move keeps writing across moves, and Below
+chosen mid-move ends it without Separate written back; a lyric drag ends
+when the font size is raised on the page mid-drag. Waits for the page's settings polls fail the probe if no
 poll comes. Not covered: a second real touch on the map, since synthetic
 pointers cannot take capture, and a monitor change mid-drag (the probe's
 service has one monitor). Page-script exceptions fail the probe, and a test keeps its

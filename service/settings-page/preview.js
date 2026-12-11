@@ -652,6 +652,24 @@ function inside(pt, box) {
     return pt.x >= box.x && pt.x <= box.x + box.width && pt.y >= box.y && pt.y <= box.y + box.height;
 }
 
+// The settings as a drag found them, plus what the drag itself has written
+// since. Any other change (a choice made with another finger, a page or the
+// desktop) means the drag's arithmetic, taken at its start, is stale.
+export class DragSnapshot {
+    constructor(values) {
+        this._json = new Map(Object.entries(values).map(([key, value]) => [key, JSON.stringify(value)]));
+    }
+
+    wrote(changes) {
+        for (const [key, value] of Object.entries(changes))
+            this._json.set(key, JSON.stringify(value));
+    }
+
+    changedIn(values) {
+        return Object.entries(values).some(([key, value]) => this._json.get(key) !== JSON.stringify(value));
+    }
+}
+
 export class ScreenPlacementMap {
     /**
      * @param {{stage: HTMLElement, canvas: HTMLCanvasElement,
@@ -695,22 +713,25 @@ export class ScreenPlacementMap {
         this._sampleText = sampleText || 'Amazing grace';
         this._stage.style.aspectRatio = `${monitor.width} / ${monitor.height}`;
         this._stage.style.setProperty('--map-aspect', String(monitor.width / Math.max(1, monitor.height)));
-        if (this._drag && this._dragContext(this._drag.target, this._drag.zone) !== this._drag.context)
+        // A drag's arithmetic is taken at its start, in the monitor's pixels:
+        // a setting it did not write, or the monitor's size, changing under
+        // it ends the drag rather than mixing old and new.
+        if (this._drag && (this._drag.snapshot.changedIn(values)
+            || monitor.width !== this._drag.monitorSize[0] || monitor.height !== this._drag.monitorSize[1]))
             this._endDrag();
         this._paint();
     }
 
-    // What a drag's arithmetic takes from its start: the monitor's size (its
-    // pixel coordinates), its box being drawn at all, and for a pitch resize
-    // the dock it writes a size for. If any of these changes mid-drag (here
-    // or elsewhere), the drag ends rather than mixing old and new.
-    _dragContext(target, zone) {
-        return JSON.stringify([
-            this._monitor.width,
-            this._monitor.height,
-            Boolean(this._boxes()[target]),
-            target === 'pitch' && zone !== 'move' ? this._values['pitch-dock'] : null,
-        ]);
+    endDragOn(keys) {
+        if (this._drag?.heldKeys.some(key => keys.includes(key))) {
+            this._endDrag();
+            this._paint();
+        }
+    }
+
+    _write(changes) {
+        this._drag.snapshot.wrote(changes);
+        this._onChange(changes);
     }
 
     _area() {
@@ -806,7 +827,8 @@ export class ScreenPlacementMap {
         this._onHold(heldKeys, true);
         this._drag = {
             ...hit,
-            context: this._dragContext(hit.target, hit.zone),
+            snapshot: new DragSnapshot(this._values),
+            monitorSize: [this._monitor.width, this._monitor.height],
             pointerId: event.pointerId,
             press: point,
             start,
@@ -850,7 +872,7 @@ export class ScreenPlacementMap {
                     resized, area, drag.baseHeight,
                     this._values['pitch-dock'], this._values['pitch-enabled'],
                 );
-                this._onChange({box: nextGeom});
+                this._write({box: nextGeom});
                 this._paint();
                 return;
             }
@@ -873,7 +895,7 @@ export class ScreenPlacementMap {
                 nextBox, area, drag.baseHeight,
                 this._values['pitch-dock'], this._values['pitch-enabled'],
             );
-            this._onChange({box: nextGeom});
+            this._write({box: nextGeom});
             this._paint();
             return;
         }
@@ -890,11 +912,11 @@ export class ScreenPlacementMap {
                     this._guides = snapped.guides;
                     nextBox = snapped.box;
                 }
-                this._onChange({'score-box': geometryFromBox(nextBox, area)});
+                this._write({'score-box': geometryFromBox(nextBox, area)});
             } else {
                 this._guides = {x: [], y: []};
                 const resized = edgeResizedBox(drag.start, drag.zone.edges, dx, dy, area);
-                this._onChange({'score-box': geometryFromBox(resized, area)});
+                this._write({'score-box': geometryFromBox(resized, area)});
             }
             this._paint();
             return;
@@ -906,18 +928,18 @@ export class ScreenPlacementMap {
         if (drag.zone !== 'move') {
             const resized = edgeResizedBox(drag.start, drag.zone.edges, dx, dy, area);
             if (drag.dock === 'separate')
-                this._onChange({'pitch-box': geometryFromBox(resized, area)});
+                this._write({'pitch-box': geometryFromBox(resized, area)});
             else if (drag.dock === 'below' || drag.dock === 'above')
-                this._onChange({'pitch-docked-height': clamp(resized.height / area.height, ...DOCKED_HEIGHT_RANGE)});
+                this._write({'pitch-docked-height': clamp(resized.height / area.height, ...DOCKED_HEIGHT_RANGE)});
             else
-                this._onChange({'pitch-docked-width': clamp(resized.width / area.width, ...DOCKED_WIDTH_RANGE)});
+                this._write({'pitch-docked-width': clamp(resized.width / area.width, ...DOCKED_WIDTH_RANGE)});
         } else {
             const moved = movedBox(drag.start, dx, dy, area);
             const snap = snappedDock(moved, lyric, Math.max(24, 16 / point.pxPerMon));
             if (snap) {
-                this._onChange({'pitch-dock': snap});
+                this._write({'pitch-dock': snap});
             } else {
-                this._onChange({
+                this._write({
                     'pitch-dock': 'separate',
                     'pitch-box': geometryFromBox(moved, area),
                 });
