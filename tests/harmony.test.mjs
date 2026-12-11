@@ -103,3 +103,27 @@ test('voices are checked before anything is sung', () => {
     refused([LEAD, ALTO, {...BASS, name: 'Alto'}], /repeats the name/u);
     assert.throws(() => harmonize(reduceToLevel(l3Sheet(), 'L1'), {voices: [LEAD, ALTO]}), /no melody to harmonize/u);
 });
+
+test('a lower part in a duet takes the bass of a slash chord', () => {
+    // E5 held over C/G; the part spans C4-C5, so C5 and G4 both fit.
+    const sheet = cMajorSheet({melody: Array(8).fill(76), chords: Array(4).fill([0, 'major', 7])});
+    const {parts} = harmonize(sheet, {voices: [LEAD, {name: 'Low', low: 60, high: 72}]});
+    assert.ok(parts[0].notes.every(n => n.midi === 67), parts[0].notes.map(n => n.midi).join(' '));
+});
+
+test('a pickup note is accented where it falls in a full bar, not as beat 1', () => {
+    // An eighth-note pickup before a 4/4 bar is the "and" of beat 4.
+    const base = cMajorSheet();
+    const sheet = validateLeadSheet({
+        ...base,
+        pickupTicks: Q / 2,
+        bars: [{number: 0, startSeconds: 0.75, endSeconds: 1}, ...base.bars],
+        keys: [{...base.keys[0], bar: 0}],
+        tempos: [{...base.tempos[0], bar: 0}],
+        chords: [{bar: 0, tick: 0, root: 7, quality: 'major', bass: null}, ...base.chords],
+        melody: [{id: 'p0', bar: 0, tick: 0, durationTicks: Q / 2, midi: 62}, ...base.melody],
+    });
+    const {report} = harmonize(sheet, {voices: [LEAD, ALTO, BASS]});
+    // Bars 1-2 have eight quarter notes, all on a beat; the pickup is not.
+    assert.ok(report.parts.every(p => p.strongWithChord === 8), JSON.stringify(report.parts));
+});

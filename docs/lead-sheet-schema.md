@@ -308,17 +308,20 @@ yet. It returns the parts beside the sheet, as the producer returns
   slash chord's bass counts) or a note of the key; nothing chromatic
   outside the chord. The choice for all parts at once is one Viterbi
   search over the melody's notes, with costs (`COST` in the module) for
-  notes off the chord (heavier on the beat and on long notes), clashes (a
-  second, tritone or seventh between two voices that are not both chord
-  tones), a chord without its root or third, a doubled third, a bottom
-  part off the chord's bass (heavy for a slash chord), leaps (beyond a
-  major third), parallel fifths and octaves between any two voices, and
-  notes in the outer quarters of a part's range.
+  notes off the chord (heavier on the beat and on long notes; a pickup
+  note is weighed where it falls in a full bar), clashes (a second,
+  tritone or seventh between two voices that are not both chord tones),
+  a chord without its root or third, a doubled third, a lowest sounding
+  part (below the melody, duets included) off the chord's bass (heavy for
+  a slash chord), leaps (beyond a major third), parallel fifths and
+  octaves between any two voices, and notes in the outer quarters of a
+  part's range. Each note keeps the 80 cheapest voicings by the whole
+  path's cost so far, moves included.
 - **A part rests** at a note only where no pitch in its range fits on
   its side of the melody; `report.parts[].rests` counts those notes.
 - **Report:** per part `rests`, `repeats`, `leapsOverFour`,
   `leapsOverSeven`, `nonChordOnStrong` of `strongWithChord`; and
-  `parallels` over all voices. `eval/harmony.mjs` totals them over every
+  `parallels` over all voices and the path's total `cost`. `eval/harmony.mjs` totals them over every
   stored song (docs/benchmark.md, "Harmony parts").
 - **Refusals** are `HarmonyError` (`isHarmonyError`): voices malformed,
   no melody voice or two, the wrong number of parts, or an L1 sheet.

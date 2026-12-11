@@ -3,7 +3,7 @@
 // in, parts out. Every part sings on the melody's rhythm, so the sheet's
 // lyrics fit each part as they fit the melody.
 
-import {CHORD_QUALITIES, barTimeline} from './lead-sheet.js';
+import {CHORD_QUALITIES, barTimeline, ticksPerBar} from './lead-sheet.js';
 
 export const MAX_HARMONY_PARTS = 3;
 
@@ -12,7 +12,7 @@ const SCALES = Object.freeze({major: [0, 2, 4, 5, 7, 9, 11], minor: [0, 2, 3, 5,
 const DISSONANT = new Set([1, 2, 6, 10, 11]);
 const MIN_RANGE = 7;
 const MAX_SPACING = 12;
-/** States kept per melody note (the cheapest by their own cost). */
+/** States kept per melody note: the cheapest paths so far, transitions included. */
 const BEAM = 80;
 
 // Costs, in units of one weak, short melody note. A part resting is the
@@ -115,8 +115,11 @@ function melodyEvents(sheet) {
             chordIndex++;
         const chord = chordIndex >= 0 && chords[chordIndex].quality !== 'no-chord' ? chords[chordIndex] : null;
         const key = changeAt(sheet.keys, note.bar);
-        const beat = beatTicks(changeAt(sheet.meters, note.bar));
-        const strength = note.tick === 0 ? 1 : note.tick % beat === 0 ? 0.5 : 0;
+        const meter = changeAt(sheet.meters, Math.max(note.bar, 1));
+        const beat = beatTicks(meter);
+        // A pickup bar is the end of a full bar: its tick 0 is not beat 1.
+        const inBar = note.bar === 0 ? ticksPerBar(meter) - sheet.pickupTicks + note.tick : note.tick;
+        const strength = inBar === 0 ? 1 : inBar % beat === 0 ? 0.5 : 0;
         const weight = 1 + strength + Math.min(note.durationTicks / 48, 1);
         const rested = previousEnd !== null && abs - previousEnd >= beat;
         previousEnd = abs + note.durationTicks;
@@ -208,9 +211,11 @@ function nodeCost(state, event, voices, melodyAt) {
             if (thirds > 1)
                 cost += COST.doubledThird * weight;
         }
-        // A slash chord names its bass; otherwise the root is the usual bass.
-        const bottom = state[state.length - 1];
-        if (melodyAt !== state.length - 1 && state.length >= 3 && bottom !== null) {
+        // The lowest sounding part, when it is not the melody, is the bass:
+        // a slash chord names its bass; otherwise the root is the usual one.
+        const lowest = state.findLastIndex(m => m !== null);
+        const bottom = state[lowest];
+        if (lowest !== melodyAt) {
             if (chord.slashBass !== null && bottom % 12 !== chord.slashBass)
                 cost += COST.slashBassMissing * weight * (event.strong ? 1 : 0.5);
             else if (chord.slashBass === null && bottom % 12 !== chord.root)
@@ -269,14 +274,12 @@ export function harmonize(sheet, {voices}) {
     const layers = [];
     for (const [n, event] of events.entries()) {
         const scored = states(event, voices, melodyAt).map(state => ({state, own: nodeCost(state, event, voices, melodyAt)}));
-        scored.sort((a, b) => a.own - b.own);
-        const kept = scored.slice(0, BEAM);
         if (n === 0) {
-            for (const s of kept)
+            for (const s of scored)
                 Object.assign(s, {total: s.own, from: -1});
         } else {
             const prev = layers[n - 1];
-            for (const s of kept) {
+            for (const s of scored) {
                 let best = Infinity;
                 let from = -1;
                 prev.forEach((p, k) => {
@@ -289,6 +292,8 @@ export function harmonize(sheet, {voices}) {
                 Object.assign(s, {total: best, from});
             }
         }
+        scored.sort((a, b) => a.total - b.total);
+        const kept = scored.slice(0, BEAM);
         if (!kept.some(s => Number.isFinite(s.total)))
             fail(`no voicing reaches melody note ${event.note.id}`);
         layers.push(kept);
@@ -311,7 +316,8 @@ export function harmonize(sheet, {voices}) {
         });
         return [{name: voice.name, notes}];
     });
-    return {parts, report: harmonyReport(events, path, voices, melodyAt)};
+    const cost = layers.at(-1).reduce((best, s) => Math.min(best, s.total), Infinity);
+    return {parts, report: {...harmonyReport(events, path, voices, melodyAt), cost}};
 }
 
 /** Counts that say how singable and how correct the parts are. */

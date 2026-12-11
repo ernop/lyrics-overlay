@@ -564,7 +564,9 @@ notes on a beat under a chord.
 
 No parallel fifths or octaves in any layout (cost 6 each; at 2.5 one
 song in a thousand moves had them). Leaps over a fifth: 0.0-0.2 %. The
-slowest song takes 0.45 s with three parts. Rests fall where the melody
+slowest song takes 1.6 s with three parts (0.45 s when the voicings kept
+per note were ranked by their own cost rather than the path's; on these
+65 songs both give the same path). Rests fall where the melody
 leaves the window its parts were set around.
 
 The parts repeat a note about half the time, against 20 % for the
