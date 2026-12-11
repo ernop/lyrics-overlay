@@ -79,8 +79,8 @@ function makeSeededScore(duration) {
     const chords = [];
     for (let at = 0; (at + 8) * spb < duration; at += 8) {
         for (const [beat, length, pitch] of pattern)
-            notes.push({id: notes.length + 1, start: (at + beat) * spb, end: (at + beat + length) * spb - 0.03, pitch, voice: 1});
-        notes.push({id: notes.length + 1, start: (at + 4) * spb, end: (at + 6) * spb - 0.03, pitch: 67, voice: 2});
+            notes.push({id: notes.length + 1, start: (at + beat) * spb, end: (at + beat + length) * spb - 0.03, pitch, durBeats: length, voice: 1});
+        notes.push({id: notes.length + 1, start: (at + 4) * spb, end: (at + 6) * spb - 0.03, pitch: 67, durBeats: 2, voice: 2});
         [[0, 'major'], [5, 'major'], [7, '7'], [9, 'minor']].forEach(([root, quality], i) =>
             chords.push({start: (at + i * 2) * spb, end: (at + i * 2 + 2) * spb, root, quality}));
     }
@@ -449,7 +449,8 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
         })()`,
     });
     const stale = JSON.parse(words.value);
-    if (!stale.before.startsWith('The words were timed to lyrics this song no longer uses.') || !stale.panelButton
+    // The song has lyrics on screen, other than the line its words were timed to.
+    if (!stale.before.startsWith('The words were timed to other lyrics.') || !stale.panelButton
         || !stale.after.includes('Re-timing failed: vocal sheet music extraction is not configured'))
         throw new Error(`the stale-words notice is not shown or not actionable: ${words.value}`);
     console.log(`lead-sheet editor: stale words offered for re-timing; a refused re-timing is shown`);
@@ -482,6 +483,43 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
     if (!refused.shown?.startsWith('Edit not saved: stand-in refusal') || refused.after !== refused.before || refused.edited !== 0)
         throw new Error(`the lead-sheet editor did not show or undo a refused save: ${refusal.value}`);
     console.log('lead-sheet editor: a refused save is shown and undone');
+
+    // 7. Note length in 12/8: note 4 is one tracker beat, a dotted quarter
+    // (the extractor's durBeats 1). "Shorter" steps in the sheet's quarters,
+    // 1.5 to 1, so the saved end is one quarter (60 / 135 s) after its
+    // start, and the readout counts dotted-quarter beats. (Counting the
+    // extractor's beats against quarters, it once went to half a quarter.)
+    const {result: lengthen} = await session.send('script.evaluate', {
+        target: {context},
+        awaitPromise: true,
+        expression: `(async () => {
+            const realFetch = window.fetch;
+            let body = null;
+            window.fetch = (url, init) => {
+                if (String(url).endsWith('/api/score/edit'))
+                    body = JSON.parse(init.body);
+                return realFetch(url, init);
+            };
+            const readout = () => document.querySelector('.ls-note-readout')?.textContent ?? '';
+            document.querySelector('.ls-system-svg .ls-note[data-note-id="4"]').dispatchEvent(new MouseEvent('click', {bubbles: true}));
+            await new Promise(r => setTimeout(r, 100));
+            const before = readout();
+            [...document.querySelectorAll('.ls-note-actions button')].find(b => b.textContent === 'Shorter').click();
+            for (let i = 0; i < 40 && !body; i++)
+                await new Promise(r => setTimeout(r, 50));
+            for (let i = 0; i < 40 && readout() === before; i++)
+                await new Promise(r => setTimeout(r, 50));
+            window.fetch = realFetch;
+            return JSON.stringify({before, after: readout(), override: body?.edits?.noteOverrides?.['4'] ?? null});
+        })()`,
+    });
+    const lengthened = JSON.parse(lengthen.value);
+    const noteFour = makeSeededScore(214).notes[3];
+    const wantEnd = Math.round((noteFour.start + 60 / 135) * 1000) / 1000;
+    if (lengthened.override?.end !== wantEnd || 'durBeats' in (lengthened.override ?? {})
+        || !lengthened.before.includes('\u00b7 1 beat \u00b7') || !lengthened.after.includes('\u00b7 0.67 beats \u00b7'))
+        throw new Error(`a 12/8 note did not shorten by the sheet's quarters (want end ${wantEnd}): ${lengthen.value}`);
+    console.log(`lead-sheet editor: a 12/8 dotted quarter shortens to a quarter (${lengthened.after.split(' \u00b7 ')[2]})`);
 
     await session.send('session.end', {});
     session.close();

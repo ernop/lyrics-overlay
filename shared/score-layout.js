@@ -998,20 +998,18 @@ export function applyScoreEdits(rawScore) {
         const pitch = Number.isFinite(Number(ov?.pitch)) ? Number(ov.pitch) : Number(n.pitch);
         const start = Number.isFinite(Number(ov?.start)) ? Number(ov.start) : Number(n.start);
         const end = Number.isFinite(Number(ov?.end)) ? Number(ov.end) : Number(n.end);
-        const durBeats = Number.isFinite(Number(ov?.durBeats))
-            ? Number(ov.durBeats)
-            : (Number.isFinite(Number(n.durBeats)) ? Number(n.durBeats) * tempoMul : null);
+        // An edit sets a note's times; its length in beats then comes from
+        // them (the extractor's count would be out of date).
+        const moved = start !== Number(n.start) || end !== Number(n.end);
+        const durBeats = !moved && Number.isFinite(Number(n.durBeats)) ? Number(n.durBeats) * tempoMul : null;
         if (!Number.isFinite(pitch) || !Number.isFinite(start) || !Number.isFinite(end) || end <= start)
             continue;
-        notes.push({
-            ...n,
-            id,
-            pitch,
-            start,
-            end,
-            ...(durBeats !== null ? {durBeats} : {}),
-            edited: Boolean(ov),
-        });
+        const note = {...n, id, pitch, start, end, edited: Boolean(ov)};
+        if (durBeats === null)
+            delete note.durBeats;
+        else
+            note.durBeats = durBeats;
+        notes.push(note);
     }
     for (const added of (edits.addedNotes ?? [])) {
         if (!added || deleted.has(String(added.id)))
@@ -1026,7 +1024,6 @@ export function applyScoreEdits(rawScore) {
             start,
             end,
             pitch,
-            ...(Number.isFinite(Number(added.durBeats)) ? {durBeats: Number(added.durBeats)} : {}),
             added: true,
             edited: true,
         });

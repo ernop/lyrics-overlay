@@ -293,7 +293,7 @@ test('applyScoreEdits handles tempo ½×/2×, meter, key, clef, note overrides, 
             beatShift: 1,
             noteOverrides: {'1': {pitch: 67}},
             deletedNoteIds: ['2'],
-            addedNotes: [{id: 'u1', start: 1.0, end: 1.5, pitch: 71, durBeats: 1}],
+            addedNotes: [{id: 'u1', start: 1.0, end: 1.5, pitch: 71}],
             chordOverrides: {'1:0': 'Gmaj7'},
         },
     };
@@ -308,6 +308,37 @@ test('applyScoreEdits handles tempo ½×/2×, meter, key, clef, note overrides, 
     assert.equal(sheet.keyLabel, 'G major');
     assert.equal(sheet.clef, 'treble-8vb');
     assert.equal(sheet.measures[0].chords[0]?.symbol, 'Gmaj7');
+});
+
+// Codex audit #80: the extractor's durBeats counts its own beats (a dotted
+// quarter in compound time) while the editor works in the sheet's quarters,
+// so a length edit sets times only and the beat count is derived from them.
+test('a note whose times an edit moved drops the extractor\'s beat count; an untouched one keeps it', () => {
+    const raw = {
+        bpm: 90,
+        meter: [4, 4],
+        key: {root: 0, type: 'major'},
+        medianMidi: 64,
+        beats: [0, 0.5, 1.0, 1.5],
+        downbeats: [0],
+        notes: [
+            {id: 1, start: 0.0, end: 0.6, pitch: 60, durBeats: 1},
+            {id: 2, start: 0.7, end: 1.2, pitch: 64, durBeats: 1},
+            {id: 3, start: 1.3, end: 1.9, pitch: 67, durBeats: 1},
+        ],
+        chords: [],
+        edits: {
+            tempoMul: 2,
+            noteOverrides: {'1': {end: 0.9}, '2': {pitch: 65}, '3': {durBeats: 4}},
+            addedNotes: [{id: 'u1', start: 2.0, end: 2.5, pitch: 71, durBeats: 3}],
+        },
+    };
+    const byId = Object.fromEntries(applyScoreEdits(raw).notes.map(n => [n.id, n]));
+    assert.equal(byId['1'].durBeats, undefined, 'its length is its times now');
+    assert.equal(byId['1'].end, 0.9);
+    assert.equal(byId['2'].durBeats, 2, 'a pitch edit keeps the count, in the doubled tempo\'s beats');
+    assert.equal(byId['3'].durBeats, 2, 'a beat count in an edit is not part of the edit format');
+    assert.equal(byId.u1.durBeats, undefined);
 });
 
 test('sampleLeadSheetForPreview builds a 2-system G-major lead sheet', () => {

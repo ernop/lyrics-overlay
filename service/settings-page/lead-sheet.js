@@ -20,6 +20,9 @@ import {buildMidiPlaybackPlan, encodeLeadSheetMidi} from '/shared/score-midi.js'
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 // Lengths in beats the [ / ] keys step through: the lead sheet's eighth grid.
+// Note lengths the editor steps through, in quarter notes (the sheet's
+// unit in every meter): each is a whole number of eighths, so it sits on
+// the grid of simple and compound time alike.
 const DURATION_STEPS = [0.5, 1, 1.5, 2, 3, 4];
 const METER_CHOICES = [[4, 4], [3, 4], [6, 8], [2, 4]];
 
@@ -1483,24 +1486,32 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
         mutateEdits(ed => setNoteOverride(ed, note, {pitch: nextPitch}));
     }
 
+    /** Seconds per quarter note: the sheet's tempo counts quarters in every meter. */
+    function quarterSeconds() {
+        return 60 / leadSheet.bpm;
+    }
+
+    // A note's length is its times: an edit moves them, never a beat count
+    // (the extractor's `durBeats` counts its own beats, a dotted quarter in
+    // compound time, so it would disagree with the sheet's quarters).
     function stepSelectedDuration(dir) {
         const note = selectedRawNote();
         if (!note || !leadSheet)
             return;
-        const spb = 60 / Math.max(30, leadSheet.bpm || 120);
-        const curBeats = Number.isFinite(note.durBeats) ? note.durBeats : Math.max(0.25, (note.end - note.start) / spb);
+        const spq = quarterSeconds();
+        const quarters = (note.end - note.start) / spq;
         let idx = 0;
         let bestErr = Infinity;
         for (let i = 0; i < DURATION_STEPS.length; i++) {
-            const err = Math.abs(DURATION_STEPS[i] - curBeats);
+            const err = Math.abs(DURATION_STEPS[i] - quarters);
             if (err < bestErr) {
                 bestErr = err;
                 idx = i;
             }
         }
-        const nextBeats = DURATION_STEPS[clamp(idx + dir, 0, DURATION_STEPS.length - 1)];
-        const nextEnd = Math.round((note.start + nextBeats * spb) * 1000) / 1000;
-        mutateEdits(ed => setNoteOverride(ed, note, {durBeats: nextBeats, end: nextEnd}));
+        const next = DURATION_STEPS[clamp(idx + dir, 0, DURATION_STEPS.length - 1)];
+        const nextEnd = Math.round((note.start + next * spq) * 1000) / 1000;
+        mutateEdits(ed => setNoteOverride(ed, note, {end: nextEnd}));
     }
 
     function deleteSelectedNote() {
@@ -1524,21 +1535,18 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
         const note = selectedRawNote();
         if (!note || !leadSheet)
             return;
-        const spb = 60 / Math.max(30, leadSheet.bpm || 120);
-        const curBeats = Number.isFinite(note.durBeats) ? note.durBeats : Math.max(0.5, (note.end - note.start) / spb);
-        if (curBeats < 0.5)
+        // Shorter than an eighth, its halves would fall off the grid.
+        if ((note.end - note.start) / quarterSeconds() < 0.5)
             return;
-        const halfBeats = Math.max(0.25, Math.round((curBeats / 2) / 0.25) * 0.25);
         const midTime = Math.round(((note.start + note.end) * 0.5) * 1000) / 1000;
         const newId = `u${Date.now()}`;
         mutateEdits(ed => {
-            setNoteOverride(ed, note, {end: midTime, durBeats: halfBeats});
+            setNoteOverride(ed, note, {end: midTime});
             ed.addedNotes = [...(ed.addedNotes ?? []), {
                 id: newId,
                 start: midTime,
                 end: note.end,
                 pitch: Math.round(note.pitch),
-                durBeats: Math.max(0.25, curBeats - halfBeats),
             }];
         });
     }
@@ -1552,10 +1560,8 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
             return;
         const cur = eff.notes[idx];
         const nxt = eff.notes[idx + 1];
-        const spb = 60 / Math.max(30, leadSheet?.bpm || 120);
-        const combinedBeats = Math.max(0.25, Math.min(8, Math.round(((nxt.end - cur.start) / spb) / 0.25) * 0.25));
         mutateEdits(ed => {
-            setNoteOverride(ed, cur, {end: nxt.end, durBeats: combinedBeats});
+            setNoteOverride(ed, cur, {end: nxt.end});
             if (nxt.added) {
                 ed.addedNotes = (ed.addedNotes ?? []).filter(a => String(a.id) !== String(nxt.id));
             } else {
@@ -1573,12 +1579,12 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
         const m = leadSheet.measures.find(x => x.barNumber === targetBar) ?? leadSheet.measures[0];
         if (!m)
             return;
-        const spb = 60 / Math.max(30, leadSheet.bpm || 120);
+        const spq = quarterSeconds();
         const sel = selectedRawNote();
         const start = sel && sel.start >= m.startTime && sel.start < m.endTime
-            ? Math.min(m.endTime - spb * 0.5, sel.end + 0.02)
+            ? Math.min(m.endTime - spq * 0.5, sel.end + 0.02)
             : m.startTime + 0.02;
-        const end = Math.min(m.endTime, start + spb);
+        const end = Math.min(m.endTime, start + spq);
         const pitch = sel ? Math.round(sel.pitch) : (leadSheet.key ? 60 + leadSheet.key.root : 64);
         const newId = `u${Date.now()}`;
         selectedNoteId = newId;
@@ -1588,7 +1594,6 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
                 start: Math.round(start * 1000) / 1000,
                 end: Math.round(Math.max(start + 0.15, end) * 1000) / 1000,
                 pitch,
-                durBeats: 1,
             }];
         });
     }
@@ -1713,12 +1718,15 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
         addNoteBtn.disabled = !editable || !leadSheet;
 
         if (hasNote && leadSheet) {
-            const item = leadSheet.measures.flatMap(m => m.items).find(it => it.kind === 'note' && it.noteId === String(note.id));
+            const items = leadSheet.measures.flatMap(m => m.items).filter(it => it.kind === 'note' && it.noteId === String(note.id));
+            const item = items[0];
             const label = item ? `${item.noteName} (deg ${item.degree || '\u2014'})` : `MIDI ${Math.round(note.pitch)}`;
             const bar = item ? `Bar ${item.barNumber}` : (selectedBar ? `Bar ${selectedBar}` : '');
-            const spb = 60 / Math.max(30, leadSheet.bpm || 120);
-            const dur = Number.isFinite(note.durBeats) ? note.durBeats : Math.round(((note.end - note.start) / spb) * 4) / 4;
-            noteReadout.textContent = `${bar} \u00b7 ${label} \u00b7 ${dur} beat${dur === 1 ? '' : 's'} \u00b7 Keys: \u2191/\u2193 pitch, [/] length, X split, M merge, Del delete`;
+            // Its written length (all its tied pieces) in the beats the
+            // shown tempo counts: dotted quarters in compound time.
+            const beats = Math.round(items.reduce((sum, it) => sum + it.beats, 0) / leadSheet.beatQuarters * 100) / 100;
+            const length = item ? `${beats} beat${beats === 1 ? '' : 's'}` : 'not on the sheet';
+            noteReadout.textContent = `${bar} \u00b7 ${label} \u00b7 ${length} \u00b7 Keys: \u2191/\u2193 pitch, [/] length, X split, M merge, Del delete`;
         } else if (selectedBar && editable) {
             noteReadout.textContent = `Bar ${selectedBar} selected \u2014 click any note to edit it, click a chord above a bar, or click "+ Add note".`;
         } else if (editable) {
