@@ -830,9 +830,13 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
     let lastActiveItemId = null;
     let lastActiveBar = null;
     let lastFetchedVideo = null;
-    let lastFetchedEditedAt = null;
-    let lastFetchedScoreSig = null;
-    let lastFetchedStatus = null;
+    // Everything the sheet is drawn from, so any replacement redraws it.
+    let lastFetchedSig = null;
+    // Each score request takes a number; an answer older than the newest
+    // request or a save is dropped, never drawn over newer data.
+    let scoreRequestSeq = 0;
+    // A forced redraw whose answer was dropped passes to the next answer drawn.
+    let redrawPending = false;
 
     const titleEl = el('h2', {class: 'modal-title'}, 'Piano Lead Sheet');
     const metaEl = el('span', {class: 'ls-meta'});
@@ -1484,6 +1488,7 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
             updateStatus('');
         };
         saving = true;
+        scoreRequestSeq++;
         updateStatus('Saving\u2026');
         try {
             const res = await call('POST', '/api/score/edit', {
@@ -1491,8 +1496,7 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
                 edits: nextEdits,
             });
             payload = {...payload, score: res.score};
-            lastFetchedEditedAt = res.score.editedAt ?? null;
-            lastFetchedScoreSig = scorePayloadSignature(res.score);
+            lastFetchedSig = scoreViewSignature(payload);
             updateStatus('Saved');
         } catch (error) {
             rollBack(error.message);
@@ -2081,38 +2085,44 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
     async function refreshScore(force = false) {
         if (!open || saving)
             return;
+        if (force)
+            redrawPending = true;
+        const seq = ++scoreRequestSeq;
+        let next;
         try {
-            const next = await call('GET', '/api/score');
-            const nextScoreSig = scorePayloadSignature(next.score);
-            const changed = force
-                || next.videoId !== lastFetchedVideo
-                || next.status !== lastFetchedStatus
-                || (next.score?.editedAt ?? null) !== lastFetchedEditedAt
-                || Boolean(next.score) !== Boolean(payload?.score)
-                || nextScoreSig !== lastFetchedScoreSig
-                || (next.score?.wordsAt ?? null) !== (payload?.score?.wordsAt ?? null)
-                || (next.lyricsLines?.length ?? 0) !== (payload?.lyricsLines?.length ?? 0);
-            if (next.videoId !== lastFetchedVideo) {
-                stopMidiPlayback();
-                wordsRefusal = '';
-                selectedNoteId = null;
-                selectedBar = null;
-                undoStack = [];
-                redoStack = [];
-            }
-            payload = next;
-            lastFetchedVideo = next.videoId;
-            lastFetchedStatus = next.status;
-            lastFetchedEditedAt = next.score?.editedAt ?? null;
-            lastFetchedScoreSig = nextScoreSig;
-            syncWordsBar();
-            if (changed)
-                rebuildAndRender();
-            else
-                syncToolbarState();
+            next = await call('GET', '/api/score');
         } catch {
-            // Transient poll error; handled by main settings poller.
+            // Only the request: the main settings poller shows the service as
+            // unreachable. Drawing errors below must surface, not vanish here.
+            return;
         }
+        if (seq !== scoreRequestSeq || saving)
+            return;
+        const nextSig = scoreViewSignature(next);
+        const changed = redrawPending || nextSig !== lastFetchedSig;
+        redrawPending = false;
+        if (next.videoId !== lastFetchedVideo) {
+            stopMidiPlayback();
+            wordsRefusal = '';
+            selectedNoteId = null;
+            selectedBar = null;
+            undoStack = [];
+            redoStack = [];
+        }
+        payload = next;
+        lastFetchedVideo = next.videoId;
+        lastFetchedSig = nextSig;
+        syncWordsBar();
+        if (changed)
+            rebuildAndRender();
+        else
+            syncToolbarState();
+    }
+
+    // Lyric lines are compared whole: a replacement with the same number of
+    // lines but other words or times must redraw the sheet and its MIDI.
+    function scoreViewSignature(p) {
+        return JSON.stringify([p.videoId ?? null, p.status ?? null, scorePayloadSignature(p.score), p.lyricsLines ?? null]);
     }
 
     function syncUrl() {

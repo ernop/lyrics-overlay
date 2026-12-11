@@ -280,6 +280,8 @@ test('scorePayloadSignature and midiPlaybackPlanSignature detect duration-only a
     const basePayloadSig = scorePayloadSignature(baseRec);
     assert.equal(scorePayloadSignature({...baseRec}), basePayloadSig);
     assert.equal(scorePayloadSignature(null), 'null');
+    // A version-only correction (an older extractor's record re-saved) redraws too.
+    assert.notEqual(scorePayloadSignature({...baseRec, version: 1}), basePayloadSig);
 
     // Duration-only replacement with identical videoId, at, editedAt, wordsAt, notes, chords, beats, downbeats, and edits.
     const longerRec = makeRecord(64, 0, 0.9, 10);

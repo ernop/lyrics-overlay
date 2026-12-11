@@ -247,6 +247,7 @@ export function scorePayloadSignature(score) {
     if (!score)
         return 'null';
     return JSON.stringify({
+        version: score.version ?? null,
         at: score.at ?? null,
         editedAt: score.editedAt ?? null,
         wordsAt: score.wordsAt ?? null,

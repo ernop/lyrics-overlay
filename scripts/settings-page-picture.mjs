@@ -441,6 +441,10 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
         awaitPromise: true,
         expression: `(async () => {
             const bar = document.querySelector('.ls-words-stale');
+            // The service finds the song's lyrics shortly after the sheet first
+            // draws; until then it says the lyrics are gone, so wait for them.
+            for (let i = 0; i < 50 && !(bar && !bar.hidden && bar.textContent.startsWith('The words were timed to other lyrics.')); i++)
+                await new Promise(r => setTimeout(r, 100));
             const before = bar && !bar.hidden ? bar.textContent : '';
             const panelButton = [...document.querySelectorAll('button')].some(b => b.textContent === 'Re-time words' && !b.hidden && !b.closest('.ls-modal'));
             [...bar.querySelectorAll('button')].find(b => b.textContent === 'Re-time words')?.click();
@@ -555,21 +559,25 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
             const origCreateOsc = proto?.createOscillator;
             const origCreateGain = proto?.createGain;
             const baseProto = Object.getPrototypeOf(proto || {});
-            const currentTimeDesc = Object.getOwnPropertyDescriptor(proto || {}, 'currentTime')
-                || Object.getOwnPropertyDescriptor(baseProto || {}, 'currentTime');
-            let liveCtx = null;
+            const ownCurrentTime = Object.getOwnPropertyDescriptor(proto || {}, 'currentTime');
+            const currentTimeDesc = ownCurrentTime || Object.getOwnPropertyDescriptor(baseProto || {}, 'currentTime');
+            // The audio clock is frozen at its first reading and moves only by
+            // virtualOffset, so elapsed real time (a machine with an audio sink,
+            // a slow run) cannot change which notes the checks see.
+            const frozenAt = new WeakMap();
             let virtualOffset = 0;
+            if (proto && currentTimeDesc?.get) {
+                Object.defineProperty(proto, 'currentTime', {
+                    configurable: true,
+                    get() {
+                        if (!frozenAt.has(this))
+                            frozenAt.set(this, currentTimeDesc.get.call(this));
+                        return frozenAt.get(this) + virtualOffset;
+                    },
+                });
+            }
             if (origCreateOsc) {
                 proto.createOscillator = function (...args) {
-                    if (liveCtx !== this) {
-                        liveCtx = this;
-                        if (currentTimeDesc?.get) {
-                            Object.defineProperty(this, 'currentTime', {
-                                configurable: true,
-                                get: () => currentTimeDesc.get.call(this) + virtualOffset,
-                            });
-                        }
-                    }
                     const osc = origCreateOsc.apply(this, args);
                     const rec = {type: osc.type, freqs: [], startTime: null, stopTime: null, immediateStop: false};
                     const origSet = osc.frequency.setValueAtTime.bind(osc.frequency);
@@ -809,12 +817,21 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
                     words: [{word: 'alpha', start: 0.2, end: 0.6}, {word: 'omega', start: 14.0, end: 14.4}],
                     edits: {},
                 });
-                const fixedLyrics = [{time: 0, text: 'alpha omega'}];
+                const servedLyrics = [{time: 0, text: 'alpha omega'}];
+                let slowStaleAnswer = false;
                 window.fetch = async (url, init) => {
                     const res = await realFetch(url, init);
                     if (String(url).endsWith('/api/score')) {
                         const data = await res.json();
-                        return new Response(JSON.stringify({...data, score: fixedScore(), lyricsLines: fixedLyrics}), {
+                        let score = fixedScore();
+                        if (slowStaleAnswer) {
+                            // The answer to an older request (the 2-bar score),
+                            // arriving after the answers to newer polls.
+                            slowStaleAnswer = false;
+                            score = {...score, duration: 10};
+                            await new Promise(r => setTimeout(r, 2500));
+                        }
+                        return new Response(JSON.stringify({...data, score, lyricsLines: servedLyrics}), {
                             status: res.status,
                             headers: {'Content-Type': 'application/json'},
                         });
@@ -832,6 +849,20 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
                 seen.durationOnlyReplaceRestartedAudio = await until(() => hasHz(329.63));
                 seen.oldOscsStoppedOnDurationReplace = batchBeforeDurReplace.length > 0 && batchBeforeDurReplace.every(r => r.immediateStop);
 
+                // An older request's answer arriving after newer ones is dropped,
+                // never drawn over them: the 2-bar score must not show again.
+                let staleShown = false;
+                const metaWatch = new MutationObserver(() => {
+                    if (document.querySelector('.ls-meta')?.textContent?.includes('2 bars'))
+                        staleShown = true;
+                });
+                metaWatch.observe(document.querySelector('.ls-meta'), {childList: true, characterData: true, subtree: true});
+                slowStaleAnswer = true;
+                await until(() => !slowStaleAnswer);
+                await new Promise(r => setTimeout(r, 3200));
+                metaWatch.disconnect();
+                seen.staleAnswerDropped = !staleShown && Boolean(document.querySelector('.ls-meta')?.textContent?.includes('6 bars'));
+
                 if (playBtn?.getAttribute('aria-pressed') === 'true')
                     playBtn.click();
                 if (chordsBtn?.getAttribute('aria-pressed') === 'false')
@@ -847,8 +878,12 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
                     && seen.badExpTargets === 0 && envelopeErrors.length === 0;
             } finally {
                 window.fetch = realFetch;
-                if (liveCtx)
-                    delete liveCtx.currentTime;
+                if (proto && currentTimeDesc?.get) {
+                    if (ownCurrentTime)
+                        Object.defineProperty(proto, 'currentTime', ownCurrentTime);
+                    else
+                        delete proto.currentTime;
+                }
                 if (origCreateOsc && proto)
                     proto.createOscillator = origCreateOsc;
                 if (origCreateGain && proto)
@@ -868,9 +903,10 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
         || !voiceSteps.bottomAudioSoundsVoice2 || !voiceSteps.scoreReplaceUpdatedAudio
         || !voiceSteps.oldOscsStoppedOnReplace || !voiceSteps.durationOnlyReplaceRebuilt
         || !voiceSteps.durationOnlyReplaceRestartedAudio || !voiceSteps.oldOscsStoppedOnDurationReplace
+        || !voiceSteps.staleAnswerDropped
         || !voiceSteps.envelopesMonotonic)
         throw new Error(`the second-voice live MIDI, resumed-chord, Bottom, and replacement checks failed: ${voices.value}`);
-    console.log(`lead-sheet editor: live MIDI verified (${voiceSteps.pianoEnvelopeCount} monotonic envelopes, short resumed chord ${voiceSteps.resumedChordDur?.toFixed(3)} s, live Bottom auto-enable, pitch & duration-only replacements)`);
+    console.log(`lead-sheet editor: live MIDI verified (${voiceSteps.pianoEnvelopeCount} monotonic envelopes, short resumed chord ${voiceSteps.resumedChordDur?.toFixed(3)} s, live Bottom auto-enable, pitch & duration-only replacements, a late older answer dropped)`);
 
     // 9. Accessibility & responsive layout checks (Audit #151/#153): all 10 switches
     // use aria-checked with real names, timing buttons explain direction visibly,

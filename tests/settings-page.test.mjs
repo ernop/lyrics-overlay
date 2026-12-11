@@ -265,6 +265,16 @@ test('settings page switches use aria-checked with accessible labels and timing 
         'lead-sheet.js must schedule spans via schedulePlaybackSpan and detect replacements via midiPlaybackPlanSignature and scorePayloadSignature');
     assert.ok(!leadSheetJs.includes('function scorePayloadSignature('),
         'lead-sheet.js must import scorePayloadSignature from shared/score-midi.js rather than duplicating it');
+    // The page redraws the sheet every second anyway (pollSettings -> render),
+    // so a browser probe cannot see this; the comparison itself is checked.
+    assert.ok(/function scoreViewSignature\(p\) \{\s*return JSON\.stringify\(\[[^\]]*p\.lyricsLines/.test(leadSheetJs),
+        'refreshScore must compare whole lyric lines: a replacement with the same line count but other words must redraw');
+    assert.ok(!leadSheetJs.includes('lyricsLines?.length'),
+        'refreshScore must not compare lyric lines by count alone');
+    assert.ok(/const seq = \+\+scoreRequestSeq;[\s\S]*?if \(seq !== scoreRequestSeq \|\| saving\)/.test(leadSheetJs),
+        'refreshScore must drop an answer older than the newest score request or a save');
+    assert.ok(/if \(force\)\s*redrawPending = true;[\s\S]*?const changed = redrawPending \|\|/.test(leadSheetJs),
+        'a forced refresh whose answer is dropped must still redraw on the next answer');
     assert.ok(!leadSheetJs.includes('(n.end - n.start) / midiSpeed') && !leadSheetJs.includes('(ch.end - ch.start) / midiSpeed'),
         'lead-sheet.js must not use unclipped full note/chord durations when resuming playback');
 });
