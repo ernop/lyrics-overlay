@@ -783,7 +783,10 @@ from scratch when they are not.
   (16 kHz FLAC, about 5 MB a song, under the service's state folder);
   Ernest chose this over re-extracting the melody (about 100 s of GPU) or
   leaving the words stale. A move under a second keeps the words: the
-  aligner looks for each line from a second before its time.
+  aligner looks for each line from a second before its time. An
+  extraction that puts its own lyrics on screen re-times the words to
+  them itself, about 5 s of GPU after a run of about 100 s (2026-12-10,
+  Codex audit 116): a fresh sheet never opens with stale words.
 - **Stored songs are re-extracted in one background batch (owner,
   2026-12-10).** Sheets extracted before the kept lead vocal cannot have
   their words re-timed, so each stored song is extracted again, one at a

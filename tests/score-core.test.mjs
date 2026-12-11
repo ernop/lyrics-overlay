@@ -1103,3 +1103,62 @@ test('at start, kept vocals no saved score names are deleted', async () => {
     h.core.reconcileLeadVocals();
     assert.deepEqual([...h.saved.vocals], [`grace001.${run}`]);
 });
+
+test('an extraction that puts its own lyrics on screen re-times its words to them once, in its own GPU lane', async () => {
+    const retimes = [];
+    let secondLineAt = 17.5;
+    const h = makeHarness({
+        scoreEnabled: false,
+        generateScore: () => ({
+            promise: Promise.resolve({
+                ...structuredClone(SAMPLE_SCORE),
+                heardWords: [{word: 'Amazing', start: 10.1, end: 11.5}],
+                segments: [
+                    {start: 10.0, end: 13.2, text: 'Amazing grace, how sweet the sound', no_speech_prob: 0.01, words: []},
+                    {start: secondLineAt, end: 19.5, text: 'That saved a wretch like me', no_speech_prob: 0.01, words: []},
+                ],
+            }),
+            cancel: () => {},
+        }),
+        retimeWords: args => {
+            let resolve;
+            retimes.push({args, resolve: result => resolve(result)});
+            return {promise: new Promise(r => { resolve = r; }), cancel: () => {}};
+        },
+    });
+    const timing = () => h.core.state().score.wordTiming;
+    h.report(10.5, true);
+    await h.flush();
+    await h.flush();
+    h.core.command({op: 'generateScore', force: true});
+    await h.flush();
+    // Aligned to LRCLIB's lines; the run's own lyrics put the second line 1.5 s later.
+    assert.equal(retimes.length, 1, 'the words are re-timed to the lyrics now on screen');
+    assert.equal(retimes[0].args.backfill, false);
+    assert.equal(retimes[0].args.lyricLines[1].text, 'That saved a wretch like me');
+    assert.ok(Math.abs(retimes[0].args.lyricLines[1].time - 16) >= 1, 'against the lines now shown');
+    assert.equal(timing().state, 'retiming');
+    retimes[0].resolve({ok: true, words: [{word: 'Amazing', start: 10.1, end: 11.5}]});
+    await h.flush();
+    assert.equal(timing().state, 'current');
+
+    // Extracted again in the batch, with the line moved again: that re-time waits in the backfill lane too.
+    secondLineAt = 19;
+    h.report(30, false);
+    h.advance(200_000);
+    h.report(30, false);
+    assert.deepEqual(h.core.command({op: 'reextractStored', videoId: 'grace001'}), {ok: true});
+    await h.flush();
+    assert.equal(retimes.length, 2);
+    assert.equal(retimes[1].args.backfill, true);
+
+    // Extracted once more with the lines unchanged: nothing to re-time.
+    retimes[1].resolve({ok: true, words: []});
+    await h.flush();
+    h.advance(200_000);
+    h.report(30, false);
+    assert.deepEqual(h.core.command({op: 'reextractStored', videoId: 'grace001'}), {ok: true});
+    await h.flush();
+    assert.equal(retimes.length, 2);
+    assert.equal(h.core._wordTiming('grace001', h.saved.scores.get('grace001')).state, 'current');
+});

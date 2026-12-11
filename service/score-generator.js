@@ -340,11 +340,14 @@ export function createWordRetimer({config, projectDir, runtimeDir = null, log}) 
     let runSeq = 0;
     const inputDir = runtimeDir || GLib.build_filenamev([GLib.get_user_runtime_dir(), 'lyrics-overlay']);
 
-    return ({videoId, leadVocalPath, lyricLines, heardWords, onStage}) => {
+    return ({videoId, leadVocalPath, lyricLines, heardWords, backfill = false, onStage}) => {
         const argv = extractorArgv(config, projectDir);
         argv.push('--device', config.device, '--lead-vocal', leadVocalPath);
-        if (config.gpuGate)
-            argv.push('--gpu-gate-json', JSON.stringify({...config.gpuGate, what: 'Lyric word re-timing (MMS_FA)', gb: 3, minutes: 2}));
+        if (config.gpuGate) {
+            const gate = {...config.gpuGate, what: 'Lyric word re-timing (MMS_FA)', gb: 3, minutes: 2};
+            // After a batch re-extraction nobody waits on it either.
+            argv.push('--gpu-gate-json', JSON.stringify(backfill ? {...gate, lane: 'backfill', waitMinutes: 10} : gate));
+        }
         return runExtractor({
             argv,
             input: {lines: lyricLines, heardWords},

@@ -602,10 +602,15 @@ Active when `scoreGenerator` is configured in `settings.json` and either
   synced lyrics the words become `heardWords` at once. A score without
   `alignedLines` predates this and has no `wordTiming`; the command
   refuses it and asks for a new extraction. A new extraction of the song
-  cancels a running re-timing.
+  cancels a running re-timing. An extraction aligns the words to the
+  lyrics on screen when it starts, and then usually puts its own fused or
+  transcribed lyrics there; when that leaves the words stale, the service
+  re-times them once at the end of the run (in the backfill lane after a
+  batch re-extraction), so a fresh sheet's words always belong to the
+  lyrics shown.
 - **Re-extracting stored songs**: `GET /api/stored-scores` lists every
-  stored score (`status`, `at`, `retimable`: has `alignedLines` and
-  `heardWords`, `failure`: the last failed re-extraction) and the video
+  stored score (`status`, `at`, `retimable`: has `alignedLines`,
+  `heardWords` and `leadVocalRun`, `failure`: the last failed re-extraction) and the video
   being extracted. The `reextractStored` command (`videoId`) extracts a
   stored song that need not be playing: forced, at its stored quality,
   in the GPU gate's `backfill` lane with a 10-minute wait for the gate,

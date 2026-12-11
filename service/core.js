@@ -1952,6 +1952,7 @@ export class LyricsCore {
                 activateLyrics: job.activateLyrics,
                 alignedLines,
                 vocalRun: job.vocalRun,
+                backfill: job.backfill,
             });
         };
         let handle;
@@ -1992,7 +1993,7 @@ export class LyricsCore {
         });
     }
 
-    _finishScore(videoId, identity, result, {elapsedMs, quality = 'standard', activateLyrics = false, alignedLines, vocalRun}) {
+    _finishScore(videoId, identity, result, {elapsedMs, quality = 'standard', activateLyrics = false, alignedLines, vocalRun, backfill = false}) {
         const {store, clock, log} = this._deps;
         const now = clock.now();
         if (!result?.ok || !Array.isArray(result.notes) || !result.notes.length) {
@@ -2093,6 +2094,15 @@ export class LyricsCore {
             }
         }
 
+        // The words were aligned to the lyrics on screen when the run began,
+        // and the run may have put its own there: then they are aligned
+        // again, once, to the lines now shown (docs/architecture.md).
+        let retimeNote = '';
+        if (this._wordTiming(videoId, record)?.state === 'stale') {
+            const answer = this._retimeWords(videoId, {backfill});
+            retimeNote = answer.ok ? ', words re-timed to the lyrics now shown' : `, words left stale (${answer.error})`;
+        }
+
         const voiceNote = voiceCount >= 2 ? `, ${voiceCount} voices` : '';
         const alignment = result.lyricAlignment;
         const harmonyNote = Array.isArray(result.harmonyErrors) && result.harmonyErrors.length
@@ -2104,7 +2114,7 @@ export class LyricsCore {
         const alignNote = alignment
             ? `, words aligned in ${alignment.aligned} of ${alignment.lines} lyric lines${Object.entries(alignment.unaligned ?? {}).map(([why, n]) => `, ${n} not (${why})`).join('')}`
             : '';
-        log(`score ${videoId}: ready (${record.quality}), ${record.notes.length} notes${voiceNote}, ${record.chords.length} chords, ${record.bpm} BPM${lyricNote}${alignNote}${harmonyNote}${karaokeNote}, ${elapsedMs} ms`);
+        log(`score ${videoId}: ready (${record.quality}), ${record.notes.length} notes${voiceNote}, ${record.chords.length} chords, ${record.bpm} BPM${lyricNote}${alignNote}${harmonyNote}${karaokeNote}${retimeNote}, ${elapsedMs} ms`);
         this._refresh();
     }
 
@@ -2192,7 +2202,7 @@ export class LyricsCore {
         active.handle.cancel();
     }
 
-    _retimeWords(videoId) {
+    _retimeWords(videoId, {backfill = false} = {}) {
         if (!videoId)
             return {ok: false, code: 'no_active_video', error: 'No active video'};
         if (!isValidVideoId(videoId))
@@ -2231,6 +2241,7 @@ export class LyricsCore {
                 leadVocalPath: this._deps.store.leadVocalPath(videoId, score.leadVocalRun),
                 lyricLines: lines,
                 heardWords: score.heardWords,
+                backfill,
                 onStage: () => {},
             });
         } catch (error) {
