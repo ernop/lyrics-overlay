@@ -396,8 +396,10 @@ export function validateLeadSheet(raw) {
         validateItem: (tempo, path) => {
             object(tempo, path, ['bar', 'quarterNotesPerMinute']);
             finite(tempo.quarterNotesPerMinute, `${path}.quarterNotesPerMinute`, 20);
-            if (tempo.quarterNotesPerMinute > 400)
-                fail(`${path}.quarterNotesPerMinute`, 'must be at most 400');
+            // The fastest a produced sheet gets: 154 beats a minute (the
+            // extractor's top) on dotted quarters, doubled by the 2x edit, is 462.
+            if (tempo.quarterNotesPerMinute > 480)
+                fail(`${path}.quarterNotesPerMinute`, 'must be at most 480');
         },
     });
     validateChanges(sheet.sections, 'sections', barRange, {

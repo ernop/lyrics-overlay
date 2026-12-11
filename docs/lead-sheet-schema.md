@@ -88,7 +88,10 @@ Top level (no other fields are accepted):
 - `keys`: `[{bar, root, type}]`, `root` a pitch class 0–11 (C = 0),
   `type` `"major" | "minor"`; the same `{root, type}` shape the analysis
   record and `service/song-key.js` use.
-- `tempos`: `[{bar, quarterNotesPerMinute}]`, 20–400.
+- `tempos`: `[{bar, quarterNotesPerMinute}]`, 20–480. The top covers the
+  fastest produced sheet: 154 beats a minute (the extractor's top) on
+  dotted quarters in compound time, doubled by the sheet editor's 2×
+  tempo, is 462.
 - `sections`: `[{bar, label}]`, for example `"Verse 1"`; may be empty.
 - `chords`: `[{bar, tick, root, quality, bass}]`, one per position.
   `root` and `bass` are pitch classes (`bass` `null` unless a slash chord);

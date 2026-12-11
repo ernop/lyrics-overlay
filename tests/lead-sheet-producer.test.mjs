@@ -281,3 +281,16 @@ test('records and options it cannot use are refused loudly', () => {
     assert.throws(() => produceLeadSheet(record(), options({scaleSnap: 'loose'})), /scale snap "loose"/u);
     assert.throws(() => produceLeadSheet(record(), options({lyricLines: undefined})), /lyric lines must be a list/u);
 });
+
+// The extractor reads at most 154 beats a minute; on eighth triplets a beat
+// is a dotted quarter, and the sheet editor's 2x tempo doubles it: 462
+// quarters a minute must still be a valid sheet (Codex audit #80).
+test('the fastest tempo the extractor and the 2x edit can give is still a valid sheet', () => {
+    const notes = [0, 1 / 3, 2 / 3, 1, 4 / 3, 5 / 3].map((b, i) => ({
+        id: i + 1, start: 1.0 + b * 0.5, end: 1.0 + b * 0.5 + 0.15, pitch: 67, beat: b, durBeats: 1 / 3, bar: 1,
+    }));
+    const base = record();
+    const downbeats = base.beats.filter((_, i) => i >= 2 && (i - 2) % 4 === 0);
+    const {sheet} = produceLeadSheet({...base, bpm: 154 * 2, meter: [4, 4], downbeats, notes, words: []}, options({lyricLines: []}));
+    assert.deepEqual([sheet.meters[0].numerator, sheet.tempos[0].quarterNotesPerMinute], [12, 462]);
+});
