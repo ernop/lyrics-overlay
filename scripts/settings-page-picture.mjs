@@ -1189,6 +1189,11 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
                 await post({'text-border-1-width': 0.15});
                 seen.missedReleaseEnds = await until(() => readout().startsWith('15%') && thumbAgrees());
 
+                press();
+                window.dispatchEvent(new Event('blur'));
+                await post({'text-border-1-width': 0.12});
+                seen.blurEnds = await until(() => readout().startsWith('12%') && thumbAgrees());
+
                 press({button: 2, buttons: 2});
                 await post({'text-border-1-width': 0.1});
                 seen.rightPressHoldsNothing = await until(() => readout().startsWith('10%'));
@@ -1343,7 +1348,8 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
         };
         probe.afterPolls = async n => {
             const from = probe.polls;
-            await probe.until(() => probe.polls >= from + n);
+            if (!(await probe.until(() => probe.polls >= from + n)))
+                throw new Error('the page did not poll its settings ' + n + ' times in 4 s');
             await new Promise(r => setTimeout(r, 50));
         };
         probe.saved = async () => (await (await realFetch('/api/settings')).json()).values;
@@ -1415,6 +1421,33 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
             seen.fewerRingsCancelsDrag = p.posts === 0 && values['text-border-2-width'] === want && values['text-border-3-width'] === 0.3;
             seen.thumbOnRing2Again = p.thumbAgrees();
             p.pointer('pointerup', document.body);
+
+            // The same ring index under another border: Glow's ring 2 is the Halo.
+            const choose = async name => {
+                const before = p.posts;
+                [...borderCell.querySelectorAll('button')].find(b => b.textContent === name).click();
+                await p.until(() => p.posts > before);
+                await new Promise(r => setTimeout(r, 300));
+            };
+            p.chips()[1].click();
+            p.pointer('pointerdown', p.width);
+            await choose('Glow');
+            seen.glow = p.chips()[1]?.textContent.includes('Halo') && p.chips()[1].getAttribute('aria-pressed') === 'true';
+            p.posts = 0;
+            p.move('950');
+            await p.afterPolls(2);
+            seen.glowCancelsDrag = p.posts === 0 && (await p.saved())['text-border-2-width'] === want;
+            seen.thumbOnHalo = p.thumbAgrees();
+            p.pointer('pointerup', document.body);
+
+            p.pointer('pointerdown', p.width);
+            await choose('None');
+            seen.noneHides = p.cellOf.hidden;
+            p.posts = 0;
+            p.move('950');
+            await p.afterPolls(2);
+            seen.noneCancelsDrag = p.posts === 0 && (await p.saved())['text-border-2-width'] === want;
+            p.pointer('pointerup', document.body);
             return JSON.stringify(seen);
         })()`)));
     } finally {
@@ -1432,8 +1465,8 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
     }
     delete ringSeen.pos;
     if (Object.values(ringSeen).some(v => v !== true))
-        throw new Error(`a ring chosen on this page mid-drag did not cancel the drag, or arrow keys did not edit the ring shown: ${JSON.stringify(ringSeen)}`);
-    console.log('settings page: a ring chosen on this page mid-drag cancels the drag; real arrow keys then edit the ring shown');
+        throw new Error(`a ring or border chosen on this page mid-drag did not cancel the drag, or arrow keys did not edit the ring shown: ${JSON.stringify(ringSeen)}`);
+    console.log('settings page: a ring chip, Double, Glow or None chosen on this page mid-drag cancels the drag; real arrow keys then edit the ring shown');
 
     // 11. Screen-map drags with a real mouse (WebDriver input actions, so
     // pointer capture is real), on the score box placed where nothing else
@@ -1448,8 +1481,8 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
     const mapEval = async expression => (await session.send('script.evaluate', {target: {context}, awaitPromise: true, expression})).result.value;
     const mapBefore = JSON.parse(await mapEval(`(async () => {
         const values = (await (await fetch('/api/settings')).json()).values;
-        return JSON.stringify({'score-enabled': values['score-enabled'], 'score-box': values['score-box'],
-            'score-bars-per-system': values['score-bars-per-system']});
+        return JSON.stringify(Object.fromEntries(['score-enabled', 'score-box', 'score-bars-per-system',
+            'pitch-enabled', 'pitch-dock', 'pitch-box', 'pitch-docked-height'].map(key => [key, values[key]])));
     })()`));
     const mapAt = JSON.parse(await mapEval(`(async () => {
         [...document.querySelectorAll('#stage .stage-bar button')].find(b => b.textContent.trim() === 'Screen map').click();
@@ -1472,7 +1505,8 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
         };
         probe.afterPolls = async n => {
             const from = probe.polls;
-            await probe.until(() => probe.polls >= from + n);
+            if (!(await probe.until(() => probe.polls >= from + n)))
+                throw new Error('the page did not poll its settings ' + n + ' times in 4 s');
             await new Promise(r => setTimeout(r, 50));
         };
         probe.saved = async () => (await (await probe.realFetch('/api/settings')).json()).values;
@@ -1571,6 +1605,47 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
         mapSeen.turnedOffWritesNothing = await mapEval(writesSince) === 0;
         mapSeen.turnedOffReleasesHold = await mapEval(barsShowElsewhere(8));
         await mouse([{type: 'pointerUp', button: 0}]);
+
+        // (c) A pitch-panel resize writes a size for the dock it started
+        // in; the dock changed on the page mid-resize ends it.
+        const edge = JSON.parse(await mapEval(`(async () => {
+            const p = window.__probeMap;
+            await p.post({'pitch-enabled': true, 'pitch-dock': 'separate', 'pitch-box': {cx: 0.75, cy: 0.25, width: 0.2, height: 0.25}});
+            const rect = p.canvas.getBoundingClientRect();
+            const at = {x: Math.round(rect.left + 0.85 * rect.width) - 1, y: Math.round(rect.top + 0.25 * rect.height)};
+            const found = await p.until(() => {
+                p.canvas.dispatchEvent(new PointerEvent('pointermove', {bubbles: true, clientX: at.x, clientY: at.y}));
+                return p.canvas.style.cursor === 'ew-resize';
+            });
+            if (!found || document.elementFromPoint(at.x, at.y) !== p.canvas)
+                throw new Error('the right edge of the separate pitch panel is not where a real pointer reaches it');
+            p.posts = 0;
+            return JSON.stringify(at);
+        })()`));
+        await mouse([
+            {type: 'pointerMove', x: edge.x, y: edge.y},
+            {type: 'pointerDown', button: 0},
+            {type: 'pointerMove', x: edge.x + 12, y: edge.y, duration: 50},
+        ]);
+        mapSeen.resizeWrites = await mapEval(writesSince) > 0;
+        await mapEval(`(async () => {
+            const p = window.__probeMap;
+            const placement = [...document.querySelectorAll('#pitch .cell')].find(c => c.querySelector('.label')?.textContent === 'Placement');
+            [...placement.querySelectorAll('button')].find(b => b.textContent === 'Below').click();
+            await p.until(() => p.posts > 0);
+            await p.afterPolls(2);
+            p.posts = 0;
+            return true;
+        })()`);
+        await mouse([{type: 'pointerMove', x: edge.x + 30, y: edge.y + 5, duration: 50}]);
+        mapSeen.dockChangeEndsResize = await mapEval(writesSince) === 0;
+        mapSeen.dockChangeReleasesHold = await mapEval(`(async () => {
+            const p = window.__probeMap;
+            await p.post({'pitch-docked-height': 0.3});
+            const docked = [...document.querySelectorAll('input[type="range"]')].find(i => i.getAttribute('aria-label') === 'Docked height');
+            return p.until(() => docked.closest('.cell-slider').querySelector('.value').textContent === '30%');
+        })()`);
+        await mouse([{type: 'pointerUp', button: 0}]);
     } finally {
         await session.send('input.releaseActions', {context});
         await mapEval(`(async () => {
@@ -1586,7 +1661,7 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
     })()`) === JSON.stringify(mapBefore);
     if (Object.values(mapSeen).some(v => v !== true))
         throw new Error(`a screen-map drag was ended by another pointer, outlived its capture or its box, or kept its hold: ${JSON.stringify({...mapSeen, at: mapAt})}`);
-    console.log(`settings page: real-mouse screen-map drags (${mapAt.stage} map) keep their pointer, end when capture is lost or the box is turned off, and let go of their hold`);
+    console.log(`settings page: real-mouse screen-map drags (${mapAt.stage} map) keep their pointer, end when capture is lost, the box is turned off or a resized panel's dock changes, and let go of their hold`);
 
     await session.send('session.end', {});
     session.close();

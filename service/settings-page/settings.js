@@ -1037,12 +1037,15 @@ function borderCells() {
     // The slider edits the ring it shows. A drag also holds the ring count,
     // so another page or the desktop choosing fewer rings (or None) cannot
     // swap the ring under the pointer: the change shows once it is let go.
-    // A ring chosen on this page mid-drag (a second finger on a chip or on
-    // fewer rings) cancels the drag: the rest of it moves nothing.
+    // A ring or border chosen on this page mid-drag (a second finger on a
+    // chip, fewer rings, or Glow, whose ring 2 is the Halo) cancels the
+    // drag: the rest of it moves nothing.
     let dragRing = -1;
+    let dragBorder = '';
     let shownPos = 0;
     const widthDrag = holdWhileDragged(widthInput, () => {
         dragRing = activeIdx;
+        dragBorder = model.values['text-border'] ?? 'triple';
         return ['text-border', `text-border-${activeIdx + 1}-width`];
     });
     widthInput.addEventListener('input', () => {
@@ -1101,7 +1104,7 @@ function borderCells() {
         const hidden = count === 0;
         if (!hidden && activeIdx >= count)
             activeIdx = count - 1;
-        if (widthDrag.active && (hidden || activeIdx !== dragRing))
+        if (widthDrag.active && (border !== dragBorder || activeIdx !== dragRing))
             widthDrag.cancel();
         cloudBtn.hidden = hidden;
         chipsCell.hidden = hidden;

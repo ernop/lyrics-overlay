@@ -695,11 +695,22 @@ export class ScreenPlacementMap {
         this._sampleText = sampleText || 'Amazing grace';
         this._stage.style.aspectRatio = `${monitor.width} / ${monitor.height}`;
         this._stage.style.setProperty('--map-aspect', String(monitor.width / Math.max(1, monitor.height)));
-        // A box turned off mid-drag (here or elsewhere) ends its drag, so
-        // the rest of the gesture cannot move a box no longer drawn.
-        if (this._drag && !this._boxes()[this._drag.target])
+        if (this._drag && this._dragContext(this._drag.target, this._drag.zone) !== this._drag.context)
             this._endDrag();
         this._paint();
+    }
+
+    // What a drag's arithmetic takes from its start: the monitor's size (its
+    // pixel coordinates), its box being drawn at all, and for a pitch resize
+    // the dock it writes a size for. If any of these changes mid-drag (here
+    // or elsewhere), the drag ends rather than mixing old and new.
+    _dragContext(target, zone) {
+        return JSON.stringify([
+            this._monitor.width,
+            this._monitor.height,
+            Boolean(this._boxes()[target]),
+            target === 'pitch' && zone !== 'move' ? this._values['pitch-dock'] : null,
+        ]);
     }
 
     _area() {
@@ -795,6 +806,7 @@ export class ScreenPlacementMap {
         this._onHold(heldKeys, true);
         this._drag = {
             ...hit,
+            context: this._dragContext(hit.target, hit.zone),
             pointerId: event.pointerId,
             press: point,
             start,
