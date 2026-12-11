@@ -817,7 +817,7 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
                     words: [{word: 'alpha', start: 0.2, end: 0.6}, {word: 'omega', start: 14.0, end: 14.4}],
                     edits: {},
                 });
-                const servedLyrics = [{time: 0, text: 'alpha omega'}];
+                let servedLyrics = [{time: 0, text: 'alpha omega'}];
                 let slowStaleAnswer = false;
                 window.fetch = async (url, init) => {
                     const res = await realFetch(url, init);
@@ -848,6 +848,12 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
                 seen.durationOnlyReplaceRebuilt = await until(() => document.querySelector('.ls-meta')?.textContent?.includes('6 bars'));
                 seen.durationOnlyReplaceRestartedAudio = await until(() => hasHz(329.63));
                 seen.oldOscsStoppedOnDurationReplace = batchBeforeDurReplace.length > 0 && batchBeforeDurReplace.every(r => r.immediateStop);
+
+                // Lyrics replaced by other words with the same number of lines
+                // redraw the sheet (no timer redraws it behind this check).
+                const paperText = () => document.querySelector('.ls-paper')?.textContent ?? '';
+                servedLyrics = [{time: 0, text: 'gamma omega'}];
+                seen.sameCountLyricsRedrawn = await until(() => paperText().includes('gamma'));
 
                 // An older request's answer arriving after newer ones is dropped,
                 // never drawn over them: the 2-bar score must not show again.
@@ -903,10 +909,49 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
         || !voiceSteps.bottomAudioSoundsVoice2 || !voiceSteps.scoreReplaceUpdatedAudio
         || !voiceSteps.oldOscsStoppedOnReplace || !voiceSteps.durationOnlyReplaceRebuilt
         || !voiceSteps.durationOnlyReplaceRestartedAudio || !voiceSteps.oldOscsStoppedOnDurationReplace
-        || !voiceSteps.staleAnswerDropped
+        || !voiceSteps.sameCountLyricsRedrawn || !voiceSteps.staleAnswerDropped
         || !voiceSteps.envelopesMonotonic)
         throw new Error(`the second-voice live MIDI, resumed-chord, Bottom, and replacement checks failed: ${voices.value}`);
-    console.log(`lead-sheet editor: live MIDI verified (${voiceSteps.pianoEnvelopeCount} monotonic envelopes, short resumed chord ${voiceSteps.resumedChordDur?.toFixed(3)} s, live Bottom auto-enable, pitch & duration-only replacements, a late older answer dropped)`);
+    console.log(`lead-sheet editor: live MIDI verified (${voiceSteps.pianoEnvelopeCount} monotonic envelopes, short resumed chord ${voiceSteps.resumedChordDur?.toFixed(3)} s, live Bottom auto-enable, pitch, duration-only and same-count lyric replacements, a late older answer dropped)`);
+
+    // 8b. The sheet is drawn only when what it is drawn from changes. With the
+    // video playing (the overlay line moves on) and the settings polled every
+    // second, an unchanged sheet stays as drawn; a narrower window reflows it.
+    const {result: idleRes} = await session.send('script.evaluate', {
+        target: {context},
+        awaitPromise: true,
+        expression: `(async () => {
+            const wrap = document.querySelector('.ls-systems-wrap');
+            for (let i = 0; i < 80 && !document.querySelector('.ls-meta')?.textContent?.includes('480 notes'); i++)
+                await new Promise(r => setTimeout(r, 50));
+            await new Promise(r => setTimeout(r, 600));
+            let redraws = 0;
+            const watch = new MutationObserver(() => redraws++);
+            watch.observe(wrap, {childList: true});
+            await new Promise(r => setTimeout(r, 3500));
+            watch.disconnect();
+            // The sheet's drawn width is the viewBox's third number.
+            return JSON.stringify({redraws, width: Number(wrap.querySelector('.ls-system-svg')?.getAttribute('viewBox')?.split(' ')[2])});
+        })()`,
+    });
+    const idle = JSON.parse(idleRes.value);
+    if (idle.redraws !== 0)
+        throw new Error(`the lead sheet was redrawn ${idle.redraws} times in 3.5 s with nothing changed`);
+    await session.send('browsingContext.setViewport', {context, viewport: {width: 700, height: 880}});
+    const {result: reflowRes} = await session.send('script.evaluate', {
+        target: {context},
+        awaitPromise: true,
+        expression: `(async () => {
+            const width = () => Number(document.querySelector('.ls-systems-wrap .ls-system-svg')?.getAttribute('viewBox')?.split(' ')[2]);
+            for (let i = 0; i < 40 && width() === ${idle.width}; i++)
+                await new Promise(r => setTimeout(r, 50));
+            return JSON.stringify({width: width()});
+        })()`,
+    });
+    const reflow = JSON.parse(reflowRes.value);
+    if (!(reflow.width < idle.width))
+        throw new Error(`a narrower window did not reflow the lead sheet: ${idle.width} px before, ${reflow.width} px after`);
+    console.log(`lead-sheet editor: not redrawn while nothing changes; a narrower window reflows it (${idle.width} -> ${reflow.width} px)`);
 
     // 9. Accessibility & responsive layout checks (Audit #151/#153): all 10 switches
     // use aria-checked with real names, timing buttons explain direction visibly,

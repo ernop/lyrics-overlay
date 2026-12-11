@@ -306,6 +306,15 @@ the service writes GSettings, and the shell redraws the line or the panel
 as the key changes. Changes made on the desktop (Ctrl+wheel, drags) go to
 GSettings too, and the page shows them at its next poll (each second).
 
+The page's views run only when a setting's value changes (`absorb`
+compares each polled value), never on the poll's timer: they rebuild whole
+parts of the page, the lead sheet and the font list among them. The
+previews also follow the playing line and the song's key, so the state
+poll redraws only the previews when either changes. The lead-sheet modal
+redraws when its settings, its score (`refreshScore`) or the paper's width
+(a `ResizeObserver`) change; the settings-page probe checks that an
+unchanged sheet is not redrawn while the video plays.
+
 ## Pitch capture and the song's key
 
 - **The sung pitch** (`service/pitch-capture.js`) runs while the shell

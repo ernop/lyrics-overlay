@@ -172,7 +172,7 @@ function rubyForPreview(text) {
             if (answer?.status)
                 model.furigana = answer.status;
             model.furiganaCache.set(text, Array.isArray(answer?.segments) ? answer.segments : null);
-            render();
+            renderPreviews();
         }).catch(() => {
             // Keep preview rendering without furigana; pollState reports service errors.
         }).finally(() => {
@@ -182,11 +182,19 @@ function rubyForPreview(text) {
     return null;
 }
 
+// Runs the views when a setting changes; never on a timer, since the views
+// rebuild whole parts of the page (the lead sheet, the font list).
 function render() {
     if (!model.values)
         return;
     for (const view of model.views)
         view(model.values);
+    renderPreviews();
+}
+
+// The previews also show the playing line and the song's key, which change
+// without any setting changing.
+function renderPreviews() {
     const monitor = activeMonitor('box-monitor');
     const text = activeSampleText();
     const ruby = rubyForPreview(text);
@@ -197,11 +205,19 @@ function render() {
 }
 
 function absorb(values) {
+    let changed = false;
     for (const [key, value] of Object.entries(values)) {
-        if (!model.pending.has(key) && !model.held.has(key))
+        if (model.pending.has(key) || model.held.has(key))
+            continue;
+        // Values are plain JSON (numbers, strings, the box object).
+        if (JSON.stringify(model.values[key]) !== JSON.stringify(value)) {
             model.values[key] = value;
+            changed = true;
+        }
     }
-    render();
+    // pollSettings brings the same values every second.
+    if (changed)
+        render();
 }
 
 function setMany(changes) {
@@ -264,6 +280,7 @@ async function pollSettings() {
 async function pollState() {
     try {
         const answer = await call('GET', '/api/state');
+        const keyChanged = JSON.stringify(answer.state?.key ?? null) !== JSON.stringify(model.state?.key ?? null);
         model.state = answer.state;
         model.addon = answer.addon;
         if (answer.furigana)
@@ -275,8 +292,8 @@ async function pollState() {
         model.line = nextLine;
         for (const fn of model.stateViews)
             fn(model.state, model.addon, model.line);
-        if (lineChanged)
-            render();
+        if (lineChanged || keyChanged)
+            renderPreviews();
         showConnectionBanner('');
     } catch (error) {
         showConnectionBanner(`Could not reach the service: ${error.message}`);

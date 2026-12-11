@@ -837,6 +837,9 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
     let scoreRequestSeq = 0;
     // A forced redraw whose answer was dropped passes to the next answer drawn.
     let redrawPending = false;
+    // The settings and paper width the sheet was last drawn with.
+    let drawnValues = null;
+    let drawnWidth = 0;
 
     const titleEl = el('h2', {class: 'modal-title'}, 'Piano Lead Sheet');
     const metaEl = el('span', {class: 'ls-meta'});
@@ -1815,6 +1818,8 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
 
     function rebuildAndRender() {
         const vals = model.values ?? {};
+        drawnValues = JSON.stringify(vals);
+        drawnWidth = paper.clientWidth;
         const svgW = Math.max(540, Math.min(1380, Math.round(paper.clientWidth - 36) || 1080));
         const settingBars = vals['score-bars-per-system'] ?? 0;
         const barsPerSystem = settingBars > 0
@@ -2224,10 +2229,16 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
         if (open)
             refreshScore(false);
     });
-    view(() => {
-        if (open)
+    // The sheet is redrawn only when what it is drawn from changes: the
+    // settings (here), the score (refreshScore) or the paper's width (below).
+    view(vals => {
+        if (open && JSON.stringify(vals) !== drawnValues)
             rebuildAndRender();
     });
+    new ResizeObserver(() => {
+        if (open && paper.clientWidth !== drawnWidth)
+            rebuildAndRender();
+    }).observe(paper);
 
     const controller = {open: openModal, close, isOpen: () => open};
     model.scoreModal = controller;
