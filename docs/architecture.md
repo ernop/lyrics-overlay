@@ -327,9 +327,16 @@ another finger, or a poll's value for a key it does not hold) or, for
 the map, when the monitor's size changes. Listing what each drag depends
 on kept missing cases (font size, the lyric's anchor, a manual dock).
 Nothing changes settings on its own while idle, so drags are not cut
-short in normal use. Reset buttons (`resetKeys`) end drags holding the
-keys they reset first, since the reset's answer comes back through
-`absorb`, which skips held keys. A view that ends a drag redraws; `render` runs that redraw
+short in normal use. The map measures the lyric box with the line shown
+when a drag began; the playing line moving on shows once it ends.
+
+Writes reach the service in the order they were made. `flush` sends one
+batch at a time; a reset (`resetKeys`) shows the default at once and
+waits in `pending` as `RESET`, so it replaces a value still waiting for
+that key and goes after the write in flight (and, as a setting changed
+under them, ends drags on those keys). A settings poll asked before a
+write was sent and answered after it is dropped (`writesSent`): it
+would put back the value just written, and end a drag started since. A view that ends a drag redraws; `render` runs that redraw
 after the current one rather than inside it. The lead-sheet modal redraws when
 its settings, what it shows from `/api/score` (title, progress message,
 score, lyric lines) or the paper's width (a `ResizeObserver`) change.
@@ -368,7 +375,12 @@ drag before the button comes up, writing nothing more; a separate pitch
 panel's resize ends when Below is chosen on the page mid-resize, and its
 hold goes; a pitch-panel move keeps writing across moves, and Below
 chosen mid-move ends it without Separate written back; a lyric drag ends
-when the font size is raised on the page mid-drag. Waits for the page's settings polls fail the probe if no
+when the font size is raised on the page mid-drag. Races, made with a
+page fetch that holds back writes or answers a poll late: a reset made
+while a write is in flight and another waits ends at the default; a
+poll answered after a write neither puts the old value back nor ends a
+drag on another slider. Not covered: the playing line changing
+mid-drag (it changes only what the map draws). Waits for the page's settings polls fail the probe if no
 poll comes. Not covered: a second real touch on the map, since synthetic
 pointers cannot take capture, and a monitor change mid-drag (the probe's
 service has one monitor). Page-script exceptions fail the probe, and a test keeps its

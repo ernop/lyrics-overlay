@@ -684,6 +684,7 @@ export class ScreenPlacementMap {
         this._values = null;
         this._monitor = {width: 1920, height: 1080};
         this._sampleText = 'Amazing grace';
+        this._liveSampleText = this._sampleText;
         this._drag = null;
         this._hover = null;
         this._guides = {x: [], y: []};
@@ -710,7 +711,11 @@ export class ScreenPlacementMap {
     update(values, monitor, sampleText) {
         this._values = values;
         this._monitor = monitor;
-        this._sampleText = sampleText || 'Amazing grace';
+        // A drag measures the lyric box with the line shown when it began;
+        // the playing line moving on mid-drag shows once it ends.
+        this._liveSampleText = sampleText || 'Amazing grace';
+        if (!this._drag)
+            this._sampleText = this._liveSampleText;
         this._stage.style.aspectRatio = `${monitor.width} / ${monitor.height}`;
         this._stage.style.setProperty('--map-aspect', String(monitor.width / Math.max(1, monitor.height)));
         // A drag's arithmetic is taken at its start, in the monitor's pixels:
@@ -720,13 +725,6 @@ export class ScreenPlacementMap {
             || monitor.width !== this._drag.monitorSize[0] || monitor.height !== this._drag.monitorSize[1]))
             this._endDrag();
         this._paint();
-    }
-
-    endDragOn(keys) {
-        if (this._drag?.heldKeys.some(key => keys.includes(key))) {
-            this._endDrag();
-            this._paint();
-        }
     }
 
     _write(changes) {
@@ -960,6 +958,7 @@ export class ScreenPlacementMap {
         // comes to _onUp and must find the drag already over.
         const {heldKeys, pointerId} = this._drag;
         this._drag = null;
+        this._sampleText = this._liveSampleText;
         if (this._canvas.hasPointerCapture(pointerId))
             this._canvas.releasePointerCapture(pointerId);
         this._guides = {x: [], y: []};

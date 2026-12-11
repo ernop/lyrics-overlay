@@ -52,6 +52,8 @@ const model = {
     furiganaPending: new Set(),
     pending: new Map(),
     sending: false,
+    // Counts writes sent, so a poll asked before one can tell its answer is older.
+    writesSent: 0,
     // key -> how many drags hold it (the map and a slider can share a key).
     held: new Map(),
     views: [],
@@ -277,7 +279,6 @@ function holdWhileDragged(input, keys) {
         active: false,
         cancelled: false,
         snapshot: null,
-        held: [],
         cancel: () => {},
         set: (key, value) => {
             if (gesture.active)
@@ -293,7 +294,6 @@ function holdWhileDragged(input, keys) {
         gesture.cancelled = false;
         gesture.snapshot = new DragSnapshot(model.values);
         const held = keys();
-        gesture.held = held;
         hold(held);
         gesture.cancel = () => {
             if (!gesture.active || gesture.cancelled)
@@ -338,14 +338,26 @@ function set(key, value) {
     setMany({[key]: value});
 }
 
+// A key reset on this page waits in `pending` as RESET, so a reset and the
+// writes around it reach the service in the order they were made.
+const RESET = Symbol('reset');
+
 async function flush() {
     if (model.sending || !model.pending.size)
         return;
-    const changes = Object.fromEntries(model.pending);
+    const queued = [...model.pending];
     model.pending.clear();
+    const changes = Object.fromEntries(queued.filter(([, value]) => value !== RESET));
+    const resets = queued.filter(([, value]) => value === RESET).map(([key]) => key);
     model.sending = true;
+    model.writesSent++;
     try {
-        absorb((await call('POST', '/api/settings', {changes})).values);
+        let answer;
+        if (Object.keys(changes).length)
+            answer = await call('POST', '/api/settings', {changes});
+        if (resets.length)
+            answer = await call('POST', '/api/settings/reset', {keys: resets});
+        absorb(answer.values);
         showBanner('');
     } catch (error) {
         showBanner(`Not saved: ${error.message}`);
@@ -355,16 +367,16 @@ async function flush() {
     flush();
 }
 
-// A reset is a choice made on this page, but its answer comes back through
-// absorb, which skips held keys: drags holding those keys end first, or they
-// would go on writing over the reset.
+// A reset shows the default at once and is queued like any write: it
+// replaces a value still waiting for the same key, goes after the write in
+// flight, and (a setting changed under them) ends drags on those keys.
 function resetKeys(keys) {
-    for (const gesture of sliderGestures) {
-        if (gesture.active && gesture.held.some(key => keys.includes(key)))
-            gesture.cancel();
+    for (const key of keys) {
+        model.values[key] = structuredClone(model.schema[key].default);
+        model.pending.set(key, RESET);
     }
-    model.placementMap?.endDragOn(keys);
-    return post('/api/settings/reset', {keys});
+    render();
+    flush();
 }
 
 async function post(path, body) {
@@ -387,11 +399,19 @@ const command = body => post('/api/command', body);
 async function pollSettings() {
     if (model.sending || model.pending.size)
         return;
+    const writesSent = model.writesSent;
+    let answer;
     try {
-        absorb((await call('GET', '/api/settings')).values);
+        answer = await call('GET', '/api/settings');
     } catch {
         // pollState reports a stopped service.
+        return;
     }
+    // A write sent while this poll was out makes its answer older than the
+    // page: it would put back the value just written (and so end a drag).
+    if (model.writesSent !== writesSent || model.sending || model.pending.size)
+        return;
+    absorb(answer.values);
 }
 
 async function pollState() {

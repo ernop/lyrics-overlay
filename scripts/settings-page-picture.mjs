@@ -1335,12 +1335,26 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
         lyricsClose.click();
         const width = [...document.querySelectorAll('input[type="range"]')].find(i => i.getAttribute('aria-label') === 'Ring width');
         const realFetch = window.fetch;
-        const probe = {realFetch, posts: 0, polls: 0, width, cellOf: width.closest('.cell-slider')};
+        const probe = {realFetch, posts: 0, polls: 0, width, cellOf: width.closest('.cell-slider'),
+            delayPosts: 0, slowGet: null};
+        const pause = ms => new Promise(r => setTimeout(r, ms));
         window.fetch = async (url, init) => {
-            if (String(url) === '/api/settings' && init?.method === 'POST')
+            const settings = String(url) === '/api/settings';
+            if (settings && init?.method === 'POST') {
                 probe.posts++;
+                // Holds the page's write back from the service, so the next waits behind it.
+                await pause(probe.delayPosts);
+            }
+            // The next settings poll answers late: asked before a write, answered after it.
+            const slow = settings && init?.method === 'GET' && probe.slowGet?.state === 'armed' ? probe.slowGet : null;
+            if (slow)
+                slow.state = 'asked';
             const answer = await realFetch(url, init);
-            if (String(url) === '/api/settings' && init?.method === 'GET')
+            if (slow) {
+                await pause(slow.ms);
+                slow.state = 'answered';
+            }
+            if (settings && init?.method === 'GET')
                 probe.polls++;
             return answer;
         };
@@ -1483,6 +1497,46 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
             p.pointer('pointerup', document.body);
             return JSON.stringify(seen);
         })()`)));
+        // Two races with no drag needed to start them. (a) A reset made while
+        // a write is in flight and another waits: the reset must win, not
+        // the waiting write sent after it. (b) A poll asked before a write
+        // and answered after it must not put the old value back, nor end a
+        // drag started meanwhile on another slider.
+        Object.assign(ringSeen, JSON.parse(await ringEval(`(async () => {
+            const p = window.__probeRing;
+            const seen = {};
+            const thicker = document.querySelector('button[aria-label="Thicker ring"]');
+            await p.post({'text-border': 'triple', 'text-border-2-width': 0.2});
+            await p.until(() => p.chips().length === 3 && p.chips()[1].textContent.includes('20%'));
+            p.chips()[1].click();
+            p.delayPosts = 800;
+            const sent = p.posts;
+            thicker.click();
+            await p.until(() => p.posts > sent);
+            thicker.click();
+            [...document.querySelectorAll('button')].find(b => b.textContent === 'Reset rings').click();
+            p.delayPosts = 0;
+            await new Promise(r => setTimeout(r, 2500));
+            seen.resetWinsOverQueuedWrite = (await p.saved())['text-border-2-width'] === 0;
+
+            await p.post({'text-border-2-width': 0.2});
+            await p.until(() => p.chips()[1].textContent.includes('20%'));
+            const size = [...document.querySelectorAll('input[type="range"]')].find(i => i.getAttribute('aria-label') === 'Size');
+            p.slowGet = {state: 'armed', ms: 1500};
+            await p.until(() => p.slowGet.state === 'asked');
+            thicker.click();
+            seen.writeShown = await p.until(() => p.chips()[1].textContent.includes('21%'));
+            size.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true, pointerId: 7, button: 0, buttons: 1}));
+            await p.until(() => p.slowGet.state === 'answered');
+            await new Promise(r => setTimeout(r, 200));
+            seen.oldAnswerDropped = p.chips()[1].textContent.includes('21%');
+            p.posts = 0;
+            size.value = String(Number(size.value) + 40);
+            size.dispatchEvent(new Event('input', {bubbles: true}));
+            seen.dragOnOtherSliderLives = await p.until(() => p.posts > 0);
+            document.body.dispatchEvent(new PointerEvent('pointerup', {bubbles: true, pointerId: 7, button: 0}));
+            return JSON.stringify(seen);
+        })()`)));
     } finally {
         await session.send('input.releaseActions', {context});
         await ringEval(`(async () => {
@@ -1492,6 +1546,7 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
                 'text-border': ringBefore['text-border'],
                 'text-border-2-width': ringBefore['text-border-2-width'],
                 'text-border-3-width': ringBefore['text-border-3-width'],
+                'font-size': ringBefore['font-size'],
             })});
             return true;
         })()`);
@@ -1499,7 +1554,7 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
     delete ringSeen.pos;
     if (Object.values(ringSeen).some(v => v !== true))
         throw new Error(`a ring or border chosen on this page mid-drag did not cancel the drag, or arrow keys did not edit the ring shown: ${JSON.stringify(ringSeen)}`);
-    console.log('settings page: a ring chip, Double, Glow, None, Auto or Reset rings chosen on this page mid-drag cancels the drag; real arrow keys then edit the ring shown');
+    console.log('settings page: a ring chip, Double, Glow, None, Auto or Reset rings chosen on this page mid-drag cancels the drag; real arrow keys then edit the ring shown; a reset wins over a queued write; a poll answered after a write is dropped');
 
     // 11. Screen-map drags with a real mouse (WebDriver input actions, so
     // pointer capture is real), on the score box placed where nothing else
