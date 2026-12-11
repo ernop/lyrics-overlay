@@ -147,17 +147,31 @@ const pause = ms => new Promise(resolve => GLib.timeout_add(GLib.PRIORITY_DEFAUL
  * Resolves when process group `pgid` has no live process, killing what is
  * left of it after GROUP_GRACE_SECONDS (`onLeftover` says so first). There
  * is no event for a group emptying, so it is tested every 100 ms. It never
- * gives up: a run counts as ended only when its processes have, so one
- * that outlives SIGKILL (stuck in the kernel) holds the run, and the log
- * says so every minute.
+ * gives up and never throws: a run counts as ended only when its processes
+ * are confirmed gone, so one that outlives SIGKILL (stuck in the kernel),
+ * or a group /proc cannot be read for, holds the run, and the log says so
+ * every minute.
  */
-async function drainGroup(pgid, onLeftover, log) {
+export async function drainGroup(pgid, onLeftover, log, countLive = liveInGroup) {
     const started = GLib.get_monotonic_time();
     let killed = false;
     let warnedAt = 0;
-    while (liveInGroup(pgid) > 0) {
+    let unreadWarnedAt = -Infinity;
+    for (;;) {
         const seconds = (GLib.get_monotonic_time() - started) / 1e6;
-        if (!killed && seconds >= GROUP_GRACE_SECONDS) {
+        let live;
+        try {
+            live = countLive(pgid);
+        } catch (error) {
+            live = -1;
+            if (seconds - unreadWarnedAt >= 60) {
+                unreadWarnedAt = seconds;
+                log(`process group ${pgid} cannot be read from /proc (${error.message}); its run stays open until it can be`);
+            }
+        }
+        if (live === 0)
+            return;
+        if (live > 0 && !killed && seconds >= GROUP_GRACE_SECONDS) {
             onLeftover();
             try {
                 signalGroup(pgid, 'KILL');
@@ -166,7 +180,7 @@ async function drainGroup(pgid, onLeftover, log) {
                 log(error.message);
             }
             killed = true;
-        } else if (killed && seconds - warnedAt >= 60) {
+        } else if (live > 0 && killed && seconds - warnedAt >= 60) {
             warnedAt = seconds;
             log(`process group ${pgid} is still alive ${Math.round(seconds)} s after SIGKILL; its run stays open until it exits`);
         }
@@ -188,6 +202,38 @@ function runExtractor({argv, input, inputArg, inputDir, inputName, projectDir, v
     let proc = null;
     // The extractor's process group, until it is empty.
     let pgid = 0;
+    // When the group was sent SIGKILL (monotonic µs), for the stuck-exit log.
+    let killedAt = 0;
+
+    // A failing signal is logged, not thrown: waiting for the group to
+    // exit, not the signal, decides when the run has ended.
+    const signal = name => {
+        if (!pgid)
+            return;
+        try {
+            signalGroup(pgid, name);
+            if (name === 'KILL')
+                killedAt ||= GLib.get_monotonic_time();
+        } catch (error) {
+            log(`${what} for ${videoId}: ${error.message}`);
+        }
+    };
+
+    // Resolves when the extractor has exited. A process that SIGKILL
+    // cannot end (stuck in the kernel) holds the run; the log says so
+    // every minute.
+    const exited = async child => {
+        const watch = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 60, () => {
+            if (killedAt)
+                log(`${what} for ${videoId} (pid ${child.get_identifier()}) has not exited ${Math.round((GLib.get_monotonic_time() - killedAt) / 1e6)} s after SIGKILL; its run stays open until it exits`);
+            return GLib.SOURCE_CONTINUE;
+        });
+        try {
+            await child.wait_async(null);
+        } finally {
+            GLib.source_remove(watch);
+        }
+    };
 
     const cleanupInput = () => {
         if (!inputPath)
@@ -242,8 +288,7 @@ function runExtractor({argv, input, inputArg, inputDir, inputName, projectDir, v
                 if (pipesHeld)
                     return;
                 readError ??= error;
-                if (pgid)
-                    signalGroup(pgid, 'KILL');
+                signal('KILL');
             };
 
             const readStderr = (async () => {
@@ -281,7 +326,7 @@ function runExtractor({argv, input, inputArg, inputDir, inputName, projectDir, v
             })();
 
             const reads = Promise.all([readStdout.catch(failRead), readStderr.catch(failRead)]);
-            await child.wait_async(null);
+            await exited(child);
             await drainGroup(pgid, () => log(`${what} for ${videoId} exited, but processes it started did not; killing them`), log);
             pgid = 0;
             // A process that left the group can still hold the pipes.
@@ -331,13 +376,8 @@ function runExtractor({argv, input, inputArg, inputDir, inputName, projectDir, v
             // A failure setting up its reads, or draining its group: the run
             // still ends when the group has exited.
             if (pgid) {
-                try {
-                    signalGroup(pgid, 'KILL');
-                } catch (killError) {
-                    // The wait below still decides when the run has ended.
-                    log(`${what} for ${videoId}: ${killError.message}`);
-                }
-                await proc.wait_async(null);
+                signal('KILL');
+                await exited(proc);
                 await drainGroup(pgid, () => {}, log);
                 pgid = 0;
             }
@@ -363,12 +403,12 @@ function runExtractor({argv, input, inputArg, inputDir, inputName, projectDir, v
             cancelled = true;
             if (!pgid)
                 return;
-            signalGroup(pgid, 'TERM');
+            signal('TERM');
             killTimer = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, KILL_AFTER_SECONDS, () => {
                 killTimer = 0;
                 if (pgid) {
                     log(`${what} for ${videoId} did not exit ${KILL_AFTER_SECONDS} s after SIGTERM; killing it`);
-                    signalGroup(pgid, 'KILL');
+                    signal('KILL');
                 }
                 return GLib.SOURCE_REMOVE;
             });

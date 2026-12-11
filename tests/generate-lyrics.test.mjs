@@ -1054,3 +1054,35 @@ time.sleep(30)
         fs.rmSync(tmp, {recursive: true, force: true});
     }
 });
+
+test('a process group /proc cannot be read for holds its run open, logged, until it can be read as empty', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'lyrics-overlay-drain-'));
+    try {
+        const driver = path.join(tmp, 'drain.js');
+        fs.writeFileSync(driver, `
+import GLib from 'gi://GLib';
+import {drainGroup} from ${JSON.stringify(`file://${path.join(root, 'service', 'score-generator.js')}`)};
+const loop = new GLib.MainLoop(null, false);
+const logs = [];
+let reads = 0;
+const countLive = () => {
+    reads++;
+    if (reads <= 5)
+        throw new Error('stand-in /proc read failure');
+    return 0;
+};
+drainGroup(999999, () => logs.push('leftover'), message => logs.push(message), countLive).then(
+    () => { print(JSON.stringify({settled: 'resolved', reads, logs})); loop.quit(); },
+    error => { print(JSON.stringify({settled: 'rejected', reads, logs, error: error.message})); loop.quit(); });
+loop.run();
+`);
+        const {stdout} = await execFileAsync('gjs', ['-m', driver], {timeout: 10_000});
+        const out = JSON.parse(stdout);
+        assert.equal(out.settled, 'resolved', 'never rejects: the run ends only when the group reads as empty');
+        assert.equal(out.reads, 6, 'it kept reading until the group read as empty');
+        assert.equal(out.logs.length, 1, 'one log line a minute while it cannot read');
+        assert.match(out.logs[0], /process group 999999 cannot be read from \/proc \(stand-in \/proc read failure\); its run stays open/u);
+    } finally {
+        fs.rmSync(tmp, {recursive: true, force: true});
+    }
+});
