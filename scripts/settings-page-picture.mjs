@@ -153,7 +153,11 @@ async function bidi(url) {
         if (!waiting)
             return;
         pending.delete(message.id);
-        if (message.type === 'success')
+        // A page script that throws still answers "success", with the
+        // exception as its result: fail here instead of reading no value.
+        if (message.type === 'success' && message.result?.type === 'exception')
+            waiting.reject(new Error(`${waiting.method}: the page script threw: ${message.result.exceptionDetails?.text ?? 'an exception'}`));
+        else if (message.type === 'success')
             waiting.resolve(message.result);
         else
             waiting.reject(new Error(`${waiting.method}: ${message.error} ${message.message}`));
@@ -360,7 +364,7 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
         target: {context},
         awaitPromise: true,
         expression: `(async () => {
-            [...document.querySelectorAll('#stage .stage-bar button')].find(b => b.textContent.trim() === 'Screen map')?.click();
+            [...document.querySelectorAll('#stage .stage-bar button')].find(b => b.textContent.trim() === 'Screen map').click();
             document.getElementById('pitch')?.scrollIntoView({block: 'start'});
             await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
             return true;
@@ -374,7 +378,7 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
         target: {context},
         awaitPromise: true,
         expression: `(async () => {
-            [...document.querySelectorAll('#stage .stage-bar button')].find(b => b.textContent.trim() === 'Pitch')?.click();
+            [...document.querySelectorAll('#stage .stage-bar button')].find(b => b.textContent.trim() === 'Pitch').click();
             document.querySelector('#pitch details.fine-tune')?.setAttribute('open', '');
             window.scrollTo(0, document.body.scrollHeight);
             await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
@@ -389,7 +393,7 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
         target: {context},
         awaitPromise: true,
         expression: `(async () => {
-            [...document.querySelectorAll('#topbar button')].find(b => b.textContent.trim() === 'Full lyrics')?.click();
+            [...document.querySelectorAll('#topbar button')].find(b => b.textContent.trim() === 'Full lyrics').click();
             for (let i = 0; i < 30; i++) {
                 if (document.querySelector('.lyric-line-row.is-current'))
                     break;
@@ -410,7 +414,7 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
         expression: `(async () => {
             for (let i = 0; i < 80 && !document.getElementById('topbar')?.textContent.includes('Saltwater Jig'); i++)
                 await new Promise(r => setTimeout(r, 100));
-            [...document.querySelectorAll('#topbar button')].find(b => b.textContent.trim() === 'Lead sheet')?.click();
+            [...document.querySelectorAll('#topbar button')].find(b => b.textContent.trim() === 'Lead sheet').click();
             for (let i = 0; i < 80 && !document.querySelector('.ls-system-svg .ls-time-sig'); i++)
                 await new Promise(r => setTimeout(r, 100));
             await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
@@ -447,7 +451,7 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
                 await new Promise(r => setTimeout(r, 100));
             const before = bar && !bar.hidden ? bar.textContent : '';
             const panelButton = [...document.querySelectorAll('button')].some(b => b.textContent === 'Re-time words' && !b.hidden && !b.closest('.ls-modal'));
-            [...bar.querySelectorAll('button')].find(b => b.textContent === 'Re-time words')?.click();
+            [...bar.querySelectorAll('button')].find(b => b.textContent === 'Re-time words').click();
             for (let i = 0; i < 50 && !bar.textContent.includes('failed'); i++)
                 await new Promise(r => setTimeout(r, 100));
             return JSON.stringify({before, panelButton, after: bar.hidden ? '' : bar.textContent});
@@ -687,7 +691,7 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
                 if (chordsBtn?.getAttribute('aria-pressed') !== 'true')
                     chordsBtn.click();
                 scheduled.length = 0;
-                barButton(2)?.dispatchEvent(new MouseEvent('click', {bubbles: true}));
+                barButton(2).dispatchEvent(new MouseEvent('click', {bubbles: true}));
                 await until(() => Boolean(findSine(196.0)));
                 const initChord = findSine(196.0);
                 const initChordDur = initChord && initChord.stopTime !== null && initChord.startTime !== null
@@ -696,7 +700,7 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
                 virtualOffset += 1.28;
                 const batchBeforeShortChord = [...scheduled];
                 scheduled.length = 0;
-                midiMelBtn?.click();
+                midiMelBtn.click();
                 await until(() => Boolean(findSine(196.0)));
                 const resumedChord = findSine(196.0);
                 const resumedChordDur = resumedChord && resumedChord.stopTime !== null && resumedChord.startTime !== null
@@ -715,7 +719,9 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
                 // Live Bottom auto-enable with IDENTICAL midiPlaybackPlanSignature:
                 // serve a non-overlapping two-voice score (voice 1 has no note overlapping bar 2's voice-2 G4),
                 // start playing bar 2 in Both with 2nd voice muted (silent), then switch to Bottom LIVE without stopping.
-                const optsBtn = [...document.querySelectorAll('.ls-header button')].find(b => b.textContent.includes('Sheet options'));
+                const headButton = text => [...document.querySelectorAll('.ls-modal .modal-head button')].find(b => b.textContent.includes(text))
+                    ?? (() => { throw new Error('the lead-sheet header has no "' + text + '" button'); })();
+                const optsBtn = headButton('Sheet options');
                 const drawerBtn = text => [...document.querySelectorAll('.ls-config-drawer button')].find(b => b.textContent === text);
                 if (midiVoice.getAttribute('aria-pressed') === 'true')
                     midiVoice.click();
@@ -738,12 +744,12 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
                 };
                 await until(() => Boolean(document.querySelector('.ls-meta')?.textContent?.includes('440 notes') && barButton(2)));
                 scheduled.length = 0;
-                barButton(2)?.dispatchEvent(new MouseEvent('click', {bubbles: true}));
+                barButton(2).dispatchEvent(new MouseEvent('click', {bubbles: true}));
                 await until(() => playBtn?.getAttribute('aria-pressed') === 'true');
                 const silentBeforeLiveBottom = !hasHz(392.0) && !hasHz(523.25);
                 scheduled.length = 0;
-                optsBtn?.click();
-                drawerBtn('Bottom')?.click();
+                optsBtn.click();
+                drawerBtn('Bottom').click();
                 seen.liveBottomAutoEnabled = await until(() => midiVoice.getAttribute('aria-pressed') === 'true');
                 seen.liveBottomSoundedWhilePlaying = silentBeforeLiveBottom
                     && playBtn?.getAttribute('aria-pressed') === 'true'
@@ -753,26 +759,26 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
                 // Restore full overlapping score in Both, verify overlapping Bottom replacement too.
                 if (playBtn?.getAttribute('aria-pressed') === 'true')
                     playBtn.click();
-                drawerBtn('Both')?.click();
+                drawerBtn('Both').click();
                 window.fetch = realFetch;
                 await until(() => Boolean(document.querySelector('.ls-meta')?.textContent?.includes('480 notes') && barButton(2)));
                 if (midiVoice.getAttribute('aria-pressed') === 'true')
                     midiVoice.click();
-                drawerBtn('Bottom')?.click();
+                drawerBtn('Bottom').click();
                 seen.bottomEnablesVoice2 = await until(() => midiVoice.getAttribute('aria-pressed') === 'true');
                 scheduled.length = 0;
-                barButton(2)?.dispatchEvent(new MouseEvent('click', {bubbles: true}));
+                barButton(2).dispatchEvent(new MouseEvent('click', {bubbles: true}));
                 await until(() => hasHz(392.0));
                 seen.bottomAudioSoundsVoice2 = hasHz(392.0) && !hasHz(523.25);
 
                 // Switch back to Both, play bar 2, then replace /api/score with same videoId, note count,
                 // edits, editedAt, and at, changing voice-1 pitches to D5 (74, ~587.33 Hz): live playback
                 // must detect the audio-plan replacement, stop old oscillators, and schedule D5.
-                drawerBtn('Both')?.click();
-                optsBtn?.click();
+                drawerBtn('Both').click();
+                optsBtn.click();
                 await until(() => Boolean(barButton(2)));
                 scheduled.length = 0;
-                barButton(2)?.dispatchEvent(new MouseEvent('click', {bubbles: true}));
+                barButton(2).dispatchEvent(new MouseEvent('click', {bubbles: true}));
                 await until(() => hasHz(523.25));
                 const batchBeforeReplace = [...scheduled];
                 scheduled.length = 0;
@@ -840,7 +846,7 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
                 };
                 await until(() => document.querySelector('.ls-meta')?.textContent?.includes('2 bars'));
                 scheduled.length = 0;
-                barButton(1)?.dispatchEvent(new MouseEvent('click', {bubbles: true}));
+                barButton(1).dispatchEvent(new MouseEvent('click', {bubbles: true}));
                 await until(() => hasHz(329.63));
                 const batchBeforeDurReplace = [...scheduled];
                 scheduled.length = 0;
@@ -957,15 +963,16 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
             // thumb moves to the value kept (4 of 0-12 bars: position 333).
             const bars = [...document.querySelectorAll('input[type="range"]')].find(i => i.getAttribute('aria-label') === 'Bars per row');
             const barsBefore = bars.value;
-            bars.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true}));
+            // Let go outside the slider: a drag can end anywhere.
+            bars.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true, pointerId: 3}));
             bars.value = '370';
             bars.dispatchEvent(new Event('input', {bubbles: true}));
-            bars.dispatchEvent(new PointerEvent('pointerup', {bubbles: true}));
+            document.body.dispatchEvent(new PointerEvent('pointerup', {bubbles: true, pointerId: 3}));
             seen.thumbSnapped = await until(() => bars.value === '333', 40);
-            bars.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true}));
+            bars.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true, pointerId: 3}));
             bars.value = barsBefore;
             bars.dispatchEvent(new Event('input', {bubbles: true}));
-            bars.dispatchEvent(new PointerEvent('pointerup', {bubbles: true}));
+            document.body.dispatchEvent(new PointerEvent('pointerup', {bubbles: true, pointerId: 3}));
 
             // Stopping Play MIDI with no video time to follow (a song whose
             // clock is missing) takes the playhead and highlights off.
@@ -990,10 +997,29 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
                 seen.noClock = await until(() => title().includes('(no clock)'));
                 [...document.querySelectorAll('.ls-system-svg text')]
                     .find(t => t.textContent?.trim().startsWith('2Click to play MIDI from bar 2'))
-                    ?.dispatchEvent(new MouseEvent('click', {bubbles: true}));
+                    .dispatchEvent(new MouseEvent('click', {bubbles: true}));
                 seen.marksWhilePlaying = await until(() => marks().bar && marks().playhead);
                 playBtn.click();
                 seen.marksAfterStop = await until(() => !Object.values(marks()).some(Boolean), 40) ? 'none' : JSON.stringify(marks());
+
+                // Scrolled away after stopping, MIDI started again in the same
+                // system scrolls back to it.
+                const scroller = document.querySelector('.ls-body');
+                scroller.scrollTop = scroller.scrollHeight;
+                seen.scrolledAway = await until(() => scroller.scrollTop > 400);
+                [...document.querySelectorAll('.ls-system-svg text')]
+                    .find(t => t.textContent?.trim().startsWith('2Click to play MIDI from bar 2'))
+                    .dispatchEvent(new MouseEvent('click', {bubbles: true}));
+                seen.scrolledBack = await until(() => scroller.scrollTop < 200);
+
+                // Closing the sheet while MIDI plays leaves no marks behind.
+                await until(() => marks().bar);
+                const headButton = text => [...document.querySelectorAll('.ls-modal .modal-head button')].find(b => b.textContent.includes(text))
+                    ?? (() => { throw new Error('the lead-sheet header has no "' + text + '" button'); })();
+                headButton('Close').click();
+                seen.closedWithoutMarks = !Object.values(marks()).some(Boolean) && playBtn.getAttribute('aria-pressed') !== 'true';
+                [...document.querySelectorAll('#topbar button')].find(b => b.textContent === 'Lead sheet').click();
+                seen.reopened = await until(() => !document.querySelector('.ls-modal')?.closest('[hidden]') && title().includes('(no clock)'));
             } finally {
                 window.fetch = realFetch;
             }
@@ -1014,7 +1040,7 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
                 .find(t => t.textContent?.trim().startsWith('2Click to play MIDI from bar 2'));
             try {
                 seen.sample = await until(() => !document.querySelector('.ls-meta')?.textContent?.includes('480 notes') && Boolean(bar2()));
-                bar2()?.dispatchEvent(new MouseEvent('click', {bubbles: true}));
+                bar2().dispatchEvent(new MouseEvent('click', {bubbles: true}));
                 seen.sampleMarksWhilePlaying = await until(() => marks().bar && marks().playhead);
                 playBtn.click();
                 seen.sampleMarksAfterStop = await until(() => !Object.values(marks()).some(Boolean), 40) ? 'none' : JSON.stringify(marks());
@@ -1028,6 +1054,7 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
                 && !wrap.querySelector('.ls-paper-banner') && !title().includes('(no clock)'), 160);
             if (!seen.restored || !seen.firstMessage || !seen.nextMessage || !seen.thumbSnapped
                 || !seen.noClock || !seen.marksWhilePlaying || seen.marksAfterStop !== 'none'
+                || !seen.scrolledAway || !seen.scrolledBack || !seen.closedWithoutMarks || !seen.reopened
                 || !seen.sample || !seen.sampleMarksWhilePlaying || seen.sampleMarksAfterStop !== 'none')
                 return JSON.stringify(seen);
             await new Promise(r => setTimeout(r, 1500));
@@ -1047,6 +1074,10 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
         throw new Error(`a released "Bars per row" slider stayed off its rounded value: ${idleRes.value}`);
     if (!idle.noClock || !idle.marksWhilePlaying || idle.marksAfterStop !== 'none')
         throw new Error(`stopping Play MIDI with no video clock left the playhead or highlights on: ${idleRes.value}`);
+    if (!idle.scrolledAway || !idle.scrolledBack)
+        throw new Error(`MIDI started again in the same system did not scroll back to it: ${idleRes.value}`);
+    if (!idle.closedWithoutMarks || !idle.reopened)
+        throw new Error(`closing the sheet while MIDI played left marks behind, or it did not reopen: ${idleRes.value}`);
     if (!idle.sample || !idle.sampleMarksWhilePlaying || idle.sampleMarksAfterStop !== 'none')
         throw new Error(`stopping Play MIDI on the sample sheet left the playhead or highlights on: ${idleRes.value}`);
     if (!idle.restored)
@@ -1067,23 +1098,24 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
     const reflow = JSON.parse(reflowRes.value);
     if (!(reflow.width < idle.width))
         throw new Error(`a narrower window did not reflow the lead sheet: ${idle.width} px before, ${reflow.width} px after`);
-    console.log(`lead-sheet editor: new progress messages shown, released slider snaps, MIDI marks cleared on stop without a clock and on the sample, not redrawn while nothing changes, a narrower window reflows it (${idle.width} -> ${reflow.width} px)`);
+    console.log(`lead-sheet editor: new progress messages shown, released slider snaps, MIDI marks cleared on stop without a clock, on the sample and on close, restart scrolls back, not redrawn while nothing changes, a narrower window reflows it (${idle.width} -> ${reflow.width} px)`);
 
-    // 8c. A ring-width drag whose ring goes away under it is cancelled: its
-    // hold is dropped and the rest of the gesture writes nothing. Another page
-    // cuts Triple to Double during a ring-3 drag (the readout moves to ring 2,
-    // and neither ring is written), then switches to None during a ring-1
-    // drag (a width set elsewhere afterwards still shows).
+    // 8c. The ring-width slider edits the ring it shows. Another page cuts
+    // Triple to Double during a ring-3 drag: the slider moves to ring 2 and
+    // the drag goes on editing ring 2, never ring 3. The pointer is let go
+    // outside the slider (a drag can end anywhere); thumb, fill and readout
+    // then agree, and input without a pointer (keys) still saves. Cut to
+    // None during a ring-1 drag, let go outside: nothing stays held, so a
+    // width set elsewhere afterwards shows.
     const {result: ringRes} = await session.send('script.evaluate', {
         target: {context},
         awaitPromise: true,
         expression: `(async () => {
             const until = async test => {
-                for (let i = 0; i < 80 && !test(); i++)
+                for (let i = 0; i < 80 && !(await test()); i++)
                     await new Promise(r => setTimeout(r, 50));
                 return test();
             };
-            const pause = ms => new Promise(r => setTimeout(r, ms));
             const saved = async () => (await (await fetch('/api/settings')).json()).values;
             const post = changes => fetch('/api/settings', {
                 method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({changes}),
@@ -1094,43 +1126,38 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
             const cellOf = width.closest('.cell-slider');
             const label = () => cellOf.querySelector('.label')?.textContent ?? '';
             const readout = () => cellOf.querySelector('.value')?.textContent ?? '';
-            const drag = value => {
+            const press = () => width.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true, pointerId: 7}));
+            const letGoOutside = () => document.body.dispatchEvent(new PointerEvent('pointerup', {bubbles: true, pointerId: 7}));
+            const move = value => {
                 width.value = value;
                 width.dispatchEvent(new Event('input', {bubbles: true}));
             };
+            // Ring width from a slider position, as the page computes it (0.02-0.35).
+            const widthAt = pos => Number((0.02 + (pos / 1000) * 0.33).toFixed(3));
             const seen = {triple: await until(() => chips().length === 3)};
 
             chips()[2].click();
             const ring3Label = label();
-            width.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true}));
+            press();
             await post({'text-border': 'double'});
             seen.cutToDouble = await until(() => chips().length === 2);
-            seen.readoutMoved = label() !== ring3Label && chips()[1].getAttribute('aria-pressed') === 'true';
-            drag('900');
-            drag('950');
-            width.dispatchEvent(new PointerEvent('pointerup', {bubbles: true}));
-            await pause(1200);
-            const afterCut = await saved();
-            seen.nothingWritten = afterCut['text-border-2-width'] === before['text-border-2-width']
-                && afterCut['text-border-3-width'] === before['text-border-3-width'];
-            // The next gesture is an ordinary drag on the ring now shown.
-            width.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true}));
-            drag('900');
-            width.dispatchEvent(new PointerEvent('pointerup', {bubbles: true}));
-            let afterNext = await saved();
-            for (let i = 0; i < 40 && afterNext['text-border-2-width'] === before['text-border-2-width']; i++) {
-                await pause(50);
-                afterNext = await saved();
-            }
-            seen.nextDragWritesRing2 = afterNext['text-border-2-width'] !== before['text-border-2-width'];
+            seen.showsRing2 = label() !== ring3Label && chips()[1].getAttribute('aria-pressed') === 'true';
+            move('900');
+            seen.dragEditsRing2 = await until(async () => (await saved())['text-border-2-width'] === widthAt(900));
+            seen.ring3Untouched = (await saved())['text-border-3-width'] === before['text-border-3-width'];
+            letGoOutside();
+            seen.thumbMatchesReadout = await until(() => width.value === '900'
+                && width.style.getPropertyValue('--pct') === '90%' && readout().startsWith(Math.round(widthAt(900) * 100) + '%'));
+            move('500');
+            seen.keysStillSave = await until(async () => (await saved())['text-border-2-width'] === widthAt(500));
 
             chips()[0].click();
-            width.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true}));
+            press();
             await post({'text-border': 'none'});
             seen.none = await until(() => cellOf.hidden);
+            letGoOutside();
             await post({'text-border': 'single', 'text-border-1-width': 0.2});
             seen.widthSetElsewhereShown = await until(() => chips().length === 1 && readout().startsWith('20%'));
-            width.dispatchEvent(new PointerEvent('pointerup', {bubbles: true}));
 
             await post({
                 'text-border': before['text-border'],
@@ -1144,8 +1171,8 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
     });
     const ring = JSON.parse(ringRes.value);
     if (Object.values(ring).some(v => v !== true))
-        throw new Error(`a ring-width drag was not cancelled when its ring went away: ${ringRes.value}`);
-    console.log('settings page: a ring-width drag is cancelled when another page takes its ring away (fewer rings, None)');
+        throw new Error(`the ring-width slider did not edit the ring it shows, or a drag let go outside stayed held: ${ringRes.value}`);
+    console.log('settings page: the ring-width slider edits the ring it shows when another page changes the ring count; a drag let go outside the slider ends');
 
     // 9. Accessibility & responsive layout checks (Audit #151/#153): all 10 switches
     // use aria-checked with real names, timing buttons explain direction visibly,
@@ -1174,13 +1201,14 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
         target: {context},
         awaitPromise: true,
         expression: `(async () => {
-            const closeBtn = [...document.querySelectorAll('.ls-header button')].find(b => b.textContent.includes('Close'));
-            closeBtn?.click();
+            const closeBtn = [...document.querySelectorAll('.ls-modal .modal-head button')].find(b => b.textContent.includes('Close'))
+                ?? (() => { throw new Error('the lead-sheet header has no "Close" button'); })();
+            closeBtn.click();
             // Switch Pitch -> Notes to Fixed so Highest and Lowest steppers are visible and actually measured.
             const notesCell = [...document.querySelectorAll('#pitch .cell')].find(c => c.querySelector('.label')?.textContent === 'Notes');
             const fixedBtn = [...(notesCell?.querySelectorAll('button') ?? [])].find(b => b.textContent === 'Fixed');
             const followBtn = [...(notesCell?.querySelectorAll('button') ?? [])].find(b => b.textContent === 'Follow voice');
-            fixedBtn?.click();
+            fixedBtn.click();
             for (let i = 0; i < 40; i++) {
                 const visible = [...document.querySelectorAll('.cell-stepper .stepper-group')].filter(g => g.getBoundingClientRect().width > 0).length;
                 if (visible >= 2) break;
@@ -1212,7 +1240,7 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
                         return br.right > gr.right + 1 || br.right > hr.right + 1;
                     });
             }).length;
-            followBtn?.click();
+            followBtn.click();
             return JSON.stringify({
                 switchCount: switches.length,
                 badSwitches,

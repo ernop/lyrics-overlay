@@ -310,20 +310,26 @@ The page's views run only when a setting's value changes (`absorb`
 compares each polled value), never on the poll's timer: they rebuild whole
 parts of the page, the lead sheet and the font list among them. The
 previews also follow the playing line and the song's key, so the state
-poll redraws only the previews when either changes. A held control (a
-slider or the screen map mid-drag) ignores polled values and is drawn from
-the model again when let go (`release`). The lead-sheet modal redraws when
+poll redraws only the previews when either changes. A control mid-drag
+(a slider, the screen map) holds its keys so polls leave them alone, and is
+drawn from the model again when let go (`release`); a slider's drag ends
+wherever the pointer is let go (`holdWhileDragged` watches the window). The lead-sheet modal redraws when
 its settings, what it shows from `/api/score` (title, progress message,
 score, lyric lines) or the paper's width (a `ResizeObserver`) change.
 With no time to follow (MIDI stopped on the sample sheet, or a song whose
 video clock is missing) the paint loop takes the playhead and highlights
-off; closing the modal does too. A ring-width drag whose ring goes away
-under it (fewer rings or None chosen elsewhere) is cancelled: its hold
-is dropped and the rest of the gesture writes nothing. The settings-page
-probe checks, in headless Firefox with synthetic pointer events: stopping
-Play MIDI on a song served without a clock and on the sample sheet, a
-ring-3 drag cut to Double and a ring-1 drag cut to None, and that an
-unchanged sheet is not redrawn while the video plays.
+off; closing the modal does too. The ring-width slider always edits the
+ring it shows; a drag holds every ring's width, so if the ring count
+changes under it (fewer rings chosen elsewhere) it goes on editing the
+ring now shown. The settings-page probe checks, in headless Firefox with
+synthetic pointer events: stopping Play MIDI on a song served without a
+clock, on the sample sheet and by closing the modal; MIDI restarted in
+the same system after scrolling away scrolls back; a ring-3 drag cut to
+Double edits ring 2 and leaves ring 3; drags let go outside the slider
+end (Bars per row, ring width, a ring-1 drag cut to None); and an
+unchanged sheet is not redrawn while the video plays. Page-script
+exceptions fail the probe, and a test keeps its clicks off optional
+chaining, which turned missing elements into silent no-ops.
 
 ## Pitch capture and the song's key
 

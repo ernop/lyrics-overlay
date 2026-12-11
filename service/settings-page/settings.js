@@ -229,6 +229,26 @@ function release(...keys) {
     render();
 }
 
+// While a control is dragged, polls leave its keys alone (an older value
+// answering late would pull the thumb back). The drag ends where the pointer
+// is let go, which need not be over the control, so the window watches for it.
+function holdWhileDragged(input, keys) {
+    input.addEventListener('pointerdown', down => {
+        const held = keys();
+        for (const key of held)
+            model.held.add(key);
+        const end = up => {
+            if (up.pointerId !== down.pointerId)
+                return;
+            window.removeEventListener('pointerup', end, true);
+            window.removeEventListener('pointercancel', end, true);
+            release(...held);
+        };
+        window.addEventListener('pointerup', end, true);
+        window.addEventListener('pointercancel', end, true);
+    });
+}
+
 function setMany(changes) {
     for (const [key, value] of Object.entries(changes)) {
         model.values[key] = value;
@@ -454,14 +474,7 @@ function sliderCell(key, label, {ticks, format, log = false, integer = false, st
     const minus = pressButton('\u2212', () => nudge(-1), {class: 'step', 'aria-label': `Decrease ${label}`});
     const plus = pressButton('+', () => nudge(1), {class: 'step', 'aria-label': `Increase ${label}`});
 
-    const letGo = () => {
-        if (model.held.has(key))
-            release(key);
-    };
-    input.addEventListener('pointerdown', () => model.held.add(key));
-    input.addEventListener('pointerup', letGo);
-    input.addEventListener('pointercancel', letGo);
-    input.addEventListener('blur', letGo);
+    holdWhileDragged(input, () => [key]);
     input.addEventListener('input', () => {
         const pos = Number(input.value) / SLIDER_STEPS;
         setFill(pos);
@@ -972,37 +985,11 @@ function borderCells() {
         class: 'compact',
         hidden: 'hidden',
     });
-    // A drag is on one ring. If that ring goes away under it (another page
-    // or the desktop picks fewer rings, or None), the drag is cancelled: its
-    // hold is dropped and the rest of the gesture writes nothing.
-    let heldWidthKey = '';
-    let heldRingIdx = -1;
-    let dragCancelled = false;
-    const releaseWidth = () => {
-        dragCancelled = false;
-        if (heldWidthKey) {
-            const key = heldWidthKey;
-            heldWidthKey = '';
-            release(key);
-        }
-    };
-    const cancelWidthDrag = () => {
-        model.held.delete(heldWidthKey);
-        heldWidthKey = '';
-        dragCancelled = true;
-    };
-    widthInput.addEventListener('pointerdown', () => {
-        dragCancelled = false;
-        heldRingIdx = activeIdx;
-        heldWidthKey = `text-border-${activeIdx + 1}-width`;
-        model.held.add(heldWidthKey);
-    });
-    widthInput.addEventListener('pointerup', releaseWidth);
-    widthInput.addEventListener('pointercancel', releaseWidth);
-    widthInput.addEventListener('blur', releaseWidth);
+    // The slider always edits the ring it shows. Every ring's width is held
+    // during a drag, so if another page or the desktop changes the ring count
+    // mid-drag the slider moves to the ring now shown and goes on editing it.
+    holdWhileDragged(widthInput, () => [1, 2, 3, 4].map(n => `text-border-${n}-width`));
     widthInput.addEventListener('input', () => {
-        if (dragCancelled)
-            return;
         const pos = Number(widthInput.value);
         widthInput.style.setProperty('--pct', `${(pos / SLIDER_STEPS) * 100}%`);
         set(`text-border-${activeIdx + 1}-width`, fromPos(pos));
@@ -1051,8 +1038,6 @@ function borderCells() {
         const defs = BORDER_DEFAULTS[border] ?? [];
         const count = defs.length;
         const hidden = count === 0;
-        if (heldWidthKey && heldRingIdx >= count)
-            cancelWidthDrag();
         cloudBtn.hidden = hidden;
         chipsCell.hidden = hidden;
         widthCell.hidden = hidden;
