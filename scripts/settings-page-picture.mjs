@@ -914,27 +914,82 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
         throw new Error(`the second-voice live MIDI, resumed-chord, Bottom, and replacement checks failed: ${voices.value}`);
     console.log(`lead-sheet editor: live MIDI verified (${voiceSteps.pianoEnvelopeCount} monotonic envelopes, short resumed chord ${voiceSteps.resumedChordDur?.toFixed(3)} s, live Bottom auto-enable, pitch, duration-only and same-count lyric replacements, a late older answer dropped)`);
 
-    // 8b. The sheet is drawn only when what it is drawn from changes. With the
-    // video playing (the overlay line moves on) and the settings polled every
-    // second, an unchanged sheet stays as drawn; a narrower window reflows it.
+    // 8b. The sheet is drawn only when what it is drawn from changes. A new
+    // extraction progress message still shows; a released slider snaps to its
+    // rounded value; with the video playing (the overlay line moves on) and
+    // the settings polled every second, an unchanged sheet stays as drawn; a
+    // narrower window reflows it.
     const {result: idleRes} = await session.send('script.evaluate', {
         target: {context},
         awaitPromise: true,
         expression: `(async () => {
             const wrap = document.querySelector('.ls-systems-wrap');
-            for (let i = 0; i < 80 && !document.querySelector('.ls-meta')?.textContent?.includes('480 notes'); i++)
-                await new Promise(r => setTimeout(r, 50));
-            await new Promise(r => setTimeout(r, 600));
+            const until = async (test, tries = 80) => {
+                for (let i = 0; i < tries && !test(); i++)
+                    await new Promise(r => setTimeout(r, 50));
+                return test();
+            };
+            const seen = {};
+
+            // An extraction still running reports new progress messages.
+            const realFetch = window.fetch;
+            let message = 'Separating the voice';
+            window.fetch = async (url, init) => {
+                const res = await realFetch(url, init);
+                if (!String(url).endsWith('/api/score'))
+                    return res;
+                const data = await res.json();
+                return new Response(JSON.stringify({...data, status: 'running', message}), {
+                    status: res.status,
+                    headers: {'Content-Type': 'application/json'},
+                });
+            };
+            const banner = () => wrap.querySelector('.ls-paper-banner')?.textContent ?? '';
+            try {
+                seen.firstMessage = await until(() => banner().includes('Separating the voice'));
+                message = 'Tracking the beats';
+                seen.nextMessage = await until(() => banner().includes('Tracking the beats'));
+            } finally {
+                window.fetch = realFetch;
+            }
+
+            // Bars per row rounds to whole bars: let go between two, and the
+            // thumb moves to the value kept (4 of 0-12 bars: position 333).
+            const bars = [...document.querySelectorAll('input[type="range"]')].find(i => i.getAttribute('aria-label') === 'Bars per row');
+            const barsBefore = bars.value;
+            bars.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true}));
+            bars.value = '370';
+            bars.dispatchEvent(new Event('input', {bubbles: true}));
+            bars.dispatchEvent(new PointerEvent('pointerup', {bubbles: true}));
+            seen.thumbSnapped = await until(() => bars.value === '333', 40);
+            bars.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true}));
+            bars.value = barsBefore;
+            bars.dispatchEvent(new Event('input', {bubbles: true}));
+            bars.dispatchEvent(new PointerEvent('pointerup', {bubbles: true}));
+
+            // The real score again, drawn as before, then nothing for a while,
+            // so the window below sees only redraws nothing asked for.
+            seen.restored = await until(() => document.querySelector('.ls-meta')?.textContent?.includes('480 notes')
+                && !wrap.querySelector('.ls-paper-banner'), 160);
+            if (!seen.restored || !seen.firstMessage || !seen.nextMessage || !seen.thumbSnapped)
+                return JSON.stringify(seen);
+            await new Promise(r => setTimeout(r, 1500));
             let redraws = 0;
             const watch = new MutationObserver(() => redraws++);
             watch.observe(wrap, {childList: true});
             await new Promise(r => setTimeout(r, 3500));
             watch.disconnect();
             // The sheet's drawn width is the viewBox's third number.
-            return JSON.stringify({redraws, width: Number(wrap.querySelector('.ls-system-svg')?.getAttribute('viewBox')?.split(' ')[2])});
+            return JSON.stringify({...seen, redraws, width: Number(wrap.querySelector('.ls-system-svg')?.getAttribute('viewBox')?.split(' ')[2])});
         })()`,
     });
     const idle = JSON.parse(idleRes.value);
+    if (!idle.firstMessage || !idle.nextMessage)
+        throw new Error(`a running extraction's new progress message was not shown: ${idleRes.value}`);
+    if (!idle.thumbSnapped)
+        throw new Error(`a released "Bars per row" slider stayed off its rounded value: ${idleRes.value}`);
+    if (!idle.restored)
+        throw new Error(`the real score was not drawn again after the progress check: ${idleRes.value}`);
     if (idle.redraws !== 0)
         throw new Error(`the lead sheet was redrawn ${idle.redraws} times in 3.5 s with nothing changed`);
     await session.send('browsingContext.setViewport', {context, viewport: {width: 700, height: 880}});
@@ -951,7 +1006,7 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
     const reflow = JSON.parse(reflowRes.value);
     if (!(reflow.width < idle.width))
         throw new Error(`a narrower window did not reflow the lead sheet: ${idle.width} px before, ${reflow.width} px after`);
-    console.log(`lead-sheet editor: not redrawn while nothing changes; a narrower window reflows it (${idle.width} -> ${reflow.width} px)`);
+    console.log(`lead-sheet editor: new progress messages shown, released slider snaps, not redrawn while nothing changes, a narrower window reflows it (${idle.width} -> ${reflow.width} px)`);
 
     // 9. Accessibility & responsive layout checks (Audit #151/#153): all 10 switches
     // use aria-checked with real names, timing buttons explain direction visibly,

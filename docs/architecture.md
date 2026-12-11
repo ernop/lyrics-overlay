@@ -310,10 +310,14 @@ The page's views run only when a setting's value changes (`absorb`
 compares each polled value), never on the poll's timer: they rebuild whole
 parts of the page, the lead sheet and the font list among them. The
 previews also follow the playing line and the song's key, so the state
-poll redraws only the previews when either changes. The lead-sheet modal
-redraws when its settings, its score (`refreshScore`) or the paper's width
-(a `ResizeObserver`) change; the settings-page probe checks that an
-unchanged sheet is not redrawn while the video plays.
+poll redraws only the previews when either changes. A held control (a
+slider or the screen map mid-drag) ignores polled values and is drawn from
+the model again when let go (`release`). The lead-sheet modal redraws when
+its settings, what it shows from `/api/score` (title, progress message,
+score, lyric lines) or the paper's width (a `ResizeObserver`) change;
+stopping the sample sheet's MIDI takes its playhead off by hand, since no
+video repaints it. The settings-page probe checks that an unchanged sheet
+is not redrawn while the video plays.
 
 ## Pitch capture and the song's key
 

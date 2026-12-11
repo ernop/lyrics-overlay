@@ -1127,6 +1127,21 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
         midiPlaying = false;
         midiPlayBtn.textContent = '\u25b6 Play MIDI';
         midiPlayBtn.setAttribute('aria-pressed', 'false');
+        // The sample sheet follows no video, so nothing repaints it after its
+        // MIDI stops: take the playhead and highlights off here.
+        if (isSample)
+            clearPlaybackMarks();
+    }
+
+    function clearPlaybackMarks() {
+        for (const r of systemsWrap.querySelectorAll('.ls-measure-bg.ls-bar-active'))
+            r.classList.remove('ls-bar-active');
+        for (const h of systemsWrap.querySelectorAll('.ls-note-active-halo[visibility="visible"]'))
+            h.setAttribute('visibility', 'hidden');
+        for (const svg of systemsWrap.querySelectorAll('.ls-system-svg'))
+            svg._playheadLine?.setAttribute('visibility', 'hidden');
+        lastActiveBar = null;
+        lastActiveItemId = null;
     }
 
     function midiCurrentSongTime() {
@@ -2124,10 +2139,14 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
             syncToolbarState();
     }
 
-    // Lyric lines are compared whole: a replacement with the same number of
-    // lines but other words or times must redraw the sheet and its MIDI.
+    // Everything rebuildAndRender reads from the answer (the playhead clock
+    // aside): the title, the extraction progress message, the score, and the
+    // lyric lines compared whole, so other words on as many lines redraw too.
     function scoreViewSignature(p) {
-        return JSON.stringify([p.videoId ?? null, p.status ?? null, scorePayloadSignature(p.score), p.lyricsLines ?? null]);
+        return JSON.stringify([
+            p.videoId ?? null, p.status ?? null, p.active ?? null, p.title ?? null, p.message ?? null,
+            scorePayloadSignature(p.score), p.lyricsLines ?? null,
+        ]);
     }
 
     function syncUrl() {

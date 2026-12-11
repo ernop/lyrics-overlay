@@ -220,6 +220,15 @@ function absorb(values) {
         render();
 }
 
+// A held control (a slider or the map mid-drag) ignores polled values; once
+// let go it is drawn from the model again, which a rounded value (bars per
+// row) may have moved off the pointer's position.
+function release(...keys) {
+    for (const key of keys)
+        model.held.delete(key);
+    render();
+}
+
 function setMany(changes) {
     for (const [key, value] of Object.entries(changes)) {
         model.values[key] = value;
@@ -445,13 +454,14 @@ function sliderCell(key, label, {ticks, format, log = false, integer = false, st
     const minus = pressButton('\u2212', () => nudge(-1), {class: 'step', 'aria-label': `Decrease ${label}`});
     const plus = pressButton('+', () => nudge(1), {class: 'step', 'aria-label': `Increase ${label}`});
 
-    const release = () => {
-        model.held.delete(key);
+    const letGo = () => {
+        if (model.held.has(key))
+            release(key);
     };
     input.addEventListener('pointerdown', () => model.held.add(key));
-    input.addEventListener('pointerup', release);
-    input.addEventListener('pointercancel', release);
-    input.addEventListener('blur', release);
+    input.addEventListener('pointerup', letGo);
+    input.addEventListener('pointercancel', letGo);
+    input.addEventListener('blur', letGo);
     input.addEventListener('input', () => {
         const pos = Number(input.value) / SLIDER_STEPS;
         setFill(pos);
@@ -662,10 +672,12 @@ function buildStage() {
         canvas: mapCanvas,
         onChange: changes => setMany(changes),
         onHold: (keys, held) => {
-            for (const key of keys) {
-                if (held) model.held.add(key);
-                else model.held.delete(key);
+            if (!held) {
+                release(...keys);
+                return;
             }
+            for (const key of keys)
+                model.held.add(key);
         },
     });
 
@@ -963,8 +975,9 @@ function borderCells() {
     let heldWidthKey = '';
     const releaseWidth = () => {
         if (heldWidthKey) {
-            model.held.delete(heldWidthKey);
+            const key = heldWidthKey;
             heldWidthKey = '';
+            release(key);
         }
     };
     widthInput.addEventListener('pointerdown', () => {
