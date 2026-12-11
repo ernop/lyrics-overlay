@@ -8,7 +8,7 @@ import path from 'node:path';
 import {barTimeline, secondsAtTick, validateLeadSheet} from '../shared/lead-sheet.js';
 import {writeSyntheticCase} from '../eval/make-synthetic.mjs';
 import {leadSheetView, scoreCase} from '../eval/metrics.js';
-import {SAMPLE_RATE, encodeWav, makeSong, renderSong} from '../eval/synthetic.js';
+import {DOWNBEAT_CUE_FIRST_SEED, PHRASE_BARS, SAMPLE_RATE, encodeWav, makeSong, renderSong} from '../eval/synthetic.js';
 
 const SEEDS = [1, 2, 3, 4, 5, 6, 7, 8];
 
@@ -94,4 +94,58 @@ test('a written case names its audio by the hash of the file beside it', () => {
     } finally {
         fs.rmSync(dir, {recursive: true, force: true});
     }
+});
+
+test('seeds below the downbeat-cue range give the same songs and audio as before the cues', () => {
+    const pinned = {
+        1: ['c79cf76512b4cc38', 'd8451d114e069565'],
+        7: ['c75a6b1e0c3590dc', 'd99ffdccfa48293d'],
+        36: ['13d1267b331c6dd3', '9471838b915f9715'],
+    };
+    const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex').slice(0, 16);
+    for (const [seed, [songHash, audioHash]] of Object.entries(pinned)) {
+        const song = makeSong(Number(seed));
+        assert.equal(hash(JSON.stringify(song)), songHash, `seed ${seed} song`);
+        assert.equal(hash(encodeWav(renderSong(song, Number(seed)))), audioHash, `seed ${seed} audio`);
+    }
+});
+
+test('seeds with downbeat cues mark beat 1: chords change mostly there, a crash opens each phrase, beat 3 gets a second kick', () => {
+    let onOne = 0;
+    let elsewhere = 0;
+    for (let seed = DOWNBEAT_CUE_FIRST_SEED; seed < DOWNBEAT_CUE_FIRST_SEED + 12; seed++) {
+        for (const chord of makeSong(seed).chords)
+            chord.tick === 0 ? onOne++ : elsewhere++;
+    }
+    assert.ok(onOne >= 3 * elsewhere, `${onOne} changes on beat 1, ${elsewhere} elsewhere`);
+
+    let seed = DOWNBEAT_CUE_FIRST_SEED;
+    while (makeSong(seed).meters[0].numerator !== 4)
+        seed++;
+    const sheet = makeSong(seed);
+    const cued = renderSong(sheet, seed);
+    const plain = renderSong(sheet, 1); // a seed below the range: the same sheet on the plain grid
+    const timeline = barTimeline(sheet);
+    const beatSeconds = (timeline[0].endSeconds - timeline[0].startSeconds) / 4;
+    const energy = (samples, start, seconds, filter) => {
+        let sum = 0;
+        for (let i = Math.floor(start * SAMPLE_RATE); i < (start + seconds) * SAMPLE_RATE; i++) {
+            const value = filter(samples, i);
+            sum += value * value;
+        }
+        return sum;
+    };
+    const bright = (samples, i) => samples[i] - samples[i - 1];
+    const low = (samples, i) => {
+        let sum = 0;
+        for (let j = i - 20; j < i; j++)
+            sum += samples[j];
+        return sum / 20;
+    };
+    for (const number of [1, 1 + PHRASE_BARS]) {
+        const start = timeline[number - 1].startSeconds + 0.1;
+        assert.ok(energy(cued, start, 0.3, bright) > 3 * energy(plain, start, 0.3, bright), `crash at bar ${number}`);
+    }
+    const andOfThree = timeline[1].startSeconds + 2.5 * beatSeconds;
+    assert.ok(energy(cued, andOfThree, 0.1, low) > 2 * energy(plain, andOfThree, 0.1, low), 'kick on the "and" of 3');
 });

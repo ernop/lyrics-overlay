@@ -8,6 +8,14 @@ import {TICKS_PER_QUARTER, barTimeline, secondsAtTick, ticksPerBar, validateLead
 import {SCALES} from '../shared/scales.js';
 
 export const SAMPLE_RATE = 22050;
+// Seeds from here render the cues recordings use to mark beat 1
+// (docs/benchmark.md, "Downbeat cues"): a crash cymbal at each four-bar
+// phrase, a kick pattern that differs between beats 1 and 3, and chord
+// changes mostly on beat 1. Lower seeds keep the plain beat grid, so earlier
+// results stay comparable.
+export const DOWNBEAT_CUE_FIRST_SEED = 101;
+export const PHRASE_BARS = 4;
+export const hasDownbeatCues = seed => seed >= DOWNBEAT_CUE_FIRST_SEED;
 const LEAD_IN_SECONDS = 0.6;
 const TAIL_SECONDS = 1.5;
 
@@ -77,14 +85,16 @@ export function makeSong(seed, {bars = 16} = {}) {
     const bpm = random.int(76, 144);
     const barTicks = ticksPerBar(meter);
     const barSeconds = meter.numerator * 60 / bpm;
-    // Half-bar changes only in 4/4: three-beat bars change once.
+    // Half-bar changes only in 4/4: three-beat bars change once. With
+    // downbeat cues only the second bar of each two-bar pair changes on beat 3.
     const halfBars = meter.numerator === 4 && random.next() < 0.4;
+    const midBarChange = bar => halfBars && (!hasDownbeatCues(seed) || bar % 2 === 0);
 
     let progression = random.pick(PROGRESSIONS[key.type]);
     const chords = [];
     const slots = [];
     for (let bar = 1; bar <= bars; bar++) {
-        const ticks = halfBars ? [0, barTicks / 2] : [0];
+        const ticks = midBarChange(bar) ? [0, barTicks / 2] : [0];
         for (const tick of ticks)
             slots.push({bar, tick});
     }
@@ -226,14 +236,21 @@ export function renderSong(sheet, seed) {
     const beatsPerBar = sheet.meters[0].numerator;
     const beatSeconds = (timeline[0].endSeconds - timeline[0].startSeconds) / beatsPerBar;
 
-    // Drums: kick on 1 (and 3 in 4/4), snare on the other strong beats, hi-hat on eighths.
+    // Drums: kick on 1 (and 3 in 4/4), snare on the other strong beats, hi-hat
+    // on eighths. With downbeat cues a crash opens each phrase and a second
+    // kick on the "and" of 3 sets beat 3 apart from beat 1.
+    const cued = hasDownbeatCues(seed);
     for (const bar of timeline) {
+        if (cued && (bar.number - 1) % PHRASE_BARS === 0)
+            addNoise(out, bar.startSeconds, 1.6, 0.3, random, 1);
         for (let beat = 0; beat < beatsPerBar; beat++) {
             const t = bar.startSeconds + beat * beatSeconds;
             if (beat === 0 || (beatsPerBar === 4 && beat === 2))
                 addKick(out, t);
             else
                 addNoise(out, t, 0.14, 0.35, random, 0);
+            if (cued && beatsPerBar === 4 && beat === 2)
+                addKick(out, t + beatSeconds / 2);
             addNoise(out, t, 0.04, 0.12, random, 1);
             addNoise(out, t + beatSeconds / 2, 0.04, 0.08, random, 1);
         }
