@@ -312,24 +312,39 @@ parts of the page, the lead sheet and the font list among them. The
 previews also follow the playing line and the song's key, so the state
 poll redraws only the previews when either changes. A control mid-drag
 (a slider, the screen map) holds its keys so polls leave them alone, and is
-drawn from the model again when let go (`release`); a slider's drag ends
-wherever the pointer is let go (`holdWhileDragged` watches the window). The lead-sheet modal redraws when
+drawn from the model again when let go (`release`). Holds are counted per
+key, because the map and the Bars per row slider share one. A slider drag
+(`holdWhileDragged`) starts only with the main button, one pointer per
+slider, and ends when its pointer is let go anywhere: on the window's
+pointerup or pointercancel, a move with no button down (its release went
+to a context menu or another window), or the window losing focus. A map
+drag belongs to the pointer that started it (other pointers are ignored)
+and ends when the canvas loses that pointer's capture. The lead-sheet modal redraws when
 its settings, what it shows from `/api/score` (title, progress message,
 score, lyric lines) or the paper's width (a `ResizeObserver`) change.
 With no time to follow (MIDI stopped on the sample sheet, or a song whose
 video clock is missing) the paint loop takes the playhead and highlights
-off; closing the modal does too. The ring-width slider always edits the
-ring it shows; a drag holds every ring's width, so if the ring count
-changes under it (fewer rings chosen elsewhere) it goes on editing the
-ring now shown. The settings-page probe checks, in headless Firefox with
-synthetic pointer events: stopping Play MIDI on a song served without a
-clock, on the sample sheet and by closing the modal; MIDI restarted in
-the same system after scrolling away scrolls back; a ring-3 drag cut to
-Double edits ring 2 and leaves ring 3; drags let go outside the slider
-end (Bars per row, ring width, a ring-1 drag cut to None); and an
-unchanged sheet is not redrawn while the video plays. Page-script
-exceptions fail the probe, and a test keeps its clicks off optional
-chaining, which turned missing elements into silent no-ops.
+off; closing the modal does too. The ring-width slider edits the ring it
+shows, and a drag also holds the ring count, so fewer rings (or None)
+chosen elsewhere mid-drag shows only once the pointer is let go: the
+drag cannot be moved to another ring under the pointer.
+
+The settings-page probe checks, in headless Firefox: stopping Play MIDI
+on a song served without a clock, on the sample sheet and by closing the
+modal; MIDI restarted in the same system after scrolling away scrolls
+back; an unchanged sheet is not redrawn while the video plays. With
+synthetic pointer events: a ring-3 drag with Triple cut to Double keeps
+ring 3 until let go and never writes ring 2, after which thumb, fill and
+readout show ring 2; None likewise waits for the let-go; drags let go
+outside the slider end (Bars per row, ring width), as does a move with
+no button down; a right-button press holds nothing; a second finger on a
+dragged slider neither holds nor releases. With a real mouse (WebDriver
+input actions, real pointer capture): another pointer's down and up do
+not end or take a map drag, and after the canvas loses capture (released
+by script) a release outside the map ends the drag, so later moves only
+hover. Page-script exceptions fail the probe, and a test keeps its
+clicks off optional chaining, which turned missing elements into silent
+no-ops.
 
 ## Pitch capture and the song's key
 

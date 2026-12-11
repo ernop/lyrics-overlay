@@ -52,7 +52,8 @@ const model = {
     furiganaPending: new Set(),
     pending: new Map(),
     sending: false,
-    held: new Set(),
+    // key -> how many drags hold it (the map and a slider can share a key).
+    held: new Map(),
     views: [],
     stateViews: [],
     stageMode: 'lyric', // 'lyric' | 'score' | 'pitch' | 'map'
@@ -220,32 +221,53 @@ function absorb(values) {
         render();
 }
 
-// A held control (a slider or the map mid-drag) ignores polled values; once
-// let go it is drawn from the model again, which a rounded value (bars per
-// row) may have moved off the pointer's position.
-function release(...keys) {
+// A held key (a slider or the map mid-drag) ignores polled values; once
+// every drag holding it lets go it is drawn from the model again, which a
+// rounded value (bars per row) may have moved off the pointer's position.
+function hold(keys) {
     for (const key of keys)
-        model.held.delete(key);
+        model.held.set(key, (model.held.get(key) ?? 0) + 1);
+}
+
+function release(...keys) {
+    for (const key of keys) {
+        const count = model.held.get(key) ?? 0;
+        if (count <= 1)
+            model.held.delete(key);
+        else
+            model.held.set(key, count - 1);
+    }
     render();
 }
 
-// While a control is dragged, polls leave its keys alone (an older value
-// answering late would pull the thumb back). The drag ends where the pointer
-// is let go, which need not be over the control, so the window watches for it.
+// While a slider is dragged, polls leave its keys alone (an older value
+// answering late would pull the thumb back). The drag ends when its pointer
+// is let go anywhere, so the window watches: on pointerup or pointercancel,
+// on a move with the main button no longer down (a release that went to a
+// context menu or another window), or when the window loses focus.
 function holdWhileDragged(input, keys) {
+    let dragging = false;
     input.addEventListener('pointerdown', down => {
+        if (down.button !== 0 || dragging)
+            return;
+        dragging = true;
         const held = keys();
-        for (const key of held)
-            model.held.add(key);
-        const end = up => {
-            if (up.pointerId !== down.pointerId)
+        hold(held);
+        const ends = ['pointerup', 'pointercancel', 'pointermove'];
+        const end = event => {
+            if (event.type !== 'blur' && event.pointerId !== down.pointerId)
                 return;
-            window.removeEventListener('pointerup', end, true);
-            window.removeEventListener('pointercancel', end, true);
+            if (event.type === 'pointermove' && (event.buttons & 1))
+                return;
+            for (const type of ends)
+                window.removeEventListener(type, end, true);
+            window.removeEventListener('blur', end);
+            dragging = false;
             release(...held);
         };
-        window.addEventListener('pointerup', end, true);
-        window.addEventListener('pointercancel', end, true);
+        for (const type of ends)
+            window.addEventListener(type, end, true);
+        window.addEventListener('blur', end);
     });
 }
 
@@ -684,14 +706,7 @@ function buildStage() {
         stage: mapStage,
         canvas: mapCanvas,
         onChange: changes => setMany(changes),
-        onHold: (keys, held) => {
-            if (!held) {
-                release(...keys);
-                return;
-            }
-            for (const key of keys)
-                model.held.add(key);
-        },
+        onHold: (keys, held) => (held ? hold(keys) : release(...keys)),
     });
 
     const monitorBar = el('div', {class: 'seg compact', hidden: 'hidden'});
@@ -985,10 +1000,10 @@ function borderCells() {
         class: 'compact',
         hidden: 'hidden',
     });
-    // The slider always edits the ring it shows. Every ring's width is held
-    // during a drag, so if another page or the desktop changes the ring count
-    // mid-drag the slider moves to the ring now shown and goes on editing it.
-    holdWhileDragged(widthInput, () => [1, 2, 3, 4].map(n => `text-border-${n}-width`));
+    // The slider edits the ring it shows. A drag also holds the ring count,
+    // so another page or the desktop choosing fewer rings (or None) cannot
+    // swap the ring under the pointer: the change shows once it is let go.
+    holdWhileDragged(widthInput, () => ['text-border', `text-border-${activeIdx + 1}-width`]);
     widthInput.addEventListener('input', () => {
         const pos = Number(widthInput.value);
         widthInput.style.setProperty('--pct', `${(pos / SLIDER_STEPS) * 100}%`);

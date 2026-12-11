@@ -677,6 +677,9 @@ export class ScreenPlacementMap {
         canvas.addEventListener('pointermove', event => this._onMove(event));
         canvas.addEventListener('pointerup', event => this._onUp(event));
         canvas.addEventListener('pointercancel', event => this._onUp(event));
+        // The canvas captures the dragging pointer; losing capture for any
+        // reason (a release delivered elsewhere included) ends the drag.
+        canvas.addEventListener('lostpointercapture', event => this._onUp(event));
         canvas.addEventListener('pointerleave', () => {
             if (!this._drag && this._hover) {
                 this._hover = null;
@@ -769,7 +772,8 @@ export class ScreenPlacementMap {
     }
 
     _onDown(event) {
-        if (event.button !== 0 || !this._values)
+        // One box moves at a time; a second finger does nothing.
+        if (event.button !== 0 || !this._values || this._drag)
             return;
         const point = this._stagePoint(event);
         const hit = this._hitTest(point);
@@ -815,6 +819,8 @@ export class ScreenPlacementMap {
             return;
         }
         const drag = this._drag;
+        if (event.pointerId !== drag.pointerId)
+            return;
         const area = this._area();
         const dx = point.x - drag.press.x;
         const dy = point.y - drag.press.y;
@@ -905,12 +911,14 @@ export class ScreenPlacementMap {
     }
 
     _onUp(event) {
-        if (!this._drag)
+        if (!this._drag || event.pointerId !== this._drag.pointerId)
             return;
-        if (this._canvas.hasPointerCapture(event.pointerId))
-            this._canvas.releasePointerCapture(event.pointerId);
+        // Cleared first: releasing capture fires lostpointercapture, which
+        // comes back here and must find the drag already over.
         const held = this._drag.heldKeys;
         this._drag = null;
+        if (this._canvas.hasPointerCapture(event.pointerId))
+            this._canvas.releasePointerCapture(event.pointerId);
         this._guides = {x: [], y: []};
         this._onHold(held, false);
         this._canvas.style.cursor = 'default';

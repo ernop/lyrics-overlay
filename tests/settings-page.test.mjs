@@ -274,13 +274,13 @@ test('settings page switches use aria-checked with accessible labels and timing 
 });
 
 test('browser probes click and dispatch on elements they found, never through optional chaining', () => {
-    // `button?.click()` on a missing element does nothing, so the probe checks
+    // `button?.click()` (or `button.click?.()`) on a missing element does nothing, so the probe checks
     // the wrong state and can pass: lead-sheet header lookups by a class the
     // page never had skipped three steps this way.
     const probes = fs.readdirSync(path.join(ROOT, 'scripts')).filter(name => name.endsWith('.mjs'));
     const silent = probes.flatMap(name => fs.readFileSync(path.join(ROOT, 'scripts', name), 'utf8')
         .split('\n')
         .map((line, i) => ({name, line: i + 1, text: line}))
-        .filter(({text}) => /\?\.(click|dispatchEvent)\(/.test(text)));
+        .filter(({text}) => /\?\.(click|dispatchEvent)\(|\.(click|dispatchEvent)\?\.\(/.test(text)));
     assert.deepEqual(silent.map(({name, line}) => `${name}:${line}`), []);
 });

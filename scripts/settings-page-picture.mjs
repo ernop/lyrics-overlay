@@ -1100,13 +1100,16 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
         throw new Error(`a narrower window did not reflow the lead sheet: ${idle.width} px before, ${reflow.width} px after`);
     console.log(`lead-sheet editor: new progress messages shown, released slider snaps, MIDI marks cleared on stop without a clock, on the sample and on close, restart scrolls back, not redrawn while nothing changes, a narrower window reflows it (${idle.width} -> ${reflow.width} px)`);
 
-    // 8c. The ring-width slider edits the ring it shows. Another page cuts
-    // Triple to Double during a ring-3 drag: the slider moves to ring 2 and
-    // the drag goes on editing ring 2, never ring 3. The pointer is let go
-    // outside the slider (a drag can end anywhere); thumb, fill and readout
-    // then agree, and input without a pointer (keys) still saves. Cut to
-    // None during a ring-1 drag, let go outside: nothing stays held, so a
-    // width set elsewhere afterwards shows.
+    // 8c. Slider drags and what polls may change under them. A ring-width
+    // drag holds the ring count: another page cutting Triple to Double
+    // mid-drag shows only once the pointer is let go (outside the slider),
+    // so the drag edits ring 3, never ring 2; then thumb, fill and readout
+    // show ring 2 before any input, and input without a pointer (keys) saves
+    // ring 2. Cut to None mid-drag likewise. A drag also ends on a move with
+    // no button down (its release went elsewhere); a right-button press holds
+    // nothing; a second finger on a dragged slider neither holds nor
+    // releases. "Held" is read as: a value set elsewhere does not show after
+    // two polls of the page, and shows once let go.
     const {result: ringRes} = await session.send('script.evaluate', {
         target: {context},
         awaitPromise: true,
@@ -1116,63 +1119,104 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
                     await new Promise(r => setTimeout(r, 50));
                 return test();
             };
-            const saved = async () => (await (await fetch('/api/settings')).json()).values;
-            const post = changes => fetch('/api/settings', {
+            const realFetch = window.fetch;
+            let polls = 0;
+            window.fetch = async (url, init) => {
+                const answer = await realFetch(url, init);
+                if (String(url) === '/api/settings' && init?.method === 'GET')
+                    polls++;
+                return answer;
+            };
+            const afterPolls = async n => {
+                const from = polls;
+                await until(() => polls >= from + n);
+                // Let the last answer be absorbed and drawn.
+                await new Promise(r => setTimeout(r, 50));
+                return polls >= from + n;
+            };
+            const saved = async () => (await (await realFetch('/api/settings')).json()).values;
+            const post = changes => realFetch('/api/settings', {
                 method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({changes}),
             });
             const before = await saved();
             const chips = () => document.querySelectorAll('.ring-chip');
             const width = [...document.querySelectorAll('input[type="range"]')].find(i => i.getAttribute('aria-label') === 'Ring width');
             const cellOf = width.closest('.cell-slider');
-            const label = () => cellOf.querySelector('.label')?.textContent ?? '';
-            const readout = () => cellOf.querySelector('.value')?.textContent ?? '';
-            const press = () => width.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true, pointerId: 7}));
-            const letGoOutside = () => document.body.dispatchEvent(new PointerEvent('pointerup', {bubbles: true, pointerId: 7}));
+            const label = () => cellOf.querySelector('.label').textContent;
+            const readout = () => cellOf.querySelector('.value').textContent;
+            const pointer = (type, target, init) => target.dispatchEvent(new PointerEvent(type, {bubbles: true, pointerId: 7, button: 0, buttons: type === 'pointerdown' ? 1 : 0, ...init}));
+            const press = init => pointer('pointerdown', width, init);
+            const letGoOutside = init => pointer('pointerup', document.body, init);
             const move = value => {
                 width.value = value;
                 width.dispatchEvent(new Event('input', {bubbles: true}));
             };
             // Ring width from a slider position, as the page computes it (0.02-0.35).
             const widthAt = pos => Number((0.02 + (pos / 1000) * 0.33).toFixed(3));
-            const seen = {triple: await until(() => chips().length === 3)};
+            const thumbAgrees = () => width.style.getPropertyValue('--pct') === ((Number(width.value) / 1000) * 100) + '%'
+                && readout().startsWith(Math.round(widthAt(Number(width.value)) * 100) + '%');
+            const seen = {};
+            try {
+                await post({'text-border': 'triple', 'text-border-2-width': 0.05, 'text-border-3-width': 0.3});
+                seen.triple = await until(() => chips().length === 3);
 
-            chips()[2].click();
-            const ring3Label = label();
-            press();
-            await post({'text-border': 'double'});
-            seen.cutToDouble = await until(() => chips().length === 2);
-            seen.showsRing2 = label() !== ring3Label && chips()[1].getAttribute('aria-pressed') === 'true';
-            move('900');
-            seen.dragEditsRing2 = await until(async () => (await saved())['text-border-2-width'] === widthAt(900));
-            seen.ring3Untouched = (await saved())['text-border-3-width'] === before['text-border-3-width'];
-            letGoOutside();
-            seen.thumbMatchesReadout = await until(() => width.value === '900'
-                && width.style.getPropertyValue('--pct') === '90%' && readout().startsWith(Math.round(widthAt(900) * 100) + '%'));
-            move('500');
-            seen.keysStillSave = await until(async () => (await saved())['text-border-2-width'] === widthAt(500));
+                chips()[2].click();
+                const ring3Label = label();
+                press();
+                await post({'text-border': 'double'});
+                seen.ringKeptWhileDragged = await afterPolls(2) && chips().length === 3 && label() === ring3Label;
+                move('900');
+                seen.dragEditsRing3 = await until(async () => (await saved())['text-border-3-width'] === widthAt(900));
+                seen.ring2Untouched = (await saved())['text-border-2-width'] === 0.05;
+                letGoOutside();
+                seen.showsRing2 = await until(() => chips().length === 2 && label() !== ring3Label
+                    && chips()[1].getAttribute('aria-pressed') === 'true');
+                seen.thumbShowsRing2 = readout().startsWith('5%') && thumbAgrees();
+                move('500');
+                seen.keysSaveRing2 = await until(async () => (await saved())['text-border-2-width'] === widthAt(500));
 
-            chips()[0].click();
-            press();
-            await post({'text-border': 'none'});
-            seen.none = await until(() => cellOf.hidden);
-            letGoOutside();
-            await post({'text-border': 'single', 'text-border-1-width': 0.2});
-            seen.widthSetElsewhereShown = await until(() => chips().length === 1 && readout().startsWith('20%'));
+                chips()[0].click();
+                press();
+                await post({'text-border': 'none'});
+                seen.noneWaitsForLetGo = await afterPolls(2) && !cellOf.hidden;
+                letGoOutside();
+                seen.noneShown = await until(() => cellOf.hidden);
+                await post({'text-border': 'single', 'text-border-1-width': 0.2});
+                seen.single = await until(() => chips().length === 1 && readout().startsWith('20%'));
 
-            await post({
-                'text-border': before['text-border'],
-                'text-border-1-width': before['text-border-1-width'],
-                'text-border-2-width': before['text-border-2-width'],
-                'text-border-3-width': before['text-border-3-width'],
-            });
-            seen.restored = await until(() => chips().length === 3);
+                press();
+                pointer('pointermove', document.body);
+                await post({'text-border-1-width': 0.15});
+                seen.missedReleaseEnds = await until(() => readout().startsWith('15%') && thumbAgrees());
+
+                press({button: 2, buttons: 2});
+                await post({'text-border-1-width': 0.1});
+                seen.rightPressHoldsNothing = await until(() => readout().startsWith('10%'));
+
+                press();
+                press({pointerId: 9});
+                letGoOutside({pointerId: 9});
+                await post({'text-border-1-width': 0.25});
+                seen.secondFingerLeavesHold = await afterPolls(2) && readout().startsWith('10%');
+                letGoOutside();
+                seen.firstFingerReleases = await until(() => readout().startsWith('25%') && thumbAgrees());
+            } finally {
+                window.fetch = realFetch;
+                await post({
+                    'text-border': before['text-border'],
+                    'text-border-1-width': before['text-border-1-width'],
+                    'text-border-2-width': before['text-border-2-width'],
+                    'text-border-3-width': before['text-border-3-width'],
+                });
+            }
+            seen.restored = await until(async () => JSON.stringify(await saved()) === JSON.stringify(before));
             return JSON.stringify(seen);
         })()`,
     });
     const ring = JSON.parse(ringRes.value);
     if (Object.values(ring).some(v => v !== true))
-        throw new Error(`the ring-width slider did not edit the ring it shows, or a drag let go outside stayed held: ${ringRes.value}`);
-    console.log('settings page: the ring-width slider edits the ring it shows when another page changes the ring count; a drag let go outside the slider ends');
+        throw new Error(`a slider drag let polls change what it edits, or stayed held after it ended: ${ringRes.value}`);
+    console.log('settings page: a ring-width drag keeps its ring until let go; drags end on release anywhere or a buttonless move; right presses and second fingers hold nothing');
 
     // 9. Accessibility & responsive layout checks (Audit #151/#153): all 10 switches
     // use aria-checked with real names, timing buttons explain direction visibly,
@@ -1259,6 +1303,119 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
         || a11y.visibleStepperCount < 3 || a11y.clippedSteppers !== 0)
         throw new Error(`settings page accessibility or narrow-layout checks failed: ${a11yRes.value}`);
     console.log(`settings page: all ${a11y.switchCount} switches valid, visible timing labels, ${a11y.visibleStepperCount} visible steppers unclipped at 1000 px, modal toolbar wraps at 420 px`);
+
+    // 10. A screen-map drag with a real mouse (WebDriver input actions, so
+    // pointer capture is real). The drag belongs to its pointer: another
+    // pointer's up or down does not end or take it. It ends when the canvas
+    // loses the pointer's capture (released here by script, standing in for
+    // the browser taking it): a release outside the canvas then still ends
+    // it, and later moves over the map only hover and write nothing.
+    const {result: mapRes} = await session.send('script.evaluate', {
+        target: {context},
+        awaitPromise: true,
+        expression: `(async () => {
+            // Step 4 left the Full lyrics modal open over the page.
+            const lyricsClose = [...document.querySelectorAll('.lyrics-modal .modal-head button')].find(b => b.textContent.includes('Close'));
+            if (!lyricsClose)
+                return JSON.stringify({error: 'the Full lyrics modal has no Close button'});
+            lyricsClose.click();
+            [...document.querySelectorAll('#stage .stage-bar button')].find(b => b.textContent.trim() === 'Screen map').click();
+            window.scrollTo(0, 0);
+            await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+            const canvas = document.querySelector('canvas[aria-label="Interactive screen placement map"]');
+            const rect = canvas.getBoundingClientRect();
+            window.__probeMap = {posts: 0, pageFetch: window.fetch, realFetch: window.fetch.bind(window)};
+            window.fetch = (url, init) => {
+                if (String(url) === '/api/settings' && init?.method === 'POST')
+                    window.__probeMap.posts++;
+                return window.__probeMap.realFetch(url, init);
+            };
+            canvas.addEventListener('pointerdown', e => { window.__probeMap.pointerId ??= e.pointerId; }, {capture: true});
+            // Find a box to drag by its move cursor: hovering is plain pointermove.
+            for (let gy = 1; gy < 12; gy++) {
+                for (let gx = 1; gx < 20; gx++) {
+                    const x = Math.round(rect.left + rect.width * gx / 20);
+                    const y = Math.round(rect.top + rect.height * gy / 12);
+                    canvas.dispatchEvent(new PointerEvent('pointermove', {bubbles: true, clientX: x, clientY: y}));
+                    if (canvas.style.cursor === 'move' && document.elementFromPoint(x, y) === canvas)
+                        return JSON.stringify({x, y, outsideX: Math.round(rect.right + 40), outsideY: Math.round(rect.bottom + 40),
+                            stage: Math.round(rect.width) + 'x' + Math.round(rect.height)});
+                }
+            }
+            return JSON.stringify({error: 'no box found on the screen map where a real pointer would reach it'});
+        })()`,
+    });
+    const mapAt = JSON.parse(mapRes.value);
+    if (mapAt.error)
+        throw new Error(`screen map probe: ${mapAt.error}`);
+    const mouse = actions => session.send('input.performActions', {
+        context,
+        actions: [{type: 'pointer', id: 'probe-mouse', parameters: {pointerType: 'mouse'}, actions}],
+    });
+    const mapEval = async expression => (await session.send('script.evaluate', {target: {context}, awaitPromise: true, expression})).result.value;
+    const savedBoxes = `(async () => {
+        const values = (await (await window.__probeMap.realFetch('/api/settings')).json()).values;
+        return JSON.stringify(['box', 'score-box', 'pitch-box'].map(key => values[key]));
+    })()`;
+    const waitPosts = `(async () => {
+        for (let i = 0; i < 40 && window.__probeMap.posts === 0; i++)
+            await new Promise(r => setTimeout(r, 50));
+        const posts = window.__probeMap.posts;
+        window.__probeMap.posts = 0;
+        // Let the save land before reading it back.
+        await new Promise(r => setTimeout(r, 300));
+        return posts;
+    })()`;
+    const mapSeen = {};
+    const boxesBefore = await mapEval(savedBoxes);
+    try {
+        await mouse([
+            {type: 'pointerMove', x: mapAt.x, y: mapAt.y},
+            {type: 'pointerDown', button: 0},
+            {type: 'pointerMove', x: mapAt.x + 15, y: mapAt.y + 10, duration: 50},
+        ]);
+        mapSeen.dragWrites = await mapEval(waitPosts) > 0;
+        const boxesDragged = await mapEval(savedBoxes);
+        mapSeen.dragMoved = boxesDragged !== boxesBefore;
+        await mapEval(`(() => {
+            const canvas = document.querySelector('canvas[aria-label="Interactive screen placement map"]');
+            canvas.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true, pointerId: 99, button: 0, buttons: 1, clientX: ${mapAt.x}, clientY: ${mapAt.y}}));
+            canvas.dispatchEvent(new PointerEvent('pointerup', {bubbles: true, pointerId: 99, button: 0, clientX: ${mapAt.x}, clientY: ${mapAt.y}}));
+            return true;
+        })()`);
+        await mouse([{type: 'pointerMove', x: mapAt.x + 30, y: mapAt.y + 20, duration: 50}]);
+        mapSeen.otherPointerIgnored = await mapEval(waitPosts) > 0 && await mapEval(savedBoxes) !== boxesDragged;
+        mapSeen.captureReleased = await mapEval(`(() => {
+            const canvas = document.querySelector('canvas[aria-label="Interactive screen placement map"]');
+            const id = window.__probeMap.pointerId;
+            if (id === undefined || !canvas.hasPointerCapture(id))
+                return false;
+            canvas.releasePointerCapture(id);
+            return true;
+        })()`);
+        await mouse([
+            {type: 'pointerMove', x: mapAt.outsideX, y: mapAt.outsideY, duration: 50},
+            {type: 'pointerUp', button: 0},
+            {type: 'pointerMove', x: mapAt.x, y: mapAt.y, duration: 50},
+            {type: 'pointerMove', x: mapAt.x + 40, y: mapAt.y + 30, duration: 50},
+        ]);
+        mapSeen.hoverWritesNothing = await mapEval(waitPosts) === 0;
+    } finally {
+        await session.send('input.releaseActions', {context});
+        await mapEval(`(async () => {
+            window.fetch = window.__probeMap.pageFetch;
+            const [box, scoreBox, pitchBox] = ${boxesBefore};
+            await fetch('/api/settings', {
+                method: 'POST', headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({changes: {box, 'score-box': scoreBox, 'pitch-box': pitchBox}}),
+            });
+            return true;
+        })()`);
+    }
+    mapSeen.restored = await mapEval(savedBoxes) === boxesBefore;
+    if (Object.values(mapSeen).some(v => v !== true))
+        throw new Error(`a screen-map drag was ended or taken by another pointer, or outlived its pointer capture: ${JSON.stringify({...mapSeen, at: mapAt})}`);
+    console.log(`settings page: a real-mouse screen-map drag (${mapAt.stage} map) keeps its pointer and ends when it loses capture`);
 
     await session.send('session.end', {});
     session.close();
