@@ -6,8 +6,9 @@
 //   archive-outbox.json     videos with something ytarchive has not taken yet
 //   keys/<videoId>.json     chroma heard so far for the song's key (song-key.js)
 //   scores/<videoId>.json   extracted lead-vocal melody score (score-generator.js)
-//   vocals/<videoId>.flac   the score's lead vocal, 16 kHz mono, kept for re-timing
-//                           its words (written by generate-score.py)
+//   vocals/<videoId>.<run>.flac  a run's lead vocal, 16 kHz mono, kept for
+//                           re-timing the words (written by generate-score.py);
+//                           the score names its run (`leadVocalRun`)
 
 import GLib from 'gi://GLib';
 import Gio from 'gi://Gio';
@@ -35,9 +36,32 @@ export class JsonStore {
         return this._root;
     }
 
-    /** Where a song's lead vocal is kept; the extractor writes it, the re-timer reads it. */
-    leadVocalPath(videoId) {
-        return this._videoPath('vocals', videoId, '.flac');
+    /** Where one extraction run keeps a song's lead vocal; the extractor writes it, the re-timer reads it. */
+    leadVocalPath(videoId, run) {
+        if (!Number.isSafeInteger(run) || run <= 0)
+            throw new Error('Invalid lead vocal run');
+        return this._videoPath('vocals', videoId, `.${run}.flac`);
+    }
+
+    /** Deletes every kept lead vocal of the song but run `keep` (null: all); returns how many. */
+    pruneLeadVocals(videoId, keep) {
+        const prefix = GLib.path_get_basename(this._videoPath('vocals', videoId, '.'));
+        const dir = Gio.File.new_for_path(this._path('vocals'));
+        // The owner may delete the folder to remove the kept vocals (README).
+        if (!dir.query_exists(null))
+            return 0;
+        const children = dir.enumerate_children('standard::name', Gio.FileQueryInfoFlags.NONE, null);
+        const doomed = [];
+        for (let info = children.next_file(null); info; info = children.next_file(null)) {
+            const name = info.get_name();
+            const run = name.startsWith(prefix) && name.endsWith('.flac') ? name.slice(prefix.length, -'.flac'.length) : null;
+            if (run !== null && /^\d+$/u.test(run) && Number(run) !== keep)
+                doomed.push(name);
+        }
+        children.close(null);
+        for (const name of doomed)
+            dir.get_child(name).delete(null);
+        return doomed.length;
     }
 
     /** Video ids of every stored score. */

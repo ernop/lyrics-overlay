@@ -529,11 +529,22 @@ Active when `scoreGenerator` is configured in `settings.json` and either
      optional GPU gate reservation).
   3. Persists the JSON score (including stable per-note `id`, `chords`, and
      user `edits`) under `~/.local/state/lyrics-overlay/scores/<videoId>.json`
-     via `store.saveScore()`, and publishes the lead vocal as 16 kHz mono FLAC
-     in `vocals/<videoId>.flac` (`--keep-lead-vocal`, about 5 MB a song) only
-     after every extraction stage succeeds with notes (partial files cleaned up
-     in a `finally`), so a failed re-extraction never overwrites the vocal
-     paired with the preserved previous score.
+     via `store.saveScore()`. Each run keeps its lead vocal as 16 kHz mono
+     FLAC in its own file, `vocals/<videoId>.<run>.flac` (`--keep-lead-vocal`,
+     about 5 MB a song; `run` is the run's start time in ms), written after
+     every stage has succeeded with notes (partial files cleaned up in a
+     `finally`) and reported as `keptLeadVocal`. The score names its file
+     (`leadVocalRun`), and re-timing reads that file. The service deletes the
+     song's other kept vocals (`store.pruneLeadVocals`) only after the new
+     score is saved; a run that fails, or is cancelled, leaves the stored
+     score and its vocal as they were and its own file is deleted, so a score
+     and its vocal always come from the same run.
+  4. Cancelling a run (another song, a new request, shutdown) sends SIGTERM
+     and waits: the generator's promise settles only when the extractor has
+     exited (it is killed, with a log line, 20 s after SIGTERM), and the
+     service starts nothing new until then; a request made meanwhile starts
+     as soon as it has (the panel says it is waiting for the previous run to
+     stop, and Cancel drops it).
 - **Lyric words on the vocal** (`_align_lyric_words`): when the reference
   lyrics are synced, the record's `words` are those lyric words, timed by
   forced alignment against the isolated lead vocal (torchaudio `MMS_FA`, a

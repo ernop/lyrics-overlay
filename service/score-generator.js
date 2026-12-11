@@ -3,9 +3,10 @@
 // beat_this beats/downbeats -> faster-whisper word timings -> GAME-large
 // vocal note transcription -> scale/key + beat-grid quantization).
 //
-// Keeps strong JS references to the active Gio.Subprocess, streams, and
-// cancellable until completion so GJS GC cannot collect them mid-run.
-// Never logs lyric text.
+// Keeps strong JS references to the active Gio.Subprocess and its streams
+// until completion so GJS GC cannot collect them mid-run. A cancelled run
+// ends when its process has exited, since until then it may still write
+// files (the kept lead vocal). Never logs lyric text.
 
 import GLib from 'gi://GLib';
 import Gio from 'gi://Gio';
@@ -79,6 +80,9 @@ export function validateScoreGeneratorConfig(raw, path) {
 
 const encoder = new TextEncoder();
 
+/** Seconds a cancelled extractor has to exit after SIGTERM before it is killed. */
+const KILL_AFTER_SECONDS = 20;
+
 /**
  * Runs one extractor process: writes `input` (when given) to a private JSON
  * file passed as `inputArg <path>`, streams `stage:` lines to `onStage`, and
@@ -87,8 +91,8 @@ const encoder = new TextEncoder();
  * but "already gone" is logged, never assumed done.
  */
 function runExtractor({argv, input, inputArg, inputDir, inputName, projectDir, videoId, what, log, onStage}) {
-    const cancellable = new Gio.Cancellable();
     let cancelled = false;
+    let killTimer = 0;
     let inputPath = '';
     let proc = null;
 
@@ -133,7 +137,7 @@ function runExtractor({argv, input, inputArg, inputDir, inputName, projectDir, v
 
             const readStderr = (async () => {
                 for (;;) {
-                    const [line] = await stderrReader.read_line_async(GLib.PRIORITY_DEFAULT, cancellable);
+                    const [line] = await stderrReader.read_line_async(GLib.PRIORITY_DEFAULT, null);
                     if (line === null)
                         break;
                     const trimmed = line.trim();
@@ -154,7 +158,7 @@ function runExtractor({argv, input, inputArg, inputDir, inputName, projectDir, v
 
             const readStdout = (async () => {
                 for (;;) {
-                    const [line] = await stdoutReader.read_line_async(GLib.PRIORITY_DEFAULT, cancellable);
+                    const [line] = await stdoutReader.read_line_async(GLib.PRIORITY_DEFAULT, null);
                     if (line === null)
                         break;
                     const trimmed = line.trim();
@@ -169,7 +173,7 @@ function runExtractor({argv, input, inputArg, inputDir, inputName, projectDir, v
             })();
 
             await Promise.all([readStdout, readStderr]);
-            await proc.wait_async(cancellable);
+            await proc.wait_async(null);
 
             if (cancelled)
                 return {ok: false, cancelled: true, error: 'cancelled'};
@@ -200,6 +204,9 @@ function runExtractor({argv, input, inputArg, inputDir, inputName, projectDir, v
             log(`${what} error for ${videoId}: ${error.message}`);
             return {ok: false, error: error.message};
         } finally {
+            if (killTimer)
+                GLib.source_remove(killTimer);
+            killTimer = 0;
             cleanupInput();
             proc = null;
         }
@@ -207,17 +214,21 @@ function runExtractor({argv, input, inputArg, inputDir, inputName, projectDir, v
 
     return {
         promise,
+        /** Asks the process to stop; the promise settles when it has exited. */
         cancel() {
             if (cancelled)
                 return;
             cancelled = true;
-            try {
-                proc?.send_signal(15);
-            } catch {
-                // Process already exited.
-            }
-            cancellable.cancel();
-            cleanupInput();
+            if (!proc)
+                return;
+            // Race-free: an exited subprocess is not signalled.
+            proc.send_signal(15);
+            killTimer = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, KILL_AFTER_SECONDS, () => {
+                killTimer = 0;
+                log(`${what} for ${videoId} did not exit ${KILL_AFTER_SECONDS} s after SIGTERM; killing it`);
+                proc?.force_exit();
+                return GLib.SOURCE_REMOVE;
+            });
         },
     };
 }

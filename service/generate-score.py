@@ -2236,10 +2236,10 @@ def _analyze_audio(
         notes = _quantize_notes_to_beats(raw_notes, beats, downbeats, bpm, meter, words)
         median_midi = _weighted_median_midi(notes)
         timings["quantize"] = round(time.monotonic() - ts, 2)
-        # Publish the permanent kept lead vocal only once every stage has
-        # succeeded with usable notes, so a failed re-extraction never
-        # replaces the vocal paired with the preserved previous score.
-        if keep_lead_vocal is not None and notes:
+        # The kept lead vocal is this run's own file (the service names it per
+        # run), written last; the service adopts it with the new score.
+        kept_lead_vocal = keep_lead_vocal is not None and bool(notes)
+        if kept_lead_vocal:
             _keep_lead_vocal(lead_wav, keep_lead_vocal, env)
         timings["total"] = round(time.monotonic() - t0, 2)
 
@@ -2255,6 +2255,7 @@ def _analyze_audio(
         "key": key,
         "medianMidi": median_midi,
         "voiceCount": voice_count,
+        "keptLeadVocal": kept_lead_vocal,
         "language": language,
         **({"language_probability": language_prob} if language_prob is not None else {}),
         "beats": beats,

@@ -15,7 +15,8 @@ function fakeCore(startMs = 1000) {
         saveSearch: () => {},
         loadScore: () => null,
         saveScore: () => {},
-        leadVocalPath: id => `/state/vocals/${id}.flac`,
+        leadVocalPath: (id, run) => `/state/vocals/${id}.${run}.flac`,
+        pruneLeadVocals: () => 0,
     };
     const core = new LyricsCore({
         store,

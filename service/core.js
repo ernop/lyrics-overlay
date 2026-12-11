@@ -267,6 +267,8 @@ function scoreStageMessage(stage) {
             return `Extracting melody \u00b7 waiting for GPU (${why})`;
     }
     switch (raw) {
+    case 'stopping':
+        return 'Extracting melody \u00b7 waiting for the previous run to stop';
     case 'audio':
         return 'Extracting melody \u00b7 loading audio';
     case 'gpu-wait':
@@ -439,8 +441,13 @@ function sheetLyricLines(lines, offsetSeconds) {
 }
 
 /** A score as the views get it: what only re-timing its words reads stays in the service. */
-function drawnScore({alignedLines: _lines, heardWords: _heard, ...drawn}) {
+function drawnScore({alignedLines: _lines, heardWords: _heard, leadVocalRun: _run, ...drawn}) {
     return drawn;
+}
+
+/** Whether a score's words can be timed again: its lines, Whisper's words and the lead vocal it was made with. */
+function retimable(score) {
+    return Array.isArray(score?.alignedLines) && Array.isArray(score?.heardWords) && Number.isSafeInteger(score?.leadVocalRun);
 }
 
 /**
@@ -501,6 +508,8 @@ export class LyricsCore {
         this._running = null;
         this._generating = null;
         this._scoring = null;
+        this._scoreCancelling = null; // a cancelled job until its extractor has exited
+        this._scoreAfterCancel = null; // {videoId, identity, options}: started once it has
         this._retiming = null; // {videoId, lines, handle}
         this._retimeError = null; // {videoId, error}: the last failed re-timing, shown until the next try
         this._scoreFailure = null; // {videoId, error, at, busy}: a failed re-extraction of a song that kept its sheet
@@ -875,6 +884,11 @@ export class LyricsCore {
         case 'cancelScore': {
             if (this._pendingRefreshAll?.videoId === session?.videoId)
                 this._pendingRefreshAll = null;
+            if (!this._scoring && this._scoreAfterCancel) {
+                this._scoreAfterCancel = null;
+                this._refresh();
+                return {ok: true, cancelled: true};
+            }
             if (!this._scoring)
                 return {ok: true, cancelled: false};
             const {videoId} = this._scoring;
@@ -1753,10 +1767,14 @@ export class LyricsCore {
     // ----- automatic lead-vocal melody score extraction
 
     _cancelScore(reason) {
+        this._scoreAfterCancel = null;
         const active = this._scoring;
         if (!active)
             return;
         this._scoring = null;
+        // Until the extractor has exited it may still write this run's lead
+        // vocal, so nothing new starts before then.
+        this._scoreCancelling = active;
         this._deps.log(`score ${active.videoId}: cancelled (${reason})`);
         active.handle.cancel();
     }
@@ -1799,7 +1817,7 @@ export class LyricsCore {
         if (this._scoring?.backfill && session && session.videoId !== this._scoring.videoId
             && this._scoreWanted(session, this._video(session.videoId), now))
             this._cancelScore('yielded to the song playing');
-        if (this._scoring || !session)
+        if (this._scoring || this._scoreCancelling || !session)
             return;
         // Wait for an active LRCLIB lookup on this song before auto-starting score
         // extraction, so LRCLIB wording & reference timing feed into the vocal pass.
@@ -1847,7 +1865,12 @@ export class LyricsCore {
         return referenceLyricLines(effective, Number(record.offsetSeconds) || 0);
     }
 
-    _startScore(videoId, identity, {force, quality = 'standard', freshAudio = false, activateLyrics = false, backfill = false}) {
+    _startScore(videoId, identity, options) {
+        if (this._scoreCancelling) {
+            this._scoreAfterCancel = {videoId, identity, options};
+            return;
+        }
+        const {force, quality = 'standard', freshAudio = false, activateLyrics = false, backfill = false} = options;
         const startedAt = this._deps.clock.now();
         const record = this._video(videoId);
         const refPlain = referencePlainLyrics(this._referenceLyricsFor(record));
@@ -1866,10 +1889,23 @@ export class LyricsCore {
             quality: quality === 'high' ? 'high' : 'standard',
             backfill: Boolean(backfill),
             stage: 'audio',
+            // Names this run's kept lead vocal, so it never replaces the file
+            // the stored score was made with (docs/architecture.md).
+            vocalRun: startedAt,
             handle: null,
         };
         this._scoring = job;
         const finish = result => {
+            if (this._scoreCancelling === job) {
+                this._scoreCancelling = null;
+                this._deps.store.pruneLeadVocals(videoId, this._score(videoId)?.leadVocalRun ?? null);
+                const next = this._scoreAfterCancel;
+                this._scoreAfterCancel = null;
+                if (next)
+                    this._startScore(next.videoId, next.identity, next.options);
+                this._refresh();
+                return;
+            }
             if (this._scoring !== job)
                 return;
             this._scoring = null;
@@ -1878,6 +1914,7 @@ export class LyricsCore {
                 quality: job.quality,
                 activateLyrics: job.activateLyrics,
                 alignedLines,
+                vocalRun: job.vocalRun,
             });
         };
         let handle;
@@ -1887,7 +1924,7 @@ export class LyricsCore {
                 identity,
                 plainLyrics: refPlain,
                 lyricLines: alignedLines,
-                leadVocalPath: this._deps.store.leadVocalPath(videoId),
+                leadVocalPath: this._deps.store.leadVocalPath(videoId, job.vocalRun),
                 force: Boolean(force),
                 freshAudio: Boolean(freshAudio),
                 quality: job.quality,
@@ -1911,12 +1948,14 @@ export class LyricsCore {
         handle.promise.then(finish, error => finish({ok: false, error: error.message}));
     }
 
-    _finishScore(videoId, identity, result, {elapsedMs, quality = 'standard', activateLyrics = false, alignedLines}) {
+    _finishScore(videoId, identity, result, {elapsedMs, quality = 'standard', activateLyrics = false, alignedLines, vocalRun}) {
         const {store, clock, log} = this._deps;
         const now = clock.now();
-        if (result?.cancelled)
-            return;
         if (!result?.ok || !Array.isArray(result.notes) || !result.notes.length) {
+            // A run that did not make the stored score leaves no lead vocal.
+            store.pruneLeadVocals(videoId, this._score(videoId)?.leadVocalRun ?? null);
+            if (result?.cancelled)
+                return;
             const status = result?.skip ? 'skipped' : 'error';
             const error = String(result?.error || 'Could not extract vocal melody');
             // A failed re-extraction keeps the sheet the song had (docs/product.md,
@@ -1964,6 +2003,7 @@ export class LyricsCore {
             // and Whisper's own words, for lines the aligner cannot read.
             alignedLines,
             ...(Array.isArray(result.heardWords) ? {heardWords: result.heardWords} : {}),
+            ...(result.keptLeadVocal === true ? {leadVocalRun: vocalRun} : {}),
             wordsAt: now,
             edits: preservedEdits,
         };
@@ -1973,6 +2013,8 @@ export class LyricsCore {
             this._scoreFailure = null;
         this._scores.set(videoId, record);
         store.saveScore?.(record);
+        // Only now, with the new score saved, does the old lead vocal go.
+        store.pruneLeadVocals(videoId, record.leadVocalRun ?? null);
 
         // Reuse the isolated lead-vocal Whisper transcript to produce fused
         // lyrics (combining LRCLIB's exact words & relative timing with the
@@ -2037,7 +2079,7 @@ export class LyricsCore {
         const score = this._score(videoId);
         if (!score || score.status !== 'ready')
             return {ok: false, error: 'No stored sheet for this song'};
-        if (this._scoring)
+        if (this._scoring || this._scoreCancelling)
             return {ok: false, busy: true, error: 'Another melody is being extracted.'};
         const identity = this._video(videoId).identity;
         if (!identity)
@@ -2086,7 +2128,7 @@ export class LyricsCore {
                     videoId,
                     status: score?.status ?? 'missing',
                     at: score?.at ?? null,
-                    retimable: Array.isArray(score?.alignedLines) && Array.isArray(score?.heardWords),
+                    retimable: retimable(score),
                     failure: failure ? {error: failure.error, at: failure.at, busy: failure.busy} : null,
                 };
             }),
@@ -2118,7 +2160,7 @@ export class LyricsCore {
             return {ok: false, error: 'The melody is being extracted; its words are timed with it.'};
         if (this._retiming)
             return this._retiming.videoId === videoId ? {ok: true} : {ok: false, error: "Another song's words are being re-timed."};
-        if (!Array.isArray(score.alignedLines) || !Array.isArray(score.heardWords))
+        if (!retimable(score))
             return {ok: false, error: 'This melody was extracted before words could be re-timed; extract it again.'};
         const lines = this._alignmentLines(this._video(videoId));
         const startedAt = this._deps.clock.now();
@@ -2140,7 +2182,7 @@ export class LyricsCore {
         try {
             job.handle = this._deps.retimeWords({
                 videoId,
-                leadVocalPath: this._deps.store.leadVocalPath(videoId),
+                leadVocalPath: this._deps.store.leadVocalPath(videoId, score.leadVocalRun),
                 lyricLines: lines,
                 heardWords: score.heardWords,
                 onStage: () => {},
@@ -2225,6 +2267,18 @@ export class LyricsCore {
                 status: 'running',
                 stage: this._scoring.stage,
                 message: scoreStageMessage(this._scoring.stage),
+                bpm: null,
+                meter: null,
+                key: null,
+                noteCount: 0,
+            };
+        }
+        if (this._scoreAfterCancel?.videoId === session.videoId) {
+            return {
+                available,
+                status: 'running',
+                stage: 'stopping',
+                message: scoreStageMessage('stopping'),
                 bpm: null,
                 meter: null,
                 key: null,

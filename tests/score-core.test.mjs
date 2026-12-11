@@ -24,6 +24,7 @@ const LRC = [
 const SAMPLE_SCORE = {
     ok: true,
     version: 2,
+    keptLeadVocal: true,
     bpm: 72,
     meter: [3, 4],
     beats: [10.0, 10.833, 11.667, 12.5, 13.333, 14.167, 15.0, 15.833, 16.667],
@@ -56,7 +57,8 @@ const SAMPLE_SCORE = {
 
 function makeHarness({generateScore, retimeWords, scoreEnabled = false, onSearch = null} = {}) {
     let now = 1_700_000_000_000;
-    const saved = {videos: new Map(), searches: new Map(), scores: new Map(), budget: null};
+    // vocals: the kept lead-vocal files present, as `${videoId}.${run}`
+    const saved = {videos: new Map(), searches: new Map(), scores: new Map(), vocals: new Set(), budget: null};
     const states = [];
     const lines = [];
     const scores = [];
@@ -69,7 +71,13 @@ function makeHarness({generateScore, retimeWords, scoreEnabled = false, onSearch
         saveBudget: state => { saved.budget = state; },
         loadScore: id => (saved.scores.has(id) ? structuredClone(saved.scores.get(id)) : null),
         saveScore: rec => saved.scores.set(rec.videoId, structuredClone(rec)),
-        leadVocalPath: id => `/state/vocals/${id}.flac`,
+        leadVocalPath: (id, run) => `/state/vocals/${id}.${run}.flac`,
+        pruneLeadVocals: (id, keep) => {
+            for (const file of [...saved.vocals]) {
+                if (file.startsWith(`${id}.`) && file !== `${id}.${keep}`)
+                    saved.vocals.delete(file);
+            }
+        },
         listScoreIds: () => [...saved.scores.keys()].sort(),
     };
     let nextHandle = 1;
@@ -210,8 +218,9 @@ test('a score keeps what its words were aligned to, says when the lyrics moved, 
     await h.flush();
     h.core.command({op: 'generateScore', force: true});
     await h.flush();
-    assert.equal(extractions[0].leadVocalPath, '/state/vocals/grace001.flac', 'the extraction keeps the lead vocal');
+    assert.match(extractions[0].leadVocalPath, /^\/state\/vocals\/grace001\.\d+\.flac$/u, 'the run keeps its own lead vocal');
     const stored = h.saved.scores.get('grace001');
+    assert.equal(extractions[0].leadVocalPath, `/state/vocals/grace001.${stored.leadVocalRun}.flac`, 'the score names that run');
     assert.deepEqual(stored.alignedLines, extractions[0].lyricLines);
     assert.deepEqual(stored.heardWords, heardWords);
     const timing = () => h.core.state().score.wordTiming;
@@ -232,7 +241,7 @@ test('a score keeps what its words were aligned to, says when the lyrics moved, 
         {time: 9, text: 'Amazing grace, how sweet the sound'},
         {time: 15, text: 'That saved a wretch like me'},
     ]);
-    assert.deepEqual([retimes[0].args.leadVocalPath, retimes[0].args.heardWords], ['/state/vocals/grace001.flac', heardWords]);
+    assert.deepEqual([retimes[0].args.leadVocalPath, retimes[0].args.heardWords], [extractions[0].leadVocalPath, heardWords]);
     assert.deepEqual(h.core.command({op: 'retimeWords'}), {ok: true}, 'a second press while it runs changes nothing');
     assert.equal(retimes.length, 1);
     const retimed = [{word: 'Amazing', start: 9.4, end: 10.9}];
@@ -356,11 +365,17 @@ test('stored songs are re-extracted in the backfill lane, one at a time, and ste
     assert.equal(listed.extracting, 'grace001');
     assert.deepEqual(listed.songs.map(song => [song.videoId, song.status, song.retimable]), [['grace001', 'ready', true]]);
 
-    // Another song starts playing: the stored song steps aside for it.
+    // Another song starts playing: the stored song steps aside for it, once
+    // its extractor has exited (until then it may still write files).
     h.report(5, true, 'other0001');
     await h.flush();
     await h.flush();
     assert.equal(calls[1].cancelled, true);
+    assert.equal(calls.length, 2, 'nothing starts while the cancelled extractor runs');
+    assert.equal(h.core.command({op: 'reextractStored', videoId: 'grace001'}).busy, true);
+    calls[1].resolve({ok: false, cancelled: true, error: 'cancelled'});
+    await h.flush();
+    await h.flush();
     assert.equal(calls.at(-1).args.videoId, 'other0001');
     assert.equal(calls.at(-1).args.backfill, false);
     assert.equal(h.core.storedScores().extracting, 'other0001');
@@ -920,4 +935,62 @@ test('displayed generated lyrics participate in stale word detection, re-timing,
     // Service shutdown cancels an active word re-timing subprocess.
     h.core.shutdown();
     assert.equal(retimes[0].cancelled, true);
+});
+
+test('each run keeps its own lead vocal; the score adopts it only on success, and a failed or cancelled run leaves none', async () => {
+    const calls = [];
+    const h = makeHarness({
+        scoreEnabled: false,
+        generateScore: args => {
+            const call = {args, cancelled: false, resolve: null};
+            calls.push(call);
+            return {promise: new Promise(r => { call.resolve = r; }), cancel: () => { call.cancelled = true; }};
+        },
+    });
+    // The stand-in extractor writes its run's file before it answers.
+    const write = call => h.saved.vocals.add(call.args.leadVocalPath.replace('/state/vocals/', '').replace(/\.flac$/u, ''));
+    h.report(10.5, true);
+    await h.flush();
+    h.core.command({op: 'generateScore', force: true});
+    write(calls[0]);
+    calls[0].resolve(structuredClone(SAMPLE_SCORE));
+    await h.flush();
+    const first = h.saved.scores.get('grace001').leadVocalRun;
+    assert.deepEqual([...h.saved.vocals], [`grace001.${first}`]);
+
+    // A re-extraction that fails after writing its vocal keeps the sheet and its vocal.
+    h.advance(60_000);
+    h.report(20, true);
+    h.core.command({op: 'generateScore', force: true});
+    write(calls[1]);
+    calls[1].resolve({ok: false, error: 'extractor exited with status 1 after its result'});
+    await h.flush();
+    assert.equal(h.saved.scores.get('grace001').leadVocalRun, first);
+    assert.deepEqual([...h.saved.vocals], [`grace001.${first}`], 'the failed run left no file');
+
+    // A cancelled run ends when its extractor exits; a request made meanwhile waits for that.
+    h.advance(60_000);
+    h.report(30, true);
+    h.core.command({op: 'generateScore', force: true});
+    h.core.command({op: 'cancelScore'});
+    h.core.command({op: 'generateScore', force: true});
+    assert.deepEqual(h.core.command({op: 'cancelScore'}), {ok: true, cancelled: true}, 'a waiting request can be cancelled too');
+    h.core.command({op: 'generateScore', force: true, quality: 'high'});
+    assert.equal(calls.length, 3, 'the new request waits for the cancelled extractor');
+    assert.deepEqual([h.core.state().score.status, h.core.state().score.message],
+        ['running', 'Extracting melody \u00b7 waiting for the previous run to stop']);
+    write(calls[2]);
+    calls[2].resolve({ok: false, cancelled: true, error: 'cancelled'});
+    await h.flush();
+    assert.deepEqual([...h.saved.vocals], [`grace001.${first}`], 'the cancelled run left no file');
+    assert.equal(calls.length, 4);
+    assert.equal(calls[3].args.quality, 'high');
+
+    // A successful run replaces the vocal only once its score is saved.
+    write(calls[3]);
+    calls[3].resolve(structuredClone(SAMPLE_SCORE));
+    await h.flush();
+    const second = h.saved.scores.get('grace001').leadVocalRun;
+    assert.notEqual(second, first);
+    assert.deepEqual([...h.saved.vocals], [`grace001.${second}`]);
 });

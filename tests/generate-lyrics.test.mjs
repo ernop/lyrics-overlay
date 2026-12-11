@@ -891,3 +891,50 @@ loop.run();
         fs.rmSync(tmp, {recursive: true, force: true});
     }
 });
+
+test('a cancelled score extraction settles only once its process has exited', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'lyrics-overlay-cancel-'));
+    try {
+        // The stand-in takes a second to stop after SIGTERM and writes a
+        // file on the way out, as the extractor's last stage may.
+        const marker = path.join(tmp, 'exited');
+        const started = path.join(tmp, 'started');
+        const slowStop = path.join(tmp, 'slow-stop.py');
+        fs.writeFileSync(slowStop, `#!/usr/bin/env python3
+import pathlib, signal, sys, time
+def stop(signum, frame):
+    time.sleep(1)
+    pathlib.Path(${JSON.stringify(marker)}).write_text("done")
+    sys.exit(143)
+signal.signal(signal.SIGTERM, stop)
+pathlib.Path(${JSON.stringify(started)}).write_text("yes")
+time.sleep(30)
+`, {mode: 0o755});
+        const driver = path.join(tmp, 'cancel-driver.js');
+        fs.writeFileSync(driver, `
+import GLib from 'gi://GLib';
+import {createScoreGenerator, validateScoreGeneratorConfig} from ${JSON.stringify(`file://${path.join(root, 'service', 'score-generator.js')}`)};
+const loop = new GLib.MainLoop(null, false);
+const cfg = validateScoreGeneratorConfig({command: [${JSON.stringify(slowStop)}]}, 's.json');
+const gen = createScoreGenerator({config: cfg, projectDir: ${JSON.stringify(root)}, runtimeDir: ${JSON.stringify(tmp)}, ytarchiveUrl: null, log: () => {}});
+const run = gen({videoId: 'v1', identity: {artist: 'A', title: 'B', durationSeconds: 10}, force: true});
+GLib.timeout_add(GLib.PRIORITY_DEFAULT, 50, () => {
+    if (!GLib.file_test(${JSON.stringify(started)}, GLib.FileTest.EXISTS))
+        return GLib.SOURCE_CONTINUE;
+    run.cancel();
+    return GLib.SOURCE_REMOVE;
+});
+run.promise.then(result => {
+    print(JSON.stringify({result, exitedFirst: GLib.file_test(${JSON.stringify(marker)}, GLib.FileTest.EXISTS)}));
+    loop.quit();
+});
+loop.run();
+`);
+        const {stdout} = await execFileAsync('gjs', ['-m', driver], {timeout: 15_000});
+        const out = JSON.parse(stdout);
+        assert.deepEqual(out.result, {ok: false, cancelled: true, error: 'cancelled'});
+        assert.equal(out.exitedFirst, true, 'the promise waited for the process to exit');
+    } finally {
+        fs.rmSync(tmp, {recursive: true, force: true});
+    }
+});

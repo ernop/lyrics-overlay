@@ -505,6 +505,9 @@ const quality = qIdx >= 0 ? process.argv[qIdx + 1] : 'standard';
 const log = fs.existsSync(${JSON.stringify(argvLog)}) ? JSON.parse(fs.readFileSync(${JSON.stringify(argvLog)}, 'utf8')) : [];
 log.push({quality, freshAudio: process.argv.includes('--fresh-audio')});
 fs.writeFileSync(${JSON.stringify(argvLog)}, JSON.stringify(log));
+const keepAt = process.argv.indexOf('--keep-lead-vocal');
+if (keepAt >= 0)
+    fs.writeFileSync(process.argv[keepAt + 1], 'lead vocal');
 process.stderr.write('stage:melody\\n');
 process.stdout.write(JSON.stringify({
     ok: true,
@@ -522,9 +525,10 @@ process.stdout.write(JSON.stringify({
     ],
     chords: [{bar: 1, beatInBar: 0, start: 0, end: 2, root: 0, quality: 'major', symbol: 'C'}],
     voicesDetected: 1,
+    keptLeadVocal: keepAt >= 0,
 }) + '\\n');
 `);
-    const {port} = await startService(t, {
+    const {port, dir: serviceDir} = await startService(t, {
         scoreGenerator: {
             command: [process.execPath, stubScore],
             device: 'cpu',
@@ -548,6 +552,15 @@ process.stdout.write(JSON.stringify({
     }, 'high-quality score extraction');
     assert.equal(ready.state.score.quality, 'high', '/api/command must forward quality="high" to generateScore');
     assert.deepEqual(JSON.parse(fs.readFileSync(argvLog, 'utf8')), [{quality: 'high', freshAudio: false}]);
+    const vocalsDir = path.join(serviceDir, 'service-state', 'vocals');
+    const keptVocals = () => fs.readdirSync(vocalsDir).sort();
+    const storedRun = () => JSON.parse(fs.readFileSync(path.join(serviceDir, 'service-state', 'scores', 'scorevid123.json'), 'utf8')).leadVocalRun;
+    assert.deepEqual(keptVocals(), [`scorevid123.${storedRun()}.flac`], 'the score names the lead vocal its run kept');
+    // Extracted again: the new run's vocal replaces the old one once its score is saved.
+    const firstRun = storedRun();
+    assert.deepEqual(JSON.parse((await pagePost(port, '/api/command', {op: 'generateScore', force: true, quality: 'standard'})).body), {ok: true});
+    await waitFor(() => storedRun() !== firstRun, 'the second extraction');
+    assert.deepEqual(keptVocals(), [`scorevid123.${storedRun()}.flac`]);
 
     const edit = await pagePost(port, '/api/score/edit', {videoId: 'scorevid123', edits: {tempoMul: 2}});
     assert.equal(edit.status, 200);
