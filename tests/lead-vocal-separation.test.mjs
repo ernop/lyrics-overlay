@@ -32,6 +32,13 @@ class Separator:
         if "empty:" + self.model in failing:
             return []
         name = f"{self.model}.wav"
+        if "zero:" + self.model in failing:
+            sf.write(str(self.out / name), np.zeros((0, 1), dtype=np.float32), 16000)
+            return [name]
+        if "rate:" + self.model in failing:
+            t = np.arange(8000) / 8000
+            sf.write(str(self.out / name), 0.3 * np.sin(2 * np.pi * 220 * t), 8000)
+            return [name]
         t = np.arange(16000) / 16000
         sf.write(str(self.out / name), 0.3 * np.sin(2 * np.pi * 220 * t), 16000)
         return [name]
@@ -76,4 +83,14 @@ test('a failed first karaoke model is reported when the second one splits the le
 test('when every karaoke model fails, the run fails with each reason', {skip: needsVenv}, async () => {
     const out = await separate([FIRST, `empty:${SECOND}`]);
     assert.equal(out.raised, `lead-vocal separation failed with every karaoke model (${FIRST}: RuntimeError: cannot load ${FIRST}; ${SECOND}: produced no lead vocal stem)`);
+});
+
+test('empty or rate-mismatched karaoke stems are rejected instead of falling back to full vocals', {skip: needsVenv}, async () => {
+    const recovered = await separate([`zero:${FIRST}`]);
+    assert.equal(recovered.leadIsVocals, false);
+    assert.deepEqual(recovered.errors, [`${FIRST}: RuntimeError: lead vocal stem is empty`]);
+
+    const bothBad = await separate([`zero:${FIRST}`, `rate:${SECOND}`]);
+    assert.match(bothBad.raised, /lead vocal stem is empty/u);
+    assert.match(bothBad.raised, /sample rate 8000 does not match vocal stem rate 16000/u);
 });

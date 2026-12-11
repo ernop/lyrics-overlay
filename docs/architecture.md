@@ -529,9 +529,11 @@ Active when `scoreGenerator` is configured in `settings.json` and either
      optional GPU gate reservation).
   3. Persists the JSON score (including stable per-note `id`, `chords`, and
      user `edits`) under `~/.local/state/lyrics-overlay/scores/<videoId>.json`
-     via `store.saveScore()`, and keeps the lead vocal as 16 kHz mono FLAC
-     in `vocals/<videoId>.flac` next to it (`--keep-lead-vocal`, about
-     5 MB a song) for re-timing its words (below).
+     via `store.saveScore()`, and publishes the lead vocal as 16 kHz mono FLAC
+     in `vocals/<videoId>.flac` (`--keep-lead-vocal`, about 5 MB a song) only
+     after every extraction stage succeeds with notes (partial files cleaned up
+     in a `finally`), so a failed re-extraction never overwrites the vocal
+     paired with the preserved previous score.
 - **Lyric words on the vocal** (`_align_lyric_words`): when the reference
   lyrics are synced, the record's `words` are those lyric words, timed by
   forced alignment against the isolated lead vocal (torchaudio `MMS_FA`, a
@@ -564,8 +566,9 @@ Active when `scoreGenerator` is configured in `settings.json` and either
   reference lines its words were aligned to, on the video's clock, `[]`
   without synced lyrics), `heardWords` (Whisper's words) and `wordsAt`.
   The service compares `alignedLines` with the lines an alignment would
-  use now (`_alignmentLines`: the reference set, moved by the offset when
-  it is the set on screen): other lines or texts, or any line moved by
+  use now (`_alignmentLines`: the timed lyrics currently on screen, including
+  vocal-fused or vocal-transcribed generated lyrics, moved by the active
+  offset): other lines or texts, or any line moved by
   `RETIME_SHIFT_SECONDS` (1 s, the aligner's `ALIGN_PAD_SECONDS`) or
   more, make the ready score's `wordTiming` `{state: "stale", reason}`
   (`current`, `retiming`; `error` keeps the last failed try's reason).
@@ -607,7 +610,9 @@ Active when `scoreGenerator` is configured in `settings.json` and either
   measurement; the shared, versioned notation contract (levels L1/L2/L3,
   bars and ticks, used by voice-wei) is `shared/lead-sheet.js`, described
   in docs/lead-sheet-schema.md. `GET /api/lead-sheet?videoId=&level=`
-  serves it for any stored song (`core.leadSheetSource()`: the ready
+  validates `videoId` with the canonical YouTube id check (`bad_video_id`,
+  also enforced by `LyricsCore` and `JsonStore` before any store path access)
+  and serves it for any stored song (`core.leadSheetSource()`: the ready
   score, the synced lines on screen for that song, its title and artist).
 - **Decoupled D-Bus signal, vocal-fused lyrics, floating window & in-sheet
   live config**: `LineChanged` stays pure `{text, key, ruby?}` for

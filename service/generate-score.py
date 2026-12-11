@@ -320,15 +320,17 @@ def _keep_lead_vocal(lead_wav: Path, target: Path, env: dict[str, str]) -> None:
         raise RuntimeError("ffmpeg is not installed")
     target.parent.mkdir(parents=True, exist_ok=True)
     partial = target.with_name(f".{target.name}.partial.flac")
-    code, _out, err = _run_cancellable(
-        [ffmpeg, "-nostdin", "-y", "-v", "error", "-i", str(lead_wav), "-ac", "1",
-         "-ar", str(KEPT_LEAD_VOCAL_RATE), "-sample_fmt", "s16", "-c:a", "flac", str(partial)],
-        env=env,
-    )
-    if code != 0:
+    try:
+        code, _out, err = _run_cancellable(
+            [ffmpeg, "-nostdin", "-y", "-v", "error", "-i", str(lead_wav), "-ac", "1",
+             "-ar", str(KEPT_LEAD_VOCAL_RATE), "-sample_fmt", "s16", "-c:a", "flac", str(partial)],
+            env=env,
+        )
+        if code != 0:
+            raise RuntimeError(f"keeping the lead vocal failed: {_last_error_line(err, code)[:180]}")
+        os.replace(partial, target)
+    finally:
         partial.unlink(missing_ok=True)
-        raise RuntimeError(f"keeping the lead vocal failed: {_last_error_line(err, code)[:180]}")
-    os.replace(partial, target)
 
 
 def _decode_mono_float32(audio_path: Path, env: dict[str, str], rate: int):
@@ -417,9 +419,13 @@ def _blend_adaptive_lead_vocal(vocals_wav: Path, lead_wav: Path, out_wav: Path) 
 
     voc, sr = sf.read(str(vocals_wav), dtype="float32", always_2d=True)
     lead, sr2 = sf.read(str(lead_wav), dtype="float32", always_2d=True)
+    if voc.shape[0] == 0:
+        raise RuntimeError("vocal stem is empty")
+    if lead.shape[0] == 0:
+        raise RuntimeError("lead vocal stem is empty")
+    if sr != sr2:
+        raise RuntimeError(f"lead vocal sample rate {sr2} does not match vocal stem rate {sr}")
     n = min(voc.shape[0], lead.shape[0])
-    if n == 0 or sr != sr2:
-        return vocals_wav
     voc = voc[:n]
     lead = lead[:n]
     if lead.shape[1] != voc.shape[1]:
@@ -570,9 +576,14 @@ def _separate_lead_vocal(
             karaoke_errors.append(f"{attempt_model}: produced no lead vocal stem")
             print(f"karaoke model failed: {karaoke_errors[-1]}", file=sys.stderr, flush=True)
             continue
-        lead_wav = _resolve_output_file(lead_dir, pass2_files[0])
-        backing_wav = _write_backing_residual(vocals_wav, lead_wav, work_dir / "backing_residual.wav")
-        adaptive_wav = _blend_adaptive_lead_vocal(vocals_wav, lead_wav, work_dir / "lead_adaptive.wav")
+        try:
+            lead_wav = _resolve_output_file(lead_dir, pass2_files[0])
+            adaptive_wav = _blend_adaptive_lead_vocal(vocals_wav, lead_wav, work_dir / "lead_adaptive.wav")
+            backing_wav = _write_backing_residual(vocals_wav, lead_wav, work_dir / "backing_residual.wav")
+        except Exception as exc:
+            karaoke_errors.append(f"{attempt_model}: {type(exc).__name__}: {str(exc)[:200]}")
+            print(f"karaoke model failed: {karaoke_errors[-1]}", file=sys.stderr, flush=True)
+            continue
         return adaptive_wav, vocals_wav, backing_wav, karaoke_errors
     raise RuntimeError(f"lead-vocal separation failed with every karaoke model ({'; '.join(karaoke_errors)})")
 
@@ -2143,8 +2154,6 @@ def _analyze_audio(
             quality=quality,
         )
         timings["separate"] = round(time.monotonic() - ts, 2)
-        if keep_lead_vocal is not None:
-            _keep_lead_vocal(lead_wav, keep_lead_vocal, env)
         if keep_stems is not None:
             keep_stems.mkdir(parents=True, exist_ok=True)
             shutil.copy2(lead_wav, keep_stems / f"{video_id or 'audio'}-lead.wav")
@@ -2227,6 +2236,11 @@ def _analyze_audio(
         notes = _quantize_notes_to_beats(raw_notes, beats, downbeats, bpm, meter, words)
         median_midi = _weighted_median_midi(notes)
         timings["quantize"] = round(time.monotonic() - ts, 2)
+        # Publish the permanent kept lead vocal only once every stage has
+        # succeeded with usable notes, so a failed re-extraction never
+        # replaces the vocal paired with the preserved previous score.
+        if keep_lead_vocal is not None and notes:
+            _keep_lead_vocal(lead_wav, keep_lead_vocal, env)
         timings["total"] = round(time.monotonic() - t0, 2)
 
     return {

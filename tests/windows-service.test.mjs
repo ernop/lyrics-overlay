@@ -232,6 +232,11 @@ test('Windows HTTP server enforces guards, runs extension reports, and pushes SS
 
         sseAbort.abort();
         await ssePromise;
+
+        // Defense-in-depth: JsonStore rejects path-traversal or malformed videoIds.
+        assert.throws(() => store.loadScore('../budget'), /Invalid videoId/u);
+        assert.throws(() => store.loadVideo('../budget'), /Invalid videoId/u);
+        assert.throws(() => store.saveScore({videoId: '../budget'}), /Invalid videoId/u);
     } finally {
         core.shutdown();
         await serverHandle.close();

@@ -13,6 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import {SEARCH_CACHE_MS} from '../../service/core.js';
+import {isValidVideoId} from '../../service/report-schema.js';
 
 export function expandHome(targetPath) {
     if (targetPath.startsWith('~/') || targetPath.startsWith('~\\'))
@@ -35,6 +36,12 @@ export class JsonStore {
         return path.join(this._root, ...parts);
     }
 
+    _videoPath(dir, videoId, ext = '.json') {
+        if (!isValidVideoId(videoId))
+            throw new Error('Invalid videoId');
+        return this._path(dir, `${videoId}${ext}`);
+    }
+
     _read(filePath) {
         if (!fs.existsSync(filePath))
             return null;
@@ -53,11 +60,11 @@ export class JsonStore {
     }
 
     loadVideo(videoId) {
-        return this._read(this._path('videos', `${videoId}.json`));
+        return this._read(this._videoPath('videos', videoId));
     }
 
     saveVideo(record) {
-        this._write(this._path('videos', `${record.videoId}.json`), record);
+        this._write(this._videoPath('videos', record.videoId), record);
     }
 
     loadSearch(key) {
@@ -78,27 +85,27 @@ export class JsonStore {
     }
 
     loadArchiveRecord(videoId) {
-        return this._read(this._path('archive', `${videoId}.json`));
+        return this._read(this._videoPath('archive', videoId));
     }
 
     saveArchiveRecord(record) {
-        this._write(this._path('archive', `${record.videoId}.json`), record);
+        this._write(this._videoPath('archive', record.videoId), record);
     }
 
     loadSongKey(videoId) {
-        return this._read(this._path('keys', `${videoId}.json`));
+        return this._read(this._videoPath('keys', videoId));
     }
 
     saveSongKey(record) {
-        this._write(this._path('keys', `${record.videoId}.json`), record);
+        this._write(this._videoPath('keys', record.videoId), record);
     }
 
     loadScore(videoId) {
-        return this._read(this._path('scores', `${videoId}.json`));
+        return this._read(this._videoPath('scores', videoId));
     }
 
     saveScore(record) {
-        this._write(this._path('scores', `${record.videoId}.json`), record);
+        this._write(this._videoPath('scores', record.videoId), record);
     }
 
     loadArchiveOutbox() {

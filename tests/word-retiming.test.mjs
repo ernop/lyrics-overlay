@@ -93,3 +93,43 @@ test('the re-time hand-off is checked, and its failures come back as results', {
         fs.rmSync(tmp, {recursive: true, force: true});
     }
 });
+
+test('a failed extraction does not overwrite the existing kept lead vocal', {skip: needsVenv}, async () => {
+    const out = await runPython(`
+import numpy as np, soundfile as sf
+mix = tmp / "mix.wav"
+sf.write(str(mix), np.zeros((16000, 2), dtype=np.float32), 44100)
+kept = tmp / "vocals" / "song0001.flac"
+kept.parent.mkdir(parents=True, exist_ok=True)
+kept.write_bytes(b"original-kept-vocal")
+
+gs._device_for = lambda d: "cpu"
+gs._probe_duration = lambda p, e: 1.0
+gs._convert_wav = lambda src, dst, e, rate=44100, channels=2: mix
+def fake_sep(mix_wav, work_dir, sep_dir, **_):
+    lead = work_dir / "lead.wav"
+    sf.write(str(lead), np.sin(np.arange(16000) / 20).astype(np.float32) * 0.3, 16000)
+    return lead, lead, None, []
+gs._separate_lead_vocal = fake_sep
+def boom_beats(_mix, _dev):
+    raise RuntimeError("beat tracker boom")
+gs._track_beats = boom_beats
+
+failed = None
+try:
+    gs._analyze_audio(
+        mix, video_id="song0001", env=env, game_repo=tmp, game_model=tmp,
+        separator_dir=tmp, vocal_model="v", karaoke_model="k", whisper_model="w",
+        device_arg="cpu", lyric_lines=[], keep_stems=None, keep_lead_vocal=kept,
+    )
+except RuntimeError as exc:
+    failed = str(exc)
+
+print(json.dumps({
+    "failed": failed,
+    "keptBytes": kept.read_text(encoding="ascii"),
+    "files": sorted(p.name for p in kept.parent.iterdir()),
+}))
+`);
+    assert.deepEqual(out, {failed: 'beat tracker boom', keptBytes: 'original-kept-vocal', files: ['song0001.flac']});
+});

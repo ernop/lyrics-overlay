@@ -14,7 +14,7 @@ import Soup from 'gi://Soup?version=3.0';
 
 import {PAGE_COMMAND_OPS} from './core.js';
 import {readMonitors} from './monitors.js';
-import {isReportError, parseCommandResult, parseGone, parseReport} from './report-schema.js';
+import {isReportError, isValidVideoId, parseCommandResult, parseGone, parseReport} from './report-schema.js';
 import {isSettingsError} from './settings-store.js';
 import {LEVELS, isLeadSheetError, reduceToLevel, validateLeadSheet} from '../shared/lead-sheet.js';
 import {buildLeadSheet} from '../shared/lead-sheet-engraver.js';
@@ -408,6 +408,8 @@ export function startHttp({port, hostname, files, core, browser, addon, settings
                 const level = queryParam(message, 'level');
                 if (!videoId)
                     throw new RequestError(400, 'name the song: /api/lead-sheet?videoId=<id>&level=L1|L2|L3', 'no_video_id');
+                if (!isValidVideoId(videoId))
+                    throw new RequestError(400, 'videoId is not a valid YouTube video id', 'bad_video_id');
                 if (!LEVELS.includes(level))
                     throw new RequestError(400, `level must be one of ${LEVELS.join(', ')}`, 'bad_level');
                 const source = core.leadSheetSource(videoId);

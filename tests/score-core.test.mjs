@@ -862,3 +862,62 @@ test('command editScore patches per-song keyOverride and clef while preserving e
     assert.equal(saved2.edits.clef, 'treble-8vb');
     assert.deepEqual(saved2.edits.chordOverrides, {'1:0': 'Gmaj7'});
 });
+
+test('displayed generated lyrics participate in stale word detection, re-timing, shutdown cancellation, and videoId validation', async () => {
+    const heardWords = [{word: 'Amazing', start: 10.1, end: 11.5}];
+    const retimes = [];
+    const storeCalls = [];
+    const h = makeHarness({
+        scoreEnabled: false,
+        generateScore: () => ({
+            promise: Promise.resolve({
+                ...structuredClone(SAMPLE_SCORE),
+                heardWords,
+                segments: [
+                    {start: 10.0, end: 13.2, text: 'Amazing grace, how sweet the sound', no_speech_prob: 0.01, words: []},
+                    {start: 16.0, end: 19.0, text: 'That saved a wretch like me', no_speech_prob: 0.01, words: []},
+                ],
+            }),
+            cancel: () => {},
+        }),
+        retimeWords: args => {
+            let resolve;
+            const entry = {args, cancelled: false, resolve: r => resolve(r)};
+            retimes.push(entry);
+            return {promise: new Promise(r => { resolve = r; }), cancel: () => { entry.cancelled = true; }};
+        },
+    });
+    const origLoadScore = h.core._deps.store.loadScore;
+    h.core._deps.store.loadScore = id => { storeCalls.push(id); return origLoadScore(id); };
+
+    // Traversal / malformed videoIds never reach the store.
+    assert.equal(h.core.leadSheetSource('../budget'), null);
+    assert.equal(h.core.editScore({videoId: '../budget', edits: {}}).code, 'bad_video_id');
+    assert.equal(h.core.command({op: 'editScore', videoId: '../budget', patch: {clef: 'treble'}}).code, 'bad_video_id');
+    assert.equal(h.core.command({op: 'retimeWords', videoId: '../budget'}).code, 'bad_video_id');
+    assert.equal(h.core.command({op: 'reextractStored', videoId: '../budget'}).code, 'bad_video_id');
+    assert.deepEqual(storeCalls, []);
+
+    h.report(10.5, true);
+    await h.flush();
+    await h.flush();
+    h.core.command({op: 'generateScore', force: true});
+    await h.flush();
+
+    // The generated vocal-fused candidate is now on screen.
+    const rec = h.saved.videos.get('grace001');
+    const fused = rec.candidates.find(c => c.generated === 'vocal-fused');
+    assert.ok(fused && rec.chosenId === fused.id);
+
+    // Nudging the displayed generated lyrics by 1.0 s marks wordTiming stale and re-times against them.
+    h.core.command({op: 'tooSlow'});
+    h.core.command({op: 'tooSlow'});
+    assert.equal(h.core.state().score.wordTiming.state, 'stale');
+    assert.deepEqual(h.core.command({op: 'retimeWords'}), {ok: true});
+    assert.equal(retimes.length, 1);
+    assert.equal(retimes[0].args.lyricLines[0].time, 9);
+
+    // Service shutdown cancels an active word re-timing subprocess.
+    h.core.shutdown();
+    assert.equal(retimes[0].cancelled, true);
+});

@@ -28,8 +28,12 @@ function flag(value, field) {
     return value;
 }
 
+export function isValidVideoId(value) {
+    return typeof value === 'string' && VIDEO_ID.test(value);
+}
+
 function videoId(value, field) {
-    if (typeof value !== 'string' || !VIDEO_ID.test(value))
+    if (!isValidVideoId(value))
         throw new ReportError(`${field} is not a YouTube video id`);
     return value;
 }

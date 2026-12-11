@@ -591,8 +591,18 @@ process.stdout.write(JSON.stringify({
     assert.ok(l3.body.accompaniment.length > 0, 'L3 carries the piano left hand');
     assert.deepEqual((await sheetAt('videoId=scorevid123&level=L1')).body.melody, []);
     assert.deepEqual(await sheetAt('videoId=scorevid123&level=L4'), {status: 400, body: {error: 'level must be one of L1, L2, L3', code: 'bad_level'}});
+    assert.deepEqual(await sheetAt('videoId=../budget&level=L2'),
+        {status: 400, body: {error: 'videoId is not a valid YouTube video id', code: 'bad_video_id'}});
+    assert.deepEqual(JSON.parse((await pagePost(port, '/api/command', {op: 'reextractStored', videoId: '../budget'})).body),
+        {ok: false, code: 'bad_video_id', error: 'Invalid video id'});
+    assert.deepEqual(JSON.parse((await pagePost(port, '/api/command', {op: 'retimeWords', videoId: '../budget'})).body),
+        {ok: false, code: 'bad_video_id', error: 'Invalid video id'});
+    const badEditId = await pagePost(port, '/api/score/edit', {videoId: '../budget', edits: {tempoMul: 1}});
+    assert.equal(badEditId.status, 400);
+    assert.equal(JSON.parse(badEditId.body).code, 'bad_video_id');
     assert.deepEqual(await sheetAt('videoId=notstored01&level=L1'),
         {status: 404, body: {error: 'no extracted score for this song; extract its melody first', code: 'no_score'}});
+    await waitFor(async () => /\/api\/lead-sheet \(400 bad_video_id\)/u.test(serviceLog), 'the refused traversal videoId in the log');
     await waitFor(async () => /\/api\/lead-sheet \(404 no_score\)/u.test(serviceLog), 'the refused lead-sheet request in the log');
 });
 

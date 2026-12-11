@@ -16,6 +16,7 @@ import {
 } from '../shared/lyric-text.js';
 import {parseChordSymbol} from '../shared/lead-sheet.js';
 import {CHORD_OVERRIDE_KEY} from '../shared/lead-sheet-producer.js';
+import {isValidVideoId} from './report-schema.js';
 import {SCALES} from '../shared/scales.js';
 import {deriveIdentity, deriveNextIdentity, describeIdentity} from '../shared/song-identity.js';
 import {countScoreVoices, projectAnalysisState} from './analyzer.js';
@@ -526,6 +527,7 @@ export class LyricsCore {
     shutdown() {
         this._cancelGeneration('service stopping');
         this._cancelScore('service stopping');
+        this._cancelRetime('service stopping');
     }
 
     // ----- browser reports
@@ -855,10 +857,12 @@ export class LyricsCore {
         case 'editScore': {
             const targetId = command.videoId || session?.videoId;
             if (!targetId)
-                return {ok: false, error: 'No active video'};
+                return {ok: false, code: 'no_active_video', error: 'No active video'};
+            if (!isValidVideoId(targetId))
+                return {ok: false, code: 'bad_video_id', error: 'Invalid video id'};
             const existing = this._score(targetId);
             if (!existing || existing.status !== 'ready')
-                return {ok: false, error: 'No extracted score for this song yet'};
+                return {ok: false, code: 'no_score', error: 'No extracted score for this song yet'};
             const merged = command.patch && typeof command.patch === 'object'
                 ? patchScoreEdits(existing.edits, command.patch)
                 : (command.edits && typeof command.edits === 'object' ? command.edits : {});
@@ -945,6 +949,8 @@ export class LyricsCore {
         const targetId = videoId || this._activeSession()?.videoId;
         if (!targetId)
             return {ok: false, code: 'no_active_video', error: 'No active video'};
+        if (!isValidVideoId(targetId))
+            return {ok: false, code: 'bad_video_id', error: 'Invalid video id'};
         const existing = this._score(targetId);
         if (!existing || existing.status !== 'ready')
             return {ok: false, code: 'no_score', error: 'No extracted score for this song yet'};
@@ -1831,13 +1837,14 @@ export class LyricsCore {
 
     /**
      * The synced lyric lines the extractor aligns words to, on the video's
-     * clock: the reference set, moved by the offset when it is the set on
-     * screen (the offset belongs to that set).
+     * clock: the lyrics currently on screen (including vocal-fused or
+     * vocal-transcribed generated lyrics), moved by the active offset.
      */
     _alignmentLines(record) {
-        const candidate = this._referenceLyricsFor(record);
-        const offset = candidate && candidate === this._effective(record) ? Number(record.offsetSeconds) || 0 : 0;
-        return referenceLyricLines(candidate, offset);
+        const effective = record ? this._effective(record) : null;
+        if (!effective?.timed)
+            return [];
+        return referenceLyricLines(effective, Number(record.offsetSeconds) || 0);
     }
 
     _startScore(videoId, identity, {force, quality = 'standard', freshAudio = false, activateLyrics = false, backfill = false}) {
@@ -2024,7 +2031,9 @@ export class LyricsCore {
         if (!this._deps.generateScore)
             return {ok: false, error: 'vocal sheet music extraction is not configured'};
         if (typeof videoId !== 'string' || !videoId)
-            return {ok: false, error: 'reextractStored needs a videoId'};
+            return {ok: false, code: 'no_video_id', error: 'reextractStored needs a videoId'};
+        if (!isValidVideoId(videoId))
+            return {ok: false, code: 'bad_video_id', error: 'Invalid video id'};
         const score = this._score(videoId);
         if (!score || score.status !== 'ready')
             return {ok: false, error: 'No stored sheet for this song'};
@@ -2047,6 +2056,8 @@ export class LyricsCore {
      * Null when the song has no ready score.
      */
     leadSheetSource(videoId) {
+        if (!isValidVideoId(videoId))
+            return null;
         const score = this._score(videoId);
         if (!score || score.status !== 'ready')
             return null;
@@ -2095,7 +2106,9 @@ export class LyricsCore {
 
     _retimeWords(videoId) {
         if (!videoId)
-            return {ok: false, error: 'No active video'};
+            return {ok: false, code: 'no_active_video', error: 'No active video'};
+        if (!isValidVideoId(videoId))
+            return {ok: false, code: 'bad_video_id', error: 'Invalid video id'};
         if (!this._deps.retimeWords)
             return {ok: false, error: 'vocal sheet music extraction is not configured'};
         const score = this._score(videoId);
