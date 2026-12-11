@@ -299,8 +299,9 @@ from scratch when they are not.
     RoFormer isolation (BS-RoFormer -> Mel-Band RoFormer Karaoke) with
     adaptive RMS blending back to full vocals wherever Pass-2 over-suppresses
     duets or quiet verses, peak normalization, `Beat This!` with tempo-octave
-    folding into `[62, 154]` BPM, half-timed intro fill, and regular phase-locked
-    measures, harmonic chroma + Viterbi chord detection (`B`, `G#m`, `F#7`, etc.),
+    folding into `[62, 154]` BPM, one run of beats a period apart (off-beats
+    the tracker adds are left out, skipped beats filled in), and regular
+    phase-locked measures, harmonic chroma + Viterbi chord detection (`B`, `G#m`, `F#7`, etc.),
     `openvpi/GAME-1.0-large` vocal transcription, `faster-whisper large-v3` word
     timestamps, and optional `Refine (HQ)` (`overlap=4`) re-extraction that
     preserves song-level edits.

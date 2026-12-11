@@ -508,8 +508,11 @@ Active when `scoreGenerator` is configured in `settings.json` and either
      `overlap=2` standard or `overlap=4` HQ, adaptive RMS blend back to full
      vocals where Karaoke over-suppresses quiet verses/duets, peak
      normalization to `-1 dBFS`), beat/downbeat tracking (`Beat This! final0`)
-     with tempo-octave folding into `[62, 154]` BPM, half-timed intro beat
-     fill, and regular measures whose phase is the one with the highest mean
+     with tempo-octave folding into `[62, 154]` BPM, then one run of beats a
+     period apart chosen by dynamic programming (`_regular_beats`: each gap
+     measured against the local period, half-beat steps onto off-beats never
+     taken, skipped beats filled in at the midpoint; docs/benchmark.md, "Beat
+     run"), and regular measures whose phase is the one with the highest mean
      framewise downbeat logit (a two-beat bar becomes 4/4 only when one half
      clearly leads; docs/product.md, "4/4 over 2/4"), beat-synchronous harmonic chroma
      + Viterbi chord detection (24 triad templates plus a bass-chroma root

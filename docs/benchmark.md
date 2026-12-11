@@ -267,14 +267,58 @@ no cue sounds (a test checks this). Extractor on the GPU, means:
 - **3/4 at about 110 BPM loses the beat.** Seeds 122 and 127 fail with
   either kit, and 135 only with the crash (in 3/4 the crash is the only
   cue). These are not wrong-phase readings: their bar lines are 1.5 to 4.5
-  beats apart where the beat tracker lost the beat (127 reads 107 BPM for
-  110 with either kit). Not yet
-  investigated; seeds 1–36 have only two 3/4 songs, so this went unseen.
+  beats apart (127 reads 107 BPM for 110 with either kit); seeds 1–36 have
+  only two 3/4 songs, so this went unseen. Fixed; see "Beat run" below.
 - **Key** is the same with either kit. All 18 misses but one are minor
   keys (17 of 23), read as the relative major (7) or the major a whole
   tone below (10), the confusion described under "Synthetic results";
   this seed range has 23 minor keys where seeds 1–36 have 13.
   Major keys: 12 of 13 right.
+
+### Beat run (2026-12-10)
+
+The 3/4 failures above came from the beat list, not the bar phase. Beat
+This! marks every beat of those songs and, in some bars, the "and" of
+beats 1 and 3 as well, so the median gap is half a beat. The extractor
+then halved the tempo by taking every second beat of the list; with
+off-beats in only some bars, that list stepped from the beats onto the
+off-beats and back, and every bar line after a step moved by half a beat.
+Stored real songs show the same steps: in 30 of 65, the beat list has
+four or more gaps of half or one and a half beats (2393 of 27803 gaps):
+whole sections the tracker heard in eighths, and the half-beat steps the
+alternate-beat halving made.
+
+`_regular_beats` now chooses one run of beats about a period apart by
+dynamic programming (the beat-tracking form of Ellis, 2007): each gap is
+measured against the local period (the median gap within 4 s, moved by
+octaves to the song's), costs the squared log of its ratio to one or two
+periods, and is never under 0.7 of a period, so a step onto an off-beat
+is never taken; a beat the tracker also heard as a downbeat weighs more;
+a skipped beat (a gap of about two periods) is filled in at the midpoint.
+The song's tempo is now read from the middle gap itself: numpy's median
+averages the two middle gaps, which on a list of beats and off-beats can
+fall between them (148 BPM for 111).
+
+Beat This! run once on each file, old and new grid on the same tracker
+output (GPU):
+
+| Set | Old | New |
+|-----|-----|-----|
+| synthetic 3/4 (24), downbeat F | 0.858 (6 wrong) | 1.000 |
+| synthetic 4/4 (48), downbeat F | 1.000 | 1.000 |
+| real (65), gaps of ½ or 1½ beats | 2393 | 296 |
+| real songs with 4 or more | 30 | 9 |
+
+The bar lines of 37 real songs change (more than 5 % of them move), two
+change meter (one 2/4 to 4/4, one 4/4 to 2/4), and six change tempo by
+more than 3 %: in four the tracker's raw gaps sit at half and at one of
+the new period, so the old median had read a tempo between the two. The
+nine songs still showing such gaps are mostly fast songs whose raw beats
+come every quarter or third of the period. There are no real-song labels
+to say how many of the 37 are now right; the tests in
+`tests/beat-grid.test.mjs` fail without the change (off-beat passages,
+double time with a missing eighth, the median), and guard a song that
+slows by 40 %, a half-time passage and a beat heard early.
 
 ### Lyric placement (2026-12-10)
 

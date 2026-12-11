@@ -581,6 +581,21 @@ _BEAT_THIS_FPS = 50
 # Mean downbeat-logit lead one half of a 2/4 bar pair needs over the other
 # before the pair is written as one 4/4 bar.
 _TWO_FOUR_MERGE_MARGIN = 2.0
+# Choosing the run of beats (_regular_beats), each gap against the local
+# beat period (_local_periods: the median gap within _LOCAL_PERIOD_WINDOW
+# seconds, moved by octaves to the song's): a gap of about one or two periods
+# costs _BEAT_GAP_COST times the squared log of its ratio to that span (drift
+# of a third costs about a quarter of a beat's worth), plus _BEAT_SKIP_COST
+# for a beat the tracker left out (filled in afterwards); gaps under
+# _BEAT_MIN_GAP periods, such as the half-beat step onto an off-beat, are
+# never taken; after _BEAT_RESTART_AFTER periods without a beat the run
+# starts again at _BEAT_RESTART_COST.
+_BEAT_GAP_COST = 3.0
+_BEAT_SKIP_COST = 0.3
+_BEAT_MIN_GAP = 0.7
+_BEAT_RESTART_AFTER = 2.5
+_BEAT_RESTART_COST = 2.0
+_LOCAL_PERIOD_WINDOW = 4.0
 
 
 def _track_beats(mix_wav: Path, device: str) -> tuple[list[float], list[float], float, list[int]]:
@@ -594,6 +609,68 @@ def _track_beats(mix_wav: Path, device: str) -> tuple[list[float], list[float], 
     del frames, beat_logits, downbeat_logits
     _release_gpu()
     return _beat_grid([float(x) for x in beats_arr], [float(x) for x in downbeats_arr], downbeat_strength)
+
+
+def _local_periods(beats: list[float], period: float) -> list[float]:
+    """Each beat's local period: the median gap within _LOCAL_PERIOD_WINDOW
+    seconds of it, doubled or halved to within a factor of 1.41 of the song's
+    period, so a passage the tracker marks in eighths reads as the song's beat
+    and a song that slows or speeds up is measured against its own pace. A
+    beat with no neighbour that near takes the song's period."""
+    import bisect
+    import math
+
+    periods: list[float] = []
+    for t in beats:
+        lo = bisect.bisect_left(beats, t - _LOCAL_PERIOD_WINDOW)
+        hi = bisect.bisect_right(beats, t + _LOCAL_PERIOD_WINDOW)
+        gaps = sorted(b - a for a, b in zip(beats[lo : hi - 1], beats[lo + 1 : hi]) if 0.18 <= b - a <= 2.2)
+        local = gaps[len(gaps) // 2] if gaps else period
+        while local < period / math.sqrt(2):
+            local *= 2
+        while local > period * math.sqrt(2):
+            local /= 2
+        periods.append(local)
+    return periods
+
+
+def _regular_beats(beats: list[float], periods: list[float], weights: list[float]) -> list[int]:
+    """Indexes of the run of beats about one local period apart that carries
+    the most weight (dynamic programming over Beat This!'s beats). Beat This!
+    sometimes adds the off-beats between beats, for a few bars or a whole
+    section; a beat list that steps onto them shifts every later bar line by
+    half a beat."""
+    import bisect
+    import math
+
+    score = [0.0] * len(beats)
+    prev = [-1] * len(beats)
+    best_upto: list[int] = []  # index of the best score among beats[0..k]
+    for i, t in enumerate(beats):
+        period = periods[i]
+        first_near = bisect.bisect_left(beats, t - _BEAT_RESTART_AFTER * period, 0, i)
+        best, arg = weights[i], -1
+        if first_near > 0:
+            k = best_upto[first_near - 1]
+            if score[k] - _BEAT_RESTART_COST + weights[i] > best:
+                best, arg = score[k] - _BEAT_RESTART_COST + weights[i], k
+        for j in range(first_near, i):
+            gap = t - beats[j]
+            if gap < _BEAT_MIN_GAP * period:
+                continue
+            span = 1 if gap < 1.5 * period else 2
+            cost = _BEAT_GAP_COST * math.log(gap / (span * period)) ** 2 + _BEAT_SKIP_COST * (span - 1)
+            candidate = score[j] + weights[i] - cost
+            if candidate > best:
+                best, arg = candidate, j
+        score[i], prev[i] = best, arg
+        best_upto.append(i if not best_upto or best > score[best_upto[-1]] else best_upto[-1])
+    run: list[int] = []
+    i = best_upto[-1]
+    while i >= 0:
+        run.append(i)
+        i = prev[i]
+    return run[::-1]
 
 
 def _beat_grid(
@@ -612,23 +689,17 @@ def _beat_grid(
 
     if len(beats) >= 2:
         diffs = np.diff(np.asarray(beats, dtype=np.float64))
-        diffs = diffs[(diffs >= 0.18) & (diffs <= 2.2)]
-        bpm = float(60.0 / np.median(diffs)) if diffs.size > 0 else 120.0
+        diffs = np.sort(diffs[(diffs >= 0.18) & (diffs <= 2.2)])
+        # The middle gap itself: when Beat This! marks off-beats too, the gaps
+        # are a beat or half a beat, and the mean of the two middle ones
+        # (numpy's median) can fall between them.
+        bpm = float(60.0 / diffs[diffs.size // 2]) if diffs.size > 0 else 120.0
     else:
         bpm = 120.0
 
     # Fold tempo octave into natural lead-sheet vocal reading range [62, 154] BPM.
     # Avoids double-time 188 BPM cramming 4/4 bars into 1.28 s.
-    while bpm > 154.0 and len(beats) >= 6:
-        b_arr = np.asarray(beats, dtype=np.float64)
-        if raw_downbeats:
-            db_arr = np.asarray(raw_downbeats, dtype=np.float64)
-            even_score = sum(1 for db in db_arr if np.min(np.abs(b_arr[0::2] - db)) < 0.08)
-            odd_score = sum(1 for db in db_arr if np.min(np.abs(b_arr[1::2] - db)) < 0.08)
-            parity = 1 if odd_score > even_score else 0
-        else:
-            parity = 0
-        beats = beats[parity::2]
+    while bpm > 154.0:
         bpm *= 0.5
 
     while bpm < 60.0 and len(beats) >= 3:
@@ -640,17 +711,23 @@ def _beat_grid(
         beats = doubled
         bpm *= 2.0
 
-    # Fill half-timed quiet intros/outros where Beat This! skipped alternate beats.
-    if len(beats) >= 4:
-        med_period = 60.0 / max(bpm, 30.0)
-        filled: list[float] = []
-        for i in range(len(beats) - 1):
-            filled.append(beats[i])
-            gap = beats[i + 1] - beats[i]
-            if 1.65 * med_period <= gap <= 2.45 * med_period:
-                filled.append((beats[i] + beats[i + 1]) * 0.5)
-        filled.append(beats[-1])
+    # One run of beats a period apart; a beat Beat This! also heard as a
+    # downbeat weighs more, so the run keeps to the beats over the off-beats.
+    # A beat the run skips (a gap of about two periods: half-time passages,
+    # quiet intros, a beat heard early) is filled in at the midpoint.
+    if len(beats) >= 2:
+        periods = _local_periods(beats, 60.0 / bpm)
+        weights = [1.0 + 1.0 / (1.0 + float(np.exp(-downbeat_evidence(t)))) for t in beats]
+        run = _regular_beats(beats, periods, weights)
+        filled: list[float] = [beats[run[0]]]
+        for a, b in zip(run, run[1:]):
+            gap = beats[b] - beats[a]
+            if 1.5 * periods[b] <= gap < _BEAT_RESTART_AFTER * periods[b]:
+                filled.append((beats[a] + beats[b]) * 0.5)
+            filled.append(beats[b])
         beats = filled
+        if len(beats) >= 2:
+            bpm = float(60.0 / np.median(np.diff(np.asarray(beats, dtype=np.float64))))
 
     # Infer meter from beat count between consecutive raw downbeats.
     meter = [4, 4]
