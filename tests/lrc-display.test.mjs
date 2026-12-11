@@ -24,6 +24,16 @@ test('LRC parsing handles fractions, repeated tags, word tags and metadata', () 
     ]);
 });
 
+// Codex audit #80: Hangul stored as loose jamo showed and aligned as three
+// "syllables" per syllable. Half-width katakana keeps its look (NFC, not NFKC).
+test('LRC text is composed: decomposed Hangul parses as its syllables, half-width kana stays', () => {
+    const decomposed = '한국 노래'.normalize('NFD');
+    assert.equal([...decomposed].length, 11, 'the made-up line is decomposed');
+    const lines = parseSyncedLyrics(`[00:01.00]${decomposed}\n[00:02.00]ｶﾞｲﾄﾞ Café`.normalize('NFD'));
+    assert.deepEqual(lines.map(line => line.text), ['한국 노래', 'ｶﾞｲﾄﾞ Café']);
+    assert.equal([...lines[0].text].length, 5);
+});
+
 test('a credits block at the end parses as blank lines, keeping its times', () => {
     // The layout of a real LRCLIB file: last line, end marker, a bare
     // heading, the names under it, and a final end marker.

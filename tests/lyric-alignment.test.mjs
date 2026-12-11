@@ -61,6 +61,35 @@ print(json.dumps({
     assert.deepEqual(out.readers, [true, true]);
 });
 
+// Codex audit #80: half-width katakana had no reading, so its syllables
+// were lost; the display shows it as it is written, so units keep its text.
+test('half-width katakana is read as its full-width form, keeping the text as written', {skip: needsVenv}, async () => {
+    const out = await runPython(`
+import unicodedata
+alphabet = set("abcdefghijklmnopqrstuvwxyz'")
+japanese = gs._cjk_reader([{"text": "ｶﾞｲﾄﾞ"}])
+try:
+    gs._checked_lyric_lines([{"time": 1.0, "text": unicodedata.normalize("NFD", "한국")}], "lyrics file")
+    refused = None
+except ValueError as error:
+    refused = str(error)
+print(json.dumps({
+    "units": gs._lyric_units("ｶﾞｲﾄﾞ ﾗｰﾒﾝ ﾊﾟ!", alphabet, japanese),
+    "reader": japanese is not None,
+    "refused": refused,
+}))
+`);
+    assert.equal(out.reader, true, 'half-width kana makes the song Japanese');
+    // A voicing mark is no unit of its own on the display, so it sings nothing,
+    // and the kana before it is voiced; ｰ sings the vowel before it.
+    assert.deepEqual(out.units, [
+        ['ｶ', 'ga'], ['ﾞ', ''], ['ｲ', 'i'], ['ﾄ', 'do'], ['ﾞ', ''],
+        ['ﾗ', 'ra'], ['ｰ', 'a'], ['ﾒ', 'me'], ['ﾝ', 'n'],
+        ['ﾊ', 'pa'], ['ﾟ!', ''],
+    ]);
+    assert.equal(out.refused, 'lyrics file: line text must be NFC-composed', 'the service composes lyric text; loose jamo is a fault');
+});
+
 test('a Chinese line is aligned one character at a time', {skip: needsVenv}, async () => {
     const lines = [{time: 1.0, text: '我爱你'}, {time: 3.0, text: 'مرحبا بك'}];
     const sung = [[1.2, 'wo'], [1.5, 'ai'], [1.8, 'ni']];

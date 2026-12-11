@@ -998,7 +998,7 @@ _HANGUL_RUN = re.compile(r"([가-힣ᄀ-ᇿㄱ-ㆎ]+)")
 
 def _is_kana(ch: str) -> bool:
     return ("ぁ" <= ch <= "ゖ" or "ゝ" <= ch <= "ヺ" or "ヽ" <= ch <= "ヿ"
-            or "ㇰ" <= ch <= "ㇿ" or "ｦ" <= ch <= "ﾝ")
+            or "ㇰ" <= ch <= "ㇿ" or "ｦ" <= ch <= "ｯ" or "ｱ" <= ch <= "ﾝ")
 
 
 def _is_han(ch: str) -> bool:
@@ -1040,7 +1040,9 @@ def _kana_units(text: str) -> list[tuple[str, str]]:
     mora's first consonant (っと: t, then to)."""
     units: list[list[str]] = []
     for ch in text:
-        h = chr(ord(ch) - 0x60) if "ァ" <= ch <= "ヶ" else ch
+        # Half-width katakana reads as its full-width form (ｶ: カ).
+        full = unicodedata.normalize("NFKC", ch) if "ｦ" <= ch <= "ﾝ" else ch
+        h = chr(ord(full) - 0x60) if "ァ" <= full <= "ヶ" else full
         small = _SMALL_KANA.get(h)
         if small and units and units[-1][1] and units[-1][0][-1] not in "っッ":
             mora = units[-1][1]
@@ -1155,10 +1157,17 @@ def _lyric_units(text: str, alphabet: set[str], reader) -> list[tuple[str, str]]
             while j < len(chars) and not chars[j].isspace() and not _is_cjk(chars[j]):
                 j += 1
             word = "".join(chars[i:j])
-            letters = _romanize_lyric_word(word.replace("ー", ""), alphabet)
+            # A half-width voicing mark is no kana of its own (as on the
+            # display) but voices the kana before it: ｶﾞ is ga.
+            marks = len(word) - len(word.lstrip("\uff9e\uff9f"))
+            if marks and units and all(_is_kana(ch) for ch in units[-1][0]):
+                voiced = "".join(letters for _, letters in _kana_units(unicodedata.normalize("NFKC", units[-1][0] + word[:marks])))
+                units[-1] = (units[-1][0], voiced or units[-1][1])
+            # ｰ is the half-width long-vowel mark.
+            letters = _romanize_lyric_word(word.replace("ー", "").replace("ｰ", ""), alphabet)
             if letters is None:
                 return None
-            if not letters and "ー" in word and units and units[-1][1][-1:] in tuple("aiueo"):
+            if not letters and ("ー" in word or "ｰ" in word) and units and units[-1][1][-1:] in tuple("aiueo"):
                 letters = units[-1][1][-1]  # the long-vowel mark sings on the vowel before it
             units.append((word, letters))
         i = j
@@ -1321,6 +1330,10 @@ def _checked_lyric_lines(lines, what: str) -> list[dict]:
     for line in lines:
         if not (isinstance(line, dict) and _is_number(line.get("time")) and isinstance(line.get("text"), str)):
             raise ValueError(f"{what}: each line needs a finite numeric time and text")
+        # The service composes lyric text when it parses it (shared/lrc.js),
+        # so Hangul arrives as syllables, never as loose jamo.
+        if not unicodedata.is_normalized("NFC", line["text"]):
+            raise ValueError(f"{what}: line text must be NFC-composed")
     if any(b["time"] < a["time"] for a, b in zip(lines, lines[1:])):
         raise ValueError(f"{what}: lines must be in time order")
     return [line for line in lines if line["text"].strip()]

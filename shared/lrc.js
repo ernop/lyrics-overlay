@@ -36,7 +36,10 @@ export function parseSyncedLyrics(lrcText) {
         }
         if (!times.length)
             continue;
-        const text = rest.replace(WORD_TAG, '').replace(/\s+/gu, ' ').trim();
+        // Composed (NFC), so text stored decomposed (Hangul as loose jamo,
+        // as some systems save it) shows and is aligned as the syllables
+        // it spells. NFC changes no character's look; NFKC would.
+        const text = rest.replace(WORD_TAG, '').replace(/\s+/gu, ' ').trim().normalize('NFC');
         for (const time of times)
             lines.push({time, text});
     }

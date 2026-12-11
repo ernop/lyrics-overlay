@@ -338,7 +338,10 @@ GSettings too, and the page shows them at its next poll (each second).
   gone tab shows nothing (`service/core.js`);
 - credit lines are blanked while parsing (`shared/lrc.js`): a credit
   heading alone ("SONGWRITERS") blanks the lines after it up to the next
-  blank line, and "label: names" lines are blanked on their own.
+  blank line, and "label: names" lines are blanked on their own;
+- line text is composed (NFC) while parsing, so Hangul stored as loose
+  jamo shows and is aligned as its syllables; NFKC is not used, since it
+  would change how text looks (half-width katakana, full-width Latin).
 
 ## What YouTube's pages provide (verified 2026-11-09, signed out)
 
@@ -580,7 +583,9 @@ Active when `scoreGenerator` is configured in `settings.json` and either
   The aligner's units (`_lyric_units`) are the words of Latin, Cyrillic
   and Greek text (transliterated), and one per CJK display character
   group: a Japanese mora (Hepburn; a small ya/yu/yo joins its kana, a
-  small tsu sings the next consonant, ー the vowel before it) or kanji
+  small tsu sings the next consonant, ー the vowel before it; half-width
+  katakana reads as its full-width form, a half-width voicing mark
+  voices the kana before it and is no unit of its own) or kanji
   run (its reading from SudachiPy through `service/furigana.py`, the
   furigana reader), a hanzi (toneless pinyin from `pypinyin`), a Hangul
   syllable (Revised Romanization). A song's Han characters are read as
