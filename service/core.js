@@ -472,6 +472,7 @@ export class LyricsCore {
      *                         onStage: (stage: string) => void}) => {promise: Promise<object>, cancel: () => void},
      *   maxGenerateDurationSeconds?: number,
      *   retimeWords?: (request: {videoId: string, leadVocalPath: string, lyricLines: object[], heardWords: object[],
+     *                            language: string, backfill?: boolean,
      *                            onStage: (stage: string) => void}) => {promise: Promise<object>, cancel: () => void},
      *   furigana?: {cached(text: string): Array<[string, string]>|null,
      *               annotate(text: string): Promise<Array<[string, string]>|null>,
@@ -2271,6 +2272,8 @@ export class LyricsCore {
                 leadVocalPath: this._deps.store.leadVocalPath(videoId, score.leadVocalRun),
                 lyricLines: lines,
                 heardWords: score.heardWords,
+                // How its Han characters are read (Japanese or Chinese).
+                language: score.language,
                 backfill,
                 onStage: () => {},
             });

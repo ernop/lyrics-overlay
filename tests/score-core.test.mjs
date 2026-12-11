@@ -250,6 +250,8 @@ test('a score keeps what its words were aligned to, says when the lyrics moved, 
         {time: 15, text: 'That saved a wretch like me'},
     ]);
     assert.deepEqual([retimes[0].args.leadVocalPath, retimes[0].args.heardWords], [extractions[0].leadVocalPath, heardWords]);
+    assert.equal(retimes[0].args.language, h.saved.scores.get('grace001').language, 'the language Whisper heard picks how Han is read');
+    assert.equal(typeof retimes[0].args.language, 'string');
     assert.deepEqual(h.core.command({op: 'retimeWords'}), {ok: true}, 'a second press while it runs changes nothing');
     assert.equal(retimes.length, 1);
     const retimed = [{word: 'Amazing', start: 9.4, end: 10.9}];

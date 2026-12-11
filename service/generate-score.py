@@ -1141,15 +1141,33 @@ def _chinese_reader():
     return read
 
 
-def _cjk_reader(lines: list[dict]):
-    """How a song's kanji or hanzi are read: as Japanese when any of its lines
-    holds kana, else as Chinese; None when it has neither."""
-    text = "".join(str(line["text"]) for line in lines)
-    if any(_is_kana(ch) for ch in text):
-        return _japanese_reader()
-    if any(_is_han(ch) for ch in text):
-        return _chinese_reader()
-    return None
+def _line_readers(lines: list[dict], language: str):
+    """For one lyric line's text, how its kana and Han characters are read
+    (None when it has neither). A line with kana is Japanese. A line of Han
+    alone is read in the language Whisper heard in the song when that is
+    Japanese or Chinese; when Whisper heard another (a song mostly in
+    English, say), it is Japanese if another line has kana, else Chinese.
+    So a Chinese song with one Japanese line, or a Japanese song with a
+    line all in kanji, reads each line in its own language. A reader loads
+    on first use (SudachiPy takes seconds)."""
+    heard = language.lower().split("-")[0]
+    song_has_kana = any(_is_kana(ch) for line in lines for ch in str(line["text"]))
+    loaded: dict[str, object] = {}
+
+    def load(kind: str):
+        if kind not in loaded:
+            loaded[kind] = _japanese_reader() if kind == "ja" else _chinese_reader()
+        return loaded[kind]
+
+    def for_line(text: str):
+        if any(_is_kana(ch) for ch in text):
+            return load("ja")
+        if not any(_is_han(ch) for ch in text):
+            return None
+        if heard == "ja" or (heard not in ("zh", "yue") and song_has_kana):
+            return load("ja")
+        return load("zh")
+    return for_line
 
 
 def _lyric_units(text: str, alphabet: set[str], reader) -> list[tuple[str, str]] | None:
@@ -1192,7 +1210,8 @@ def _lyric_units(text: str, alphabet: set[str], reader) -> list[tuple[str, str]]
     return _double_consonants(units)
 
 
-def _align_lines_to_emission(emission, seconds_per_frame: float, lines: list[dict], dictionary: dict[str, int]) -> tuple[list[dict], dict]:
+def _align_lines_to_emission(emission, seconds_per_frame: float, lines: list[dict], dictionary: dict[str, int],
+                             language: str) -> tuple[list[dict], dict]:
     """Aligns each lyric line inside its own window: from its time less
     ALIGN_PAD_SECONDS, and never before the previous line's last word (so no
     stretch of audio is used twice), to the next line's time plus
@@ -1210,7 +1229,7 @@ def _align_lines_to_emission(emission, seconds_per_frame: float, lines: list[dic
     import torchaudio
 
     alphabet = {k for k in dictionary if len(k) == 1 and (k.isalpha() or k == "'")}
-    reader = _cjk_reader(lines)
+    reader_for = _line_readers(lines, language)
     star = dictionary["*"]
     frames = int(emission.shape[0])
     passages: list[list[int]] = []
@@ -1224,7 +1243,8 @@ def _align_lines_to_emission(emission, seconds_per_frame: float, lines: list[dic
     for passage in passages:
         targets = []
         for li in passage:
-            units = _lyric_units(str(lines[li]["text"]), alphabet, reader)
+            text = str(lines[li]["text"])
+            units = _lyric_units(text, alphabet, reader_for(text))
             if units is None:
                 unaligned[li] = "other script"
             elif not any(letters for _, letters in units):
@@ -1298,7 +1318,7 @@ def _ctc_emission(model, wave, device: str, sample_rate: int):
     return torch.cat(parts)
 
 
-def _align_lyric_words(lead_wav: Path, env: dict[str, str], lines: list[dict], device: str) -> tuple[list[dict], dict]:
+def _align_lyric_words(lead_wav: Path, env: dict[str, str], lines: list[dict], device: str, language: str) -> tuple[list[dict], dict]:
     import torch
     from torchaudio.pipelines import MMS_FA as bundle
 
@@ -1310,7 +1330,7 @@ def _align_lyric_words(lead_wav: Path, env: dict[str, str], lines: list[dict], d
     finally:
         del model
         _release_gpu()
-    return _align_lines_to_emission(emission, ALIGN_FRAME_SAMPLES / bundle.sample_rate, lines, bundle.get_dict())
+    return _align_lines_to_emission(emission, ALIGN_FRAME_SAMPLES / bundle.sample_rate, lines, bundle.get_dict(), language)
 
 
 def _lyric_line_words(lines: list[dict], aligned: list[dict], unaligned: dict[int, str], whisper_words: list[dict]) -> list[dict]:
@@ -1357,16 +1377,20 @@ def _checked_lyric_lines(lines, what: str) -> list[dict]:
     return [line for line in lines if line["text"].strip()]
 
 
-def _read_retime_file(path: str) -> tuple[list[dict], list[dict]]:
+def _read_retime_file(path: str) -> tuple[list[dict], list[dict], str]:
     """The service's re-time hand-off: {"lines": the lyric lines now on the
-    video's clock, "heardWords": Whisper's words from the extraction}."""
+    video's clock, "heardWords": Whisper's words from the extraction,
+    "language": the language Whisper heard then ("" when none)}."""
     data = json.loads(Path(path).read_text(encoding="utf-8"))
+    language = data["language"]
+    if not isinstance(language, str):
+        raise ValueError("re-time file: language must be text")
     heard = data["heardWords"]
     if not isinstance(heard, list) or not all(
             isinstance(w, dict) and _is_number(w.get("start")) and _is_number(w.get("end")) and isinstance(w.get("word"), str)
             for w in heard):
         raise ValueError("re-time file: heardWords must be words with a finite start, end and text")
-    return _checked_lyric_lines(data["lines"], "re-time file"), heard
+    return _checked_lyric_lines(data["lines"], "re-time file"), heard, language
 
 
 def _device_for(device_arg: str) -> str:
@@ -1377,13 +1401,14 @@ def _device_for(device_arg: str) -> str:
     return "cuda" if device_arg == "cuda" or (device_arg == "auto" and torch.cuda.is_available()) else "cpu"
 
 
-def _timed_words(lead_wav: Path, env: dict[str, str], lines: list[dict], heard_words: list[dict], device: str) -> tuple[list[dict], dict | None]:
+def _timed_words(lead_wav: Path, env: dict[str, str], lines: list[dict], heard_words: list[dict], device: str,
+                 language: str) -> tuple[list[dict], dict | None]:
     """The song's words and how its lyric lines aligned: lyric words aligned
     to the lead vocal, Whisper's words where the aligner cannot read a line,
     and Whisper's words alone when the song has no synced lyrics."""
     if not lines:
         return heard_words, None
-    aligned, unaligned = _align_lyric_words(lead_wav, env, lines, device)
+    aligned, unaligned = _align_lyric_words(lead_wav, env, lines, device, language)
     reasons: dict[str, int] = {}
     for reason in unaligned.values():
         reasons[reason] = reasons.get(reason, 0) + 1
@@ -1391,11 +1416,12 @@ def _timed_words(lead_wav: Path, env: dict[str, str], lines: list[dict], heard_w
         "lines": len(lines), "aligned": len(lines) - len(unaligned), "unaligned": reasons}
 
 
-def _retime_words(lead_vocal: Path, env: dict[str, str], lines: list[dict], heard_words: list[dict], device_arg: str) -> dict:
+def _retime_words(lead_vocal: Path, env: dict[str, str], lines: list[dict], heard_words: list[dict], language: str,
+                  device_arg: str) -> dict:
     if not lead_vocal.is_file():
         raise RuntimeError("the kept lead vocal is missing; extract the melody again")
     t0 = time.monotonic()
-    words, alignment = _timed_words(lead_vocal, env, lines, heard_words, _device_for(device_arg))
+    words, alignment = _timed_words(lead_vocal, env, lines, heard_words, _device_for(device_arg), language)
     return {"ok": True, "words": words, **({"lyricAlignment": alignment} if alignment else {}),
             "timings": {"align": round(time.monotonic() - t0, 2)}}
 
@@ -2218,7 +2244,7 @@ def _analyze_audio(
         )
         timings["words"] = round(time.monotonic() - ts, 2)
         ts = time.monotonic()
-        words, lyric_alignment = _timed_words(lead_wav, env, lyric_lines, heard_words, device)
+        words, lyric_alignment = _timed_words(lead_wav, env, lyric_lines, heard_words, device, language)
         if lyric_alignment is not None:
             timings["align"] = round(time.monotonic() - ts, 2)
 
@@ -2435,7 +2461,7 @@ def main() -> int:
         try:
             if not args.lead_vocal:
                 raise ValueError("--retime-words needs --lead-vocal")
-            lines, heard_words = _read_retime_file(args.retime_words)
+            lines, heard_words, language = _read_retime_file(args.retime_words)
             if args.gpu_gate_json:
                 worker_cmd = [sys.executable, str(Path(__file__).resolve()), "--retime-words", args.retime_words,
                               "--lead-vocal", args.lead_vocal, "--device", args.device]
@@ -2449,7 +2475,7 @@ def main() -> int:
                     return 0 if code == 0 else 1
                 raise RuntimeError(_last_error_line(stderr, code))
             _emit_stage("align")
-            print(json.dumps(_retime_words(Path(args.lead_vocal), env, lines, heard_words, args.device), ensure_ascii=False), flush=True)
+            print(json.dumps(_retime_words(Path(args.lead_vocal), env, lines, heard_words, language, args.device), ensure_ascii=False), flush=True)
             return 0
         except Exception as exc:
             print(json.dumps({"ok": False, "error": str(exc)}), flush=True)

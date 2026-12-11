@@ -36,15 +36,14 @@ print(json.dumps([gs._romanize_lyric_word(w, alphabet) for w in ["Café", "Don�
 test('lines in Japanese, Chinese and Korean become aligner units the display splits the same way', {skip: needsVenv}, async () => {
     const out = await runPython(`
 alphabet = set("abcdefghijklmnopqrstuvwxyz'")
-japanese = gs._cjk_reader([{"text": "かな"}])
-chinese = gs._cjk_reader([{"text": "汉字"}])
+japanese = gs._line_readers([], "ja")("かな")
+chinese = gs._line_readers([], "zh")("汉字")
 print(json.dumps({
     "kanji": gs._lyric_units("東京へ行きました", alphabet, japanese),
     "kana": gs._lyric_units("きゃっと ラーメン、ちょっと!", alphabet, japanese),
     "hanzi": gs._lyric_units("我们的绿色 Song", alphabet, chinese),
     "hangul": gs._lyric_units("한국 노래", alphabet, None),
     "unread": [gs._lyric_units("مرحبا بك", alphabet, None), gs._lyric_units("夜道", alphabet, None)],
-    "readers": [gs._cjk_reader([{"text": "Night 夜"}, {"text": "かな"}]) is not None, gs._cjk_reader([{"text": "Night"}]) is None],
 }))
 `);
     // A kanji run takes its reading; は and へ as particles are read wa and e.
@@ -58,7 +57,6 @@ print(json.dumps({
     assert.deepEqual(out.hanzi, [['我', 'wo'], ['们', 'men'], ['的', 'de'], ['绿', 'lu'], ['色', 'se'], ['Song', 'song']]);
     assert.deepEqual(out.hangul, [['한', 'han'], ['국', 'guk'], ['노', 'no'], ['래', 'rae']]);
     assert.deepEqual(out.unread, [null, null], 'Arabic, and hanzi without a reader, are not read');
-    assert.deepEqual(out.readers, [true, true]);
 });
 
 // Codex audit #80: half-width katakana had no reading, so its syllables
@@ -67,7 +65,7 @@ test('half-width katakana is read as its full-width form, keeping the text as wr
     const out = await runPython(`
 import unicodedata
 alphabet = set("abcdefghijklmnopqrstuvwxyz'")
-japanese = gs._cjk_reader([{"text": "ｶﾞｲﾄﾞ"}])
+japanese = gs._line_readers([], "")("ｶﾞｲﾄﾞ")
 try:
     gs._checked_lyric_lines([{"time": 1.0, "text": unicodedata.normalize("NFD", "한국")}], "lyrics file")
     refused = None
@@ -91,6 +89,31 @@ print(json.dumps({
         ['ﾞ', ''], ['ｱ', 'a'], ['ﾞ', ''],
     ]);
     assert.equal(out.refused, 'lyrics file: line text must be NFC-composed', 'the service composes lyric text; loose jamo is a fault');
+});
+
+// Codex audit #80: the reading was chosen song-wide (any kana made every
+// line Japanese; a song without kana was Chinese) and Whisper's language
+// was not asked.
+test('each line\'s kanji or hanzi are read in that line\'s language', {skip: needsVenv}, async () => {
+    const out = await runPython(`
+alphabet = set("abcdefghijklmnopqrstuvwxyz'")
+def read(lines, language):
+    for_line = gs._line_readers([{"text": t} for t in lines], language)
+    return [gs._lyric_units(t, alphabet, for_line(t)) for t in lines]
+print(json.dumps({
+    "chineseSongJapaneseLine": read(["我爱你", "東京へ"], "zh"),
+    "japaneseAllKanji": read(["東京"], "ja"),
+    "englishSongKanaElsewhere": read(["Night 東京", "かな"], "en"),
+    "noLanguageNoKana": read(["東京"], ""),
+    "noCjk": gs._line_readers([{"text": "Night"}], "en")("Night") is None,
+}))
+`);
+    const letters = units => units.map(([, l]) => l).join(' ');
+    assert.deepEqual(out.chineseSongJapaneseLine.map(letters), ['wo ai ni', 'toukyou e'], 'the kana line is Japanese, the others Chinese');
+    assert.deepEqual(out.japaneseAllKanji.map(letters), ['toukyou'], 'Whisper heard Japanese: a line of kanji alone is Japanese');
+    assert.deepEqual(out.englishSongKanaElsewhere.map(letters), ['night toukyou', 'ka na']);
+    assert.deepEqual(out.noLanguageNoKana.map(letters), ['dong jing']);
+    assert.equal(out.noCjk, true);
 });
 
 test('a Chinese line is aligned one character at a time', {skip: needsVenv}, async () => {
@@ -121,7 +144,7 @@ for start, word, *clarity in args["sung"]:
         f = round(start / spf) + 2 * i
         em[f, 0] = blank
         em[f, d[ch]] = letter
-words, unaligned = gs._align_lines_to_emission(em, spf, args["lines"], d)
+words, unaligned = gs._align_lines_to_emission(em, spf, args["lines"], d, args.get("language", ""))
 print(json.dumps({"words": words, "unaligned": unaligned}))
 `;
 

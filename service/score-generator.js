@@ -488,7 +488,7 @@ export function createWordRetimer({config, projectDir, runtimeDir = null, log}) 
     let runSeq = 0;
     const inputDir = runtimeDir || GLib.build_filenamev([GLib.get_user_runtime_dir(), 'lyrics-overlay']);
 
-    return ({videoId, leadVocalPath, lyricLines, heardWords, backfill = false, onStage}) => {
+    return ({videoId, leadVocalPath, lyricLines, heardWords, language, backfill = false, onStage}) => {
         const argv = extractorArgv(config, projectDir);
         argv.push('--device', config.device, '--lead-vocal', leadVocalPath);
         if (config.gpuGate) {
@@ -498,7 +498,7 @@ export function createWordRetimer({config, projectDir, runtimeDir = null, log}) 
         }
         return runExtractor({
             argv,
-            input: {lines: lyricLines, heardWords},
+            input: {lines: lyricLines, heardWords, language},
             inputArg: '--retime-words',
             inputDir,
             inputName: `retime-${videoId}-${++runSeq}.json`,

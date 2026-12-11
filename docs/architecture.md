@@ -588,8 +588,11 @@ Active when `scoreGenerator` is configured in `settings.json` and either
   kana before it, while units keep the text as written) or kanji
   run (its reading from SudachiPy through `service/furigana.py`, the
   furigana reader), a hanzi (toneless pinyin from `pypinyin`), a Hangul
-  syllable (Revised Romanization). A song's Han characters are read as
-  Japanese when any of its lines holds kana, else as Chinese. A unit of
+  syllable (Revised Romanization). Each line's Han characters are read in
+  that line's language: a line with kana is Japanese; a line of Han alone
+  takes the language Whisper heard in the song (Japanese or Chinese), or,
+  when Whisper heard another, Japanese if another line has kana, else
+  Chinese. A unit of
   several CJK characters is one record word; the display splits it
   evenly over its characters, as it does Whisper's. A line is left
   without times, with its reason counted in `lyricAlignment` and the
@@ -612,7 +615,7 @@ Active when `scoreGenerator` is configured in `settings.json` and either
   It is in `state.score` and in the score payload, which carries the
   record without `alignedLines` and `heardWords`. The `retimeWords`
   command (settings page, sheet editor) runs `generate-score.py
-  --retime-words <{lines, heardWords}> --lead-vocal <flac>` through the
+  --retime-words <{lines, heardWords, language}> --lead-vocal <flac>` through the
   GPU gate with a 3 GB, 2-minute reservation: the aligner only, with
   Whisper's words kept for lines in scripts it cannot read; without
   synced lyrics the words become `heardWords` at once. A score without

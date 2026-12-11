@@ -817,7 +817,7 @@ Promise.all([
     sGen({videoId: 'v1', identity: ident, plainLyrics: '', force: true}).promise,
     lGen({videoId: 'v2', identity: ident, plainLyrics: 'Real line one\\nReal line two', force: true}).promise,
     sGen({videoId: 'v2', identity: ident, plainLyrics: 'Real line one', lyricLines: [{time: 1.5, text: 'Real line one'}], leadVocalPath: '/kept/v2.flac', force: true}).promise,
-    retimer({videoId: 'v2', leadVocalPath: '/kept/v2.flac', lyricLines: [{time: 1.5, text: 'Real line one'}], heardWords: [{start: 1.4, end: 2.1, word: 'Real'}]}).promise,
+    retimer({videoId: 'v2', leadVocalPath: '/kept/v2.flac', lyricLines: [{time: 1.5, text: 'Real line one'}], heardWords: [{start: 1.4, end: 2.1, word: 'Real'}], language: 'en'}).promise,
     gatedGen({videoId: 'v5', identity: ident, force: true}).promise,
     gatedGen({videoId: 'v6', identity: ident, force: true, backfill: true}).promise,
 ]).then(results => {
@@ -834,7 +834,7 @@ loop.run();
         const calls = fs.readFileSync(argvLog, 'utf8').trim().split('\n').map(l => JSON.parse(l));
         assert.equal(calls.length, 7);
         const retimeCall = calls.find(({retime}) => retime);
-        assert.deepEqual(retimeCall.retime, {lines: [{time: 1.5, text: 'Real line one'}], heardWords: [{start: 1.4, end: 2.1, word: 'Real'}]});
+        assert.deepEqual(retimeCall.retime, {lines: [{time: 1.5, text: 'Real line one'}], heardWords: [{start: 1.4, end: 2.1, word: 'Real'}], language: 'en'});
         assert.deepEqual(retimeCall.args.slice(retimeCall.args.indexOf('--lead-vocal'), retimeCall.args.indexOf('--lead-vocal') + 2), ['--lead-vocal', '/kept/v2.flac']);
         assert.equal(gjsRes[4].ok, true, 'the re-timer returns the extractor result');
         assert.equal(fs.readdirSync(tmp).some(name => name.startsWith('retime-')), false, 'the re-time hand-off file is deleted');
