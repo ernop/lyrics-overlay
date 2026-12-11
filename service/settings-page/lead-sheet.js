@@ -9,8 +9,8 @@
 // desktop Lead Sheet live.
 
 import {SCALES, pitchClassNames} from '/shared/scales.js';
-import {isLeadSheetError, parseChordSymbol} from '/shared/lead-sheet.js';
-import {buildLeadSheet, sampleLeadSheetForPreview} from '/shared/lead-sheet-engraver.js';
+import {TICKS_PER_QUARTER, isLeadSheetError, parseChordSymbol} from '/shared/lead-sheet.js';
+import {buildLeadSheet, sampleLeadSheetForPreview, splitTicks, timeAfter, writtenTicks} from '/shared/lead-sheet-engraver.js';
 import {CHORD_OVERRIDE_KEY, isProducerError} from '/shared/lead-sheet-producer.js';
 import {
     MIDDLE_STAFF_STEP, STAFF_BOTTOM_STEP, STAFF_TOP_STEP,
@@ -21,8 +21,7 @@ import {buildMidiPlaybackPlan, encodeLeadSheetMidi} from '/shared/score-midi.js'
 const SVG_NS = 'http://www.w3.org/2000/svg';
 // Lengths in beats the [ / ] keys step through: the lead sheet's eighth grid.
 // Note lengths the editor steps through, in quarter notes (the sheet's
-// unit in every meter): each is a whole number of eighths, so it sits on
-// the grid of simple and compound time alike.
+// unit in every meter); those off the song's grid are skipped.
 const DURATION_STEPS = [0.5, 1, 1.5, 2, 3, 4];
 const METER_CHOICES = [[4, 4], [3, 4], [6, 8], [2, 4]];
 
@@ -1486,33 +1485,37 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
         mutateEdits(ed => setNoteOverride(ed, note, {pitch: nextPitch}));
     }
 
-    /** Seconds per quarter note: the sheet's tempo counts quarters in every meter. */
-    function quarterSeconds() {
-        return 60 / leadSheet.bpm;
+    /** Lengths "Shorter"/"Longer" step through, in ticks, on the song's grid. */
+    function durationSteps() {
+        return DURATION_STEPS.map(q => q * TICKS_PER_QUARTER).filter(ticks => ticks % leadSheet.gridTicks === 0);
     }
 
     // A note's length is its times: an edit moves them, never a beat count
     // (the extractor's `durBeats` counts its own beats, a dotted quarter in
-    // compound time, so it would disagree with the sheet's quarters).
+    // compound time). Lengths are measured on the sheet (the written note)
+    // and turned into times on the producer's beat map, so the edit reads
+    // back as the length chosen even where the beats are uneven.
     function stepSelectedDuration(dir) {
         const note = selectedRawNote();
         if (!note || !leadSheet)
             return;
-        const spq = quarterSeconds();
-        const quarters = (note.end - note.start) / spq;
+        const written = writtenTicks(leadSheet, note.id);
+        if (!written)
+            return;
+        const steps = durationSteps();
         let idx = 0;
         let bestErr = Infinity;
-        for (let i = 0; i < DURATION_STEPS.length; i++) {
-            const err = Math.abs(DURATION_STEPS[i] - quarters);
+        for (let i = 0; i < steps.length; i++) {
+            const err = Math.abs(steps[i] - written);
             if (err < bestErr) {
                 bestErr = err;
                 idx = i;
             }
         }
-        const next = DURATION_STEPS[clamp(idx + dir, 0, DURATION_STEPS.length - 1)];
-        const nextEnd = Math.round((note.start + next * spq) * 1000) / 1000;
-        mutateEdits(ed => setNoteOverride(ed, note, {end: nextEnd}));
+        const next = steps[clamp(idx + dir, 0, steps.length - 1)];
+        mutateEdits(ed => setNoteOverride(ed, note, {end: timeAfter(payload.score, leadSheet, note.start, next)}));
     }
+
 
     function deleteSelectedNote() {
         const note = selectedRawNote();
@@ -1535,10 +1538,11 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
         const note = selectedRawNote();
         if (!note || !leadSheet)
             return;
-        // Shorter than an eighth, its halves would fall off the grid.
-        if ((note.end - note.start) / quarterSeconds() < 0.5)
+        // Both halves whole grid steps, so neither is written longer than it is.
+        const first = splitTicks(leadSheet, note.id);
+        if (!first)
             return;
-        const midTime = Math.round(((note.start + note.end) * 0.5) * 1000) / 1000;
+        const midTime = timeAfter(payload.score, leadSheet, note.start, first);
         const newId = `u${Date.now()}`;
         mutateEdits(ed => {
             setNoteOverride(ed, note, {end: midTime});
@@ -1579,12 +1583,11 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
         const m = leadSheet.measures.find(x => x.barNumber === targetBar) ?? leadSheet.measures[0];
         if (!m)
             return;
-        const spq = quarterSeconds();
         const sel = selectedRawNote();
         const start = sel && sel.start >= m.startTime && sel.start < m.endTime
-            ? Math.min(m.endTime - spq * 0.5, sel.end + 0.02)
+            ? Math.min(timeAfter(payload.score, leadSheet, m.endTime, -TICKS_PER_QUARTER / 2), sel.end + 0.02)
             : m.startTime + 0.02;
-        const end = Math.min(m.endTime, start + spq);
+        const end = Math.min(m.endTime, timeAfter(payload.score, leadSheet, start, TICKS_PER_QUARTER));
         const pitch = sel ? Math.round(sel.pitch) : (leadSheet.key ? 60 + leadSheet.key.root : 64);
         const newId = `u${Date.now()}`;
         selectedNoteId = newId;
@@ -1710,23 +1713,26 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
         const hasNote = editable && Boolean(note);
         for (const b of pitchBtns)
             b.disabled = !hasNote;
-        shorterBtn.disabled = !hasNote;
-        longerBtn.disabled = !hasNote;
-        splitBtn.disabled = !hasNote;
+        const drawn = hasNote && Boolean(leadSheet) && writtenTicks(leadSheet, note.id) > 0;
+        const splittable = drawn && splitTicks(leadSheet, note.id) > 0;
+        shorterBtn.disabled = !drawn;
+        longerBtn.disabled = !drawn;
+        splitBtn.disabled = !splittable;
         mergeBtn.disabled = !hasNote;
         deleteBtn.disabled = !hasNote;
         addNoteBtn.disabled = !editable || !leadSheet;
 
         if (hasNote && leadSheet) {
-            const items = leadSheet.measures.flatMap(m => m.items).filter(it => it.kind === 'note' && it.noteId === String(note.id));
-            const item = items[0];
+            const item = leadSheet.measures.flatMap(m => m.items).find(it => it.kind === 'note' && it.noteId === String(note.id));
             const label = item ? `${item.noteName} (deg ${item.degree || '\u2014'})` : `MIDI ${Math.round(note.pitch)}`;
             const bar = item ? `Bar ${item.barNumber}` : (selectedBar ? `Bar ${selectedBar}` : '');
-            // Its written length (all its tied pieces) in the beats the
-            // shown tempo counts: dotted quarters in compound time.
-            const beats = Math.round(items.reduce((sum, it) => sum + it.beats, 0) / leadSheet.beatQuarters * 100) / 100;
-            const length = item ? `${beats} beat${beats === 1 ? '' : 's'}` : 'not on the sheet';
-            noteReadout.textContent = `${bar} \u00b7 ${label} \u00b7 ${length} \u00b7 Keys: \u2191/\u2193 pitch, [/] length, X split, M merge, Del delete`;
+            // Its written length in the beats the shown tempo counts:
+            // dotted quarters in compound time.
+            const beats = Math.round(writtenTicks(leadSheet, note.id) / TICKS_PER_QUARTER / leadSheet.beatQuarters * 100) / 100;
+            const length = drawn ? `${beats} beat${beats === 1 ? '' : 's'}` : 'not on the sheet, so its length cannot be changed';
+            // Said here, not only by a greyed button: a note on one grid step cannot split.
+            const split = drawn && !splittable ? ' (one grid step: too short to split)' : '';
+            noteReadout.textContent = `${bar} \u00b7 ${label} \u00b7 ${length}${split} \u00b7 Keys: \u2191/\u2193 pitch, [/] length, X split, M merge, Del delete`;
         } else if (selectedBar && editable) {
             noteReadout.textContent = `Bar ${selectedBar} selected \u2014 click any note to edit it, click a chord above a bar, or click "+ Add note".`;
         } else if (editable) {

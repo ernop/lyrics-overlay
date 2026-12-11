@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import {buildLeadSheet} from '../shared/lead-sheet-engraver.js';
+import {buildLeadSheet, splitTicks, timeAfter, writtenTicks} from '../shared/lead-sheet-engraver.js';
 import {isProducerError} from '../shared/lead-sheet-producer.js';
 
 // Made-up songs as version-2 analysis records; `spb` seconds per tracker beat.
@@ -106,4 +106,40 @@ test('records and settings the engraver cannot use are refused loudly', () => {
     assert.throws(() => engrave(record({notes: [[0, 1, 64]]}), {harmony: 'fifths'}), /harmony "fifths"/u);
     const onlyBlips = record({notes: [[0, 0.1, 64]], chords: [{start: 0, end: 2, root: 0, quality: 'major'}]});
     assert.equal(engrave(onlyBlips), null, 'no sung notes: nothing to draw');
+});
+
+// Codex audit 130: the sheet editor turned lengths into seconds with the
+// song's average tempo, but the producer measures them on the recorded
+// beats. Here the beats are a second apart for the first two bars and a
+// quarter second after (about 120 a minute on average): "Longer" on a
+// quarter in the slow part made 0.75 s, a quarter again.
+test('a note edit measured on the sheet\'s beat map reads back as the length chosen, where the beats are uneven', () => {
+    const beats = [];
+    for (let i = 0, t = 0; i < 40; i++, t += i <= 8 ? 1 : 0.25)
+        beats.push(t);
+    const at = beat => beats[Math.floor(beat)] + (beat % 1) * (beats[Math.floor(beat) + 1] - beats[Math.floor(beat)]);
+    const notes = [[0, 0.5, 64], [0.5, 0.5, 65], [1, 1, 67], [4, 1, 69], [5, 0.5, 71]];
+    const raw = {
+        version: 2, videoId: 'testvideo01', duration: beats.at(-1), bpm: 120, meter: [4, 4], key: {root: 0, type: 'major'},
+        beats, downbeats: beats.filter((_, i) => i % 4 === 0), chords: [], words: [],
+        notes: notes.map(([beat, length, pitch], i) => ({id: i + 1, start: at(beat), end: at(beat + length) - 0.02, pitch})),
+    };
+    const sheet = engrave(raw);
+    assert.equal(sheet.gridTicks, 12, 'eighths are the grid');
+    assert.equal(writtenTicks(sheet, 3), 24, 'note 3 is a quarter');
+    const quarter = raw.notes[2];
+
+    const longer = {...raw, edits: {noteOverrides: {3: {end: timeAfter(raw, sheet, quarter.start, 36)}}}};
+    assert.equal(writtenTicks(engrave(longer), 3), 36, 'a dotted quarter, as chosen');
+    const byAverage = {...raw, edits: {noteOverrides: {3: {end: quarter.start + 1.5 * 60 / sheet.bpm}}}};
+    assert.equal(writtenTicks(engrave(byAverage), 3), 24, 'the average tempo would have left it a quarter');
+
+    assert.equal(splitTicks(sheet, 3), 12);
+    assert.equal(splitTicks(sheet, 1), 0, 'an eighth has no grid line inside it');
+    const middle = timeAfter(raw, sheet, quarter.start, splitTicks(sheet, 3));
+    const split = engrave({...raw, edits: {
+        noteOverrides: {3: {end: middle}},
+        addedNotes: [{id: 'u1', start: middle, end: quarter.end, pitch: 67}],
+    }});
+    assert.deepEqual([writtenTicks(split, 3), writtenTicks(split, 'u1')], [12, 12], 'two eighths');
 });

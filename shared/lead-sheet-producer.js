@@ -181,6 +181,16 @@ export function matchInOrder(times, starts) {
 /** A chord edit's key: the sheet's bar number and quarter notes into the bar ("3:1.5"). */
 export const CHORD_OVERRIDE_KEY = /^(\d+):(\d+(?:\.\d+)?)$/u;
 
+/**
+ * The beat map a record's sheet is placed on (after its edits): seconds to
+ * tracker beats and back. The sheet editor converts with it too, so an
+ * edit lands where the producer will read it.
+ */
+export function sheetBeatMap(record) {
+    const score = applyScoreEdits(record);
+    return buildBeatTimeMap(score.beats, score.bpm, Number(record.duration) || 0);
+}
+
 export function produceLeadSheet(record, {lyricLines, scaleSnap, song, source, generatedAt, generator = 'lyrics-overlay lead-sheet producer'}) {
     checkRecord(record);
     if (!Array.isArray(lyricLines))
@@ -190,10 +200,10 @@ export function produceLeadSheet(record, {lyricLines, scaleSnap, song, source, g
     const score = applyScoreEdits(record);
     const [beatsPerBar, denominator] = score.meter;
     const duration = Number(record.duration) || 0;
-    const {timeToBeat, beatToTime} = buildBeatTimeMap(score.beats, score.bpm, duration);
+    const {timeToBeat, beatToTime} = sheetBeatMap(record);
     const report = {
         droppedShortNotes: 0, mergedNotes: 0, splitNotes: 0, octaveFolded: 0, scaleSnapped: 0,
-        unplacedWords: 0, ignoredChordOverrides: [], introBars: 0, gridTicks: 0,
+        unplacedWords: 0, ignoredChordOverrides: [], introBars: 0, gridTicks: 0, beatTicks: 0,
     };
 
     const anchorBeat = Math.round(timeToBeat(score.downbeats[0])) + score.beatShift;
@@ -222,6 +232,7 @@ export function produceLeadSheet(record, {lyricLines, scaleSnap, song, source, g
     const ticksPerBeat = compound ? TICKS_PER_QUARTER * 3 / 2 : TICKS_PER_QUARTER * 4 / denominator;
     const gridTicks = Math.round(grid * ticksPerBeat);
     report.gridTicks = gridTicks;
+    report.beatTicks = ticksPerBeat;
     const barTicks = beatsPerBar * ticksPerBeat;
     // Note and lyric positions are whole ticks from the start of bar 1: a
     // triplet grid point has no exact binary fraction of a beat, so the same

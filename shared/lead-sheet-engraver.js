@@ -8,7 +8,7 @@
 // Free of GNOME, Cairo and Node dependencies, like shared/score-layout.js.
 
 import {TICKS_PER_QUARTER, barTimeline, chordSymbol, secondsAtTick, ticksPerBar} from './lead-sheet.js';
-import {produceLeadSheet} from './lead-sheet-producer.js';
+import {produceLeadSheet, sheetBeatMap} from './lead-sheet-producer.js';
 import {keyName, pitchClassNames} from './scales.js';
 import {
     MIDDLE_STAFF_STEP, STAFF_BOTTOM_STEP, STAFF_TOP_STEP, applyScoreEdits, chooseClef, computeHarmonyMidi,
@@ -570,6 +570,10 @@ function engrave({sheet, secondVoice, sources, report}, {displayKey, clefOverrid
         voiceMode,
         edited,
         ignoredChordOverrides: report.ignoredChordOverrides,
+        // Ticks per tracker beat and per grid step: an edit that moves a
+        // note's times by whole grid steps of the beat map stays on the grid.
+        beatTicks: report.beatTicks,
+        gridTicks: report.gridTicks,
         unplacedLyrics,
         measures,
         systems,
@@ -610,4 +614,32 @@ export function sampleLeadSheetForPreview({scaleSnap = 'soft', harmony = 'off', 
         {time: at(12) - 0.2, text: 'that saved a wretch like me'},
     ];
     return buildLeadSheet(record, {lyricLines, scaleSnap, harmony, barsPerSystem});
+}
+
+/** A record note's written length on an engraved sheet (all its tied pieces), in ticks; 0 when it is not drawn. */
+export function writtenTicks(sheet, recordNoteId) {
+    const pieces = sheet.measures.flatMap(m => m.items).filter(it => it.kind === 'note' && it.noteId === String(recordNoteId));
+    return Math.round(pieces.reduce((sum, it) => sum + it.beats, 0) * TICKS_PER_QUARTER);
+}
+
+/**
+ * Where a record note splits, in ticks into its written length: the grid
+ * line nearest its middle, so both halves are whole grid steps (a piece
+ * shorter than a step would be written a step long). 0 when no grid line
+ * is inside it.
+ */
+export function splitTicks(sheet, recordNoteId) {
+    const written = writtenTicks(sheet, recordNoteId);
+    return written >= 2 * sheet.gridTicks ? Math.floor(written / 2 / sheet.gridTicks) * sheet.gridTicks : 0;
+}
+
+/**
+ * The time `ticks` after `time` (before, when negative) on the beat map
+ * `record`'s sheet is placed on, to the millisecond: a note edit measured
+ * this way is read back by the producer as that many ticks, where the
+ * song's average tempo would miss whenever its beats are uneven.
+ */
+export function timeAfter(record, sheet, time, ticks) {
+    const {timeToBeat, beatToTime} = sheetBeatMap(record);
+    return Math.round(beatToTime(timeToBeat(time) + ticks / sheet.beatTicks) * 1000) / 1000;
 }

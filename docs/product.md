@@ -751,10 +751,14 @@ from scratch when they are not.
   per dotted quarter. Consequence: the sheet editor's meter buttons still
   set how many tracker beats make a bar, so such a song shows "2/4"
   pressed over a 6/8 sheet. Note lengths in the editor are not tracker
-  beats: "Shorter"/"Longer" step through quarter-note lengths (an eighth
-  to a whole note, all on the 12/8 grid too) by moving the note's end,
-  and the readout gives the written length in the beats the tempo counts
-  (a quarter note in 12/8 is 0.67 beats). An edit stores times only.
+  beats: "Shorter"/"Longer" step from the written length through
+  quarter-note lengths (an eighth to a whole note, skipping any off the
+  song's grid) by moving the note's end on the song's recorded beats, so
+  the sheet reads back the length chosen even where the tempo drifts;
+  "Split" cuts at the grid line nearest the middle, and a note one grid
+  step long cannot split (the readout says so). The readout gives the
+  written length in the beats the tempo counts (a quarter note in 12/8 is
+  0.67 beats). An edit stores times only.
 - **Lyric words are timed by forced alignment (2026-12-10).** When the
   song has synced lyrics, the extractor times their words against the
   isolated lead vocal with a CTC aligner (torchaudio's `MMS_FA`, about
