@@ -161,3 +161,61 @@ test('a song whose tracker marks off-beats in half its bars reads at its own tem
     assert.equal(grid.beats.length, truth.length);
     assert.ok(grid.downbeats.every((t, i) => near(t, barStarts[i])));
 });
+
+// Beats from successive gaps (seconds), starting at 1 s.
+const fromGaps = gaps => gaps.reduce((beats, gap) => [...beats, beats.at(-1) + gap], [1]);
+
+test('a song tracked in sixteenths reads at its beat, not a denser pulse', {skip: needsVenv}, async () => {
+    // 4/4 at 100 BPM with a mark on every sixteenth (0.15 s apart).
+    const truth = Array.from({length: 64}, (_, i) => 1 + i * 0.6);
+    const sixteenths = Array.from({length: 253}, (_, i) => 1 + i * 0.15);
+    const grid = await gridOf({beats: sixteenths, barStarts: truth.filter((_, i) => i % 4 === 0)});
+    assert.ok(Math.abs(grid.bpm - 100) < 1, `bpm ${grid.bpm}`);
+    assert.equal(grid.beats.length, truth.length);
+    assert.ok(grid.beats.every((t, i) => near(t, truth[i])));
+});
+
+test('a section at a slower tempo keeps its own beats', {skip: needsVenv}, async () => {
+    // 120 BPM, then 16 beats 0.7 s apart (86 BPM), then 120 BPM again.
+    const truth = fromGaps([...Array(31).fill(0.5), ...Array(16).fill(0.7), ...Array(32).fill(0.5)]);
+    const grid = await gridOf({beats: truth, barStarts: truth.filter((_, i) => i % 4 === 0)});
+    assert.equal(grid.beats.length, truth.length);
+    assert.ok(grid.beats.every((t, i) => near(t, truth[i])));
+});
+
+test('a held beat is not split in two', {skip: needsVenv}, async () => {
+    // One gap of 1.6 beats in a steady 120 BPM song.
+    const truth = fromGaps([...Array(31).fill(0.5), 0.8, ...Array(32).fill(0.5)]);
+    const grid = await gridOf({beats: truth, barStarts: truth.filter((_, i) => i % 4 === 0)});
+    assert.equal(grid.beats.length, truth.length);
+});
+
+test('a break keeps the bars after it in step, and a last beat after a break stays', {skip: needsVenv}, async () => {
+    // 4/4 at 120 BPM; nothing heard for beats 32-35, nor 57-62.
+    const truth = Array.from({length: 64}, (_, i) => 1 + i * 0.5);
+    const heard = truth.filter((_, i) => !(i >= 32 && i <= 35) && !(i >= 57 && i <= 62));
+    const barStarts = truth.filter((_, i) => i % 4 === 0);
+    const grid = await gridOf({beats: heard, barStarts, heardBarStarts: barStarts.filter(t => heard.includes(t))});
+    assert.equal(grid.beats.length, truth.length);
+    assert.ok(grid.downbeats.every((t, i) => near(t, barStarts[i])));
+});
+
+test('a quiet passage with double detections keeps the beat', {skip: needsVenv}, async () => {
+    // 4/4 at 91 BPM; in beats 40-63 the tracker hears every second beat and
+    // nothing for beats 52-57. Before that break it marks beats 46 and 48
+    // twice and beat 50 three times, 0.09 s apart: more marks than beat gaps
+    // within 4 s of beat 50.
+    const period = 0.66;
+    const truth = Array.from({length: 96}, (_, i) => 1 + i * period);
+    const quiet = i => i >= 40 && i < 64;
+    const heard = truth.filter((_, i) => !quiet(i) || (i % 2 === 0 && !(i >= 52 && i <= 57)));
+    const doubles = [truth[46] + 0.09, truth[48] + 0.09, truth[50] + 0.09, truth[50] + 0.18];
+    const barStarts = truth.filter((_, i) => i % 4 === 0);
+    const grid = await gridOf({
+        beats: [...heard, ...doubles].sort((a, b) => a - b),
+        barStarts,
+        heardBarStarts: barStarts.filter(t => heard.includes(t)),
+    });
+    assert.equal(grid.beats.length, truth.length);
+    assert.ok(grid.downbeats.every((t, i) => near(t, barStarts[i])));
+});
