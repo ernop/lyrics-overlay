@@ -446,6 +446,11 @@ def _blend_adaptive_lead_vocal(vocals_wav: Path, lead_wav: Path, out_wav: Path) 
         voc_rms[idx] = float(np.sqrt(np.mean(voc_mono[s:e] ** 2)))
         lead_rms[idx] = float(np.sqrt(np.mean(lead_mono[s:e] ** 2)))
 
+    # A karaoke model that returns silence has failed: blending would hand
+    # back the whole vocal stem as the lead (docs/product.md, "A failed
+    # lead-vocal split fails the run").
+    if np.any(voc_rms > 1e-4) and not np.any(lead_rms > 1e-4):
+        raise RuntimeError("lead vocal stem is silent where the vocal stem has sound")
     global_voc_rms = float(np.percentile(voc_rms[voc_rms > 1e-4], 70)) if np.any(voc_rms > 1e-4) else 0.0
     # Weight = 1.0 uses lead (karaoke), 0.0 falls back to Pass-1 vocals when lead collapses.
     frame_w = np.ones(n_frames, dtype=np.float32)

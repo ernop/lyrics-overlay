@@ -35,6 +35,9 @@ class Separator:
         if "zero:" + self.model in failing:
             sf.write(str(self.out / name), np.zeros((0, 1), dtype=np.float32), 16000)
             return [name]
+        if "silent:" + self.model in failing:
+            sf.write(str(self.out / name), np.zeros((16000, 1), dtype=np.float32), 16000)
+            return [name]
         if "rate:" + self.model in failing:
             t = np.arange(8000) / 8000
             sf.write(str(self.out / name), 0.3 * np.sin(2 * np.pi * 220 * t), 8000)
@@ -85,10 +88,14 @@ test('when every karaoke model fails, the run fails with each reason', {skip: ne
     assert.equal(out.raised, `lead-vocal separation failed with every karaoke model (${FIRST}: RuntimeError: cannot load ${FIRST}; ${SECOND}: produced no lead vocal stem)`);
 });
 
-test('empty or rate-mismatched karaoke stems are rejected instead of falling back to full vocals', {skip: needsVenv}, async () => {
+test('empty, silent or rate-mismatched karaoke stems are rejected instead of falling back to full vocals', {skip: needsVenv}, async () => {
     const recovered = await separate([`zero:${FIRST}`]);
     assert.equal(recovered.leadIsVocals, false);
     assert.deepEqual(recovered.errors, [`${FIRST}: RuntimeError: lead vocal stem is empty`]);
+
+    const silent = await separate([`silent:${FIRST}`]);
+    assert.equal(silent.leadIsVocals, false);
+    assert.deepEqual(silent.errors, [`${FIRST}: RuntimeError: lead vocal stem is silent where the vocal stem has sound`]);
 
     const bothBad = await separate([`zero:${FIRST}`, `rate:${SECOND}`]);
     assert.match(bothBad.raised, /lead vocal stem is empty/u);
