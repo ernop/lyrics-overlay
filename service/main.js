@@ -125,7 +125,6 @@ const core = new LyricsCore({
     },
     log,
 });
-core.reconcileLeadVocals();
 if (settings.ytarchiveUrl !== null) {
     archive = new ArchiveSync({
         store,
@@ -164,6 +163,9 @@ bus = exportService({
     pitch,
     browser,
     telemetry,
+    // The bus name makes this the only instance: only then may it delete
+    // files another instance's run could still be writing.
+    onNameAcquired: () => core.reconcileLeadVocals(),
     onNameLost: busClosed => {
         if (busClosed) {
             log('the session bus closed (logout); stopping');

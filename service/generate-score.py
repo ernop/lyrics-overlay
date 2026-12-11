@@ -73,9 +73,11 @@ def _install_signal_handlers() -> None:
     def _handle(signum: int, _frame) -> None:
         child = _ACTIVE_CHILD
         if child is not None and child.poll() is None:
+            # The GPU gate holds the GPU until its worker has exited; it gets
+            # the time for that (the service kills the group after 30 s).
             try:
                 child.terminate()
-                child.wait(timeout=3)
+                child.wait(timeout=15)
             except Exception:
                 try:
                     child.kill()

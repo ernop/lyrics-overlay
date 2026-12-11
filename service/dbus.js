@@ -15,9 +15,10 @@ function reply(invocation, result) {
  *          pitch: import('./pitch-capture.js').PitchCapture,
  *          browser: import('./browser-commands.js').BrowserCommands,
  *          telemetry?: import('./telemetry.js').TelemetryLog,
+ *          onNameAcquired: () => void,
  *          onNameLost: (busClosed: boolean) => void, log: (message: string) => void}} options
  */
-export function exportService({core, pitch, browser, telemetry = null, onNameLost, log}) {
+export function exportService({core, pitch, browser, telemetry = null, onNameAcquired, onNameLost, log}) {
     let connection = null;
     // The mic follows the one shell client that asked for it: when that
     // client leaves the bus (shell disabled on lock, logout), capture stops.
@@ -142,7 +143,10 @@ export function exportService({core, pitch, browser, telemetry = null, onNameLos
             connection = acquired;
             exported.export(acquired, OBJECT_PATH);
         },
-        () => log(`owns ${BUS_NAME}`),
+        () => {
+            log(`owns ${BUS_NAME}`);
+            onNameAcquired();
+        },
         // GIO passes no connection when the bus itself went away (logout).
         lostOn => onNameLost(lostOn === null));
 

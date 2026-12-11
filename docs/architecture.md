@@ -541,20 +541,27 @@ Active when `scoreGenerator` is configured in `settings.json` and either
      vocal); a run that fails, or is cancelled, leaves the stored score and
      its vocal as they were and its own file is deleted, so a score and its
      vocal always come from the same run. A delete that fails is logged and
-     tried again at the song's next prune. At start the service prunes every
-     song with a kept vocal (`reconcileLeadVocals`), for runs a crash or kill
-     left behind.
-  4. Cancelling a run (another song, a new request, shutdown) sends SIGTERM
-     and waits: the generator's promise settles only when the extractor has
-     exited (it is killed, with a log line, 20 s after SIGTERM), and the
-     service starts nothing new until then; a request made meanwhile starts
-     as soon as it has (the panel says it is waiting for the previous run to
-     stop, and Cancel drops it). Every run ends at the extractor's exit: a
-     failed read of its output stops it first, and output pipes still open
-     5 s after the exit (a process it started holds them) end the run with
-     that reason. On shutdown the service waits for the extractor and the
-     re-timer to exit, so their lyrics files and partial vocals are cleaned
-     up, and starts nothing meanwhile.
+     tried again at the song's next prune. Once the service owns its D-Bus
+     name (so no other instance runs), it prunes every song with a kept
+     vocal (`reconcileLeadVocals`), for runs a crash or kill left behind.
+  4. The extractor and the word re-timer run under `setsid`, each in its
+     own process group with the GPU gate and worker it starts. Cancelling a
+     run (another song, a new request, shutdown) sends SIGTERM to the whole
+     group and waits: the promise settles only when no live process is left
+     in the group (read from /proc; zombies do not count), and the group is
+     killed, with a log line, 30 s after SIGTERM (generate-score.py gives
+     its GPU gate 15 s of that, so the gate keeps the GPU until its worker
+     has exited). Processes left in the group 5 s after the extractor
+     exited are killed with a log line; a failed read of its output kills
+     the group first; output pipes still open 5 s after the group is gone
+     (a process that left it holds them) end the run with that reason. The
+     service starts no extraction while a cancelled extraction or
+     re-timing is still exiting; a request made meanwhile starts as soon
+     as they have (the panel says it is waiting for the previous run to
+     stop, and Cancel drops it). On shutdown the service refuses commands,
+     waits for the extractor and re-timer (running or cancelled) to exit,
+     so their lyrics files and partial vocals are cleaned up, and starts
+     nothing meanwhile.
 - **Lyric words on the vocal** (`_align_lyric_words`): when the reference
   lyrics are synced, the record's `words` are those lyric words, timed by
   forced alignment against the isolated lead vocal (torchaudio `MMS_FA`, a

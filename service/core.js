@@ -511,6 +511,7 @@ export class LyricsCore {
         this._scoring = null;
         this._scoreCancelling = null; // a cancelled job until its extractor has exited
         this._scoreAfterCancel = null; // {videoId, identity, options}: started once it has
+        this._retimeCancelling = new Set(); // cancelled re-timing jobs until their process has exited
         this._stopping = false;
         this._retiming = null; // {videoId, lines, handle}
         this._retimeError = null; // {videoId, error}: the last failed re-timing, shown until the next try
@@ -542,8 +543,8 @@ export class LyricsCore {
      */
     shutdown() {
         this._stopping = true;
-        const running = [this._scoring?.handle, this._scoreCancelling?.handle, this._retiming?.handle]
-            .filter(handle => handle?.promise).map(handle => handle.promise);
+        const running = [this._scoring, this._scoreCancelling, this._retiming, ...this._retimeCancelling]
+            .filter(job => job?.handle?.promise).map(job => job.handle.promise);
         this._cancelGeneration('service stopping');
         this._cancelScore('service stopping');
         this._cancelRetime('service stopping');
@@ -644,6 +645,9 @@ export class LyricsCore {
     // ----- shell commands
 
     command(command) {
+        // Shutdown waits for what runs; nothing new is taken meanwhile.
+        if (this._stopping)
+            return {ok: false, code: 'stopping', error: 'The service is stopping.'};
         const session = this._activeSession();
         const record = session ? this._video(session.videoId) : null;
         switch (command.op) {
@@ -1856,7 +1860,7 @@ export class LyricsCore {
             this._scoreYielded.set(this._scoring.videoId, now);
             this._cancelScore('yielded to the song playing');
         }
-        if (this._scoring || this._scoreCancelling || !session)
+        if (this._scoring || this._cancelledStillRunning() || !session)
             return;
         // Wait for an active LRCLIB lookup on this song before auto-starting score
         // extraction, so LRCLIB wording & reference timing feed into the vocal pass.
@@ -1904,10 +1908,30 @@ export class LyricsCore {
         return referenceLyricLines(effective, Number(record.offsetSeconds) || 0);
     }
 
+    /** Whether a cancelled extractor or re-timer has yet to exit; nothing new starts until then. */
+    _cancelledStillRunning() {
+        return Boolean(this._scoreCancelling) || this._retimeCancelling.size > 0;
+    }
+
+    /** Starts the request that waited for cancelled runs to exit, once they all have. */
+    _startWaitingScore() {
+        if (this._cancelledStillRunning())
+            return;
+        const next = this._scoreAfterCancel;
+        this._scoreAfterCancel = null;
+        if (next)
+            this._startScore(next.videoId, next.identity, next.options);
+        this._refresh();
+    }
+
     _startScore(videoId, identity, options) {
         if (this._stopping)
             return;
-        if (this._scoreCancelling) {
+        // A new extraction times the words itself, and the re-timer's words
+        // would land on the new score; the run starts once it has exited.
+        if (this._retiming?.videoId === videoId)
+            this._cancelRetime('the melody is being extracted again');
+        if (this._cancelledStillRunning()) {
             this._scoreAfterCancel = {videoId, identity, options};
             return;
         }
@@ -1916,9 +1940,6 @@ export class LyricsCore {
         const record = this._video(videoId);
         const refPlain = referencePlainLyrics(this._referenceLyricsFor(record));
         const alignedLines = this._alignmentLines(record);
-        // A new extraction times the words itself.
-        if (this._retiming?.videoId === videoId)
-            this._cancelRetime('the melody is being extracted again');
         this._scoreFailures.delete(videoId);
         const job = {
             videoId,
@@ -1939,12 +1960,7 @@ export class LyricsCore {
             if (this._scoreCancelling === job) {
                 this._scoreCancelling = null;
                 this._pruneLeadVocals(videoId);
-                const next = this._scoreAfterCancel;
-                this._scoreAfterCancel = null;
-                if (next)
-                    this._startScore(next.videoId, next.identity, next.options);
-                if (!this._stopping)
-                    this._refresh();
+                this._startWaitingScore();
                 return;
             }
             if (this._scoring !== job)
@@ -2138,7 +2154,7 @@ export class LyricsCore {
         const score = this._score(videoId);
         if (!score || score.status !== 'ready')
             return {ok: false, error: 'No stored sheet for this song'};
-        if (this._scoring || this._scoreCancelling)
+        if (this._scoring || this._cancelledStillRunning())
             return {ok: false, busy: true, error: 'Another melody is being extracted.'};
         const identity = this._video(videoId).identity;
         if (!identity)
@@ -2203,10 +2219,20 @@ export class LyricsCore {
             return;
         this._retiming = null;
         this._deps.log(`score ${active.videoId}: re-timing words cancelled (${reason})`);
+        if (!active.handle)
+            return;
+        // Tracked until its process has exited, like a cancelled extraction.
+        this._retimeCancelling.add(active);
+        active.handle.promise.finally(() => {
+            this._retimeCancelling.delete(active);
+            this._startWaitingScore();
+        });
         active.handle.cancel();
     }
 
     _retimeWords(videoId, {backfill = false} = {}) {
+        if (this._stopping)
+            return {ok: false, code: 'stopping', error: 'The service is stopping.'};
         if (!videoId)
             return {ok: false, code: 'no_active_video', error: 'No active video'};
         if (!isValidVideoId(videoId))

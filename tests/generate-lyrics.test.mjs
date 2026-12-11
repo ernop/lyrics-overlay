@@ -939,38 +939,118 @@ loop.run();
     }
 });
 
-test('a score extraction whose leftover child holds its output ends a few seconds after it exits, with that reason', async () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'lyrics-overlay-pipes-'));
-    const pidFile = path.join(tmp, 'leftover.pid');
-    try {
-        const leaver = path.join(tmp, 'leaver.py');
-        fs.writeFileSync(leaver, `#!/usr/bin/env python3
-import json, pathlib, subprocess, sys
-child = subprocess.Popen(["sleep", "30"])
-pathlib.Path(${JSON.stringify(pidFile)}).write_text(str(child.pid))
-print(json.dumps({"ok": True, "notes": []}), flush=True)
-`, {mode: 0o755});
-        const driver = path.join(tmp, 'pipes-driver.js');
-        fs.writeFileSync(driver, `
+// Runs the score generator on a stand-in extractor; cancels it once
+// `cancelOnFile` exists (if given). Prints the result and how long it took.
+async function runStandIn(tmp, standIn, {cancelOnFile = null} = {}) {
+    const driver = path.join(tmp, `driver-${path.basename(standIn)}.js`);
+    fs.writeFileSync(driver, `
 import GLib from 'gi://GLib';
 import {createScoreGenerator, validateScoreGeneratorConfig} from ${JSON.stringify(`file://${path.join(root, 'service', 'score-generator.js')}`)};
 const loop = new GLib.MainLoop(null, false);
-const cfg = validateScoreGeneratorConfig({command: [${JSON.stringify(leaver)}]}, 's.json');
+const cfg = validateScoreGeneratorConfig({command: [${JSON.stringify(standIn)}]}, 's.json');
 const gen = createScoreGenerator({config: cfg, projectDir: ${JSON.stringify(root)}, runtimeDir: ${JSON.stringify(tmp)}, ytarchiveUrl: null, log: () => {}});
 const started = GLib.get_monotonic_time();
-gen({videoId: 'v1', identity: {artist: 'A', title: 'B', durationSeconds: 10}, force: true}).promise.then(result => {
+const run = gen({videoId: 'v1', identity: {artist: 'A', title: 'B', durationSeconds: 10}, force: true});
+const cancelOn = ${JSON.stringify(cancelOnFile)};
+if (cancelOn) {
+    GLib.timeout_add(GLib.PRIORITY_DEFAULT, 50, () => {
+        if (!GLib.file_test(cancelOn, GLib.FileTest.EXISTS))
+            return GLib.SOURCE_CONTINUE;
+        run.cancel();
+        return GLib.SOURCE_REMOVE;
+    });
+}
+run.promise.then(result => {
     print(JSON.stringify({result, seconds: (GLib.get_monotonic_time() - started) / 1e6}));
     loop.quit();
 });
 loop.run();
 `);
-        const {stdout} = await execFileAsync('gjs', ['-m', driver], {timeout: 20_000});
-        const out = JSON.parse(stdout);
+    const {stdout} = await execFileAsync('gjs', ['-m', driver], {timeout: 60_000});
+    return JSON.parse(stdout);
+}
+
+const alive = pid => {
+    try {
+        process.kill(pid, 0);
+        return true;
+    } catch {
+        return false;
+    }
+};
+
+test('processes a score extractor started are killed a few seconds after it exits, and its result stands', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'lyrics-overlay-group-'));
+    const pidFile = path.join(tmp, 'leftover.pid');
+    try {
+        const leaver = path.join(tmp, 'leaver.py');
+        fs.writeFileSync(leaver, `#!/usr/bin/env python3
+import json, pathlib, subprocess
+child = subprocess.Popen(["sleep", "30"])
+pathlib.Path(${JSON.stringify(pidFile)}).write_text(str(child.pid))
+print(json.dumps({"ok": True, "notes": []}), flush=True)
+`, {mode: 0o755});
+        const out = await runStandIn(tmp, leaver);
+        assert.deepEqual(out.result, {ok: true, notes: []});
+        assert.ok(out.seconds >= 4.5 && out.seconds < 15, `ended after ${out.seconds} s`);
+        assert.equal(alive(Number(fs.readFileSync(pidFile, 'utf8'))), false, 'the leftover was killed');
+    } finally {
+        if (fs.existsSync(pidFile) && alive(Number(fs.readFileSync(pidFile, 'utf8'))))
+            process.kill(Number(fs.readFileSync(pidFile, 'utf8')), 'SIGKILL');
+        fs.rmSync(tmp, {recursive: true, force: true});
+    }
+});
+
+test('a score extraction whose output is held by a process outside its group ends a few seconds after it, with that reason', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'lyrics-overlay-pipes-'));
+    const pidFile = path.join(tmp, 'leftover.pid');
+    try {
+        const leaver = path.join(tmp, 'leaver.py');
+        fs.writeFileSync(leaver, `#!/usr/bin/env python3
+import json, pathlib, subprocess
+child = subprocess.Popen(["sleep", "30"], start_new_session=True)
+pathlib.Path(${JSON.stringify(pidFile)}).write_text(str(child.pid))
+print(json.dumps({"ok": True, "notes": []}), flush=True)
+`, {mode: 0o755});
+        const out = await runStandIn(tmp, leaver);
         assert.deepEqual(out.result, {ok: false, error: 'score extractor exited, but a process it started still holds its output'});
         assert.ok(out.seconds >= 4.5 && out.seconds < 15, `ended after ${out.seconds} s`);
     } finally {
-        if (fs.existsSync(pidFile))
+        if (fs.existsSync(pidFile) && alive(Number(fs.readFileSync(pidFile, 'utf8'))))
             process.kill(Number(fs.readFileSync(pidFile, 'utf8')), 'SIGKILL');
+        fs.rmSync(tmp, {recursive: true, force: true});
+    }
+});
+
+test('a cancelled score extraction settles only once the worker it started has exited, not just itself', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'lyrics-overlay-tree-'));
+    try {
+        // Like generate-score.py over the GPU gate: the parent quits on
+        // SIGTERM at once, its worker takes a second and writes a file.
+        const marker = path.join(tmp, 'worker-exited');
+        const started = path.join(tmp, 'started');
+        const worker = path.join(tmp, 'worker.py');
+        fs.writeFileSync(worker, `#!/usr/bin/env python3
+import pathlib, signal, sys, time
+def stop(signum, frame):
+    time.sleep(1)
+    pathlib.Path(${JSON.stringify(marker)}).write_text("done")
+    sys.exit(143)
+signal.signal(signal.SIGTERM, stop)
+pathlib.Path(${JSON.stringify(started)}).write_text("yes")
+time.sleep(30)
+`, {mode: 0o755});
+        const parent = path.join(tmp, 'parent.py');
+        fs.writeFileSync(parent, `#!/usr/bin/env python3
+import signal, subprocess, sys, time
+subprocess.Popen([${JSON.stringify(worker)}], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+time.sleep(30)
+`, {mode: 0o755});
+        const out = await runStandIn(tmp, parent, {cancelOnFile: started});
+        assert.deepEqual(out.result, {ok: false, cancelled: true, error: 'cancelled'});
+        assert.equal(fs.existsSync(marker), true, 'the worker had exited when the run ended');
+    } finally {
         fs.rmSync(tmp, {recursive: true, force: true});
     }
 });

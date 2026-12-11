@@ -1192,3 +1192,42 @@ test('failed re-extractions are kept per song, and a batch run that stepped asid
     assert.deepEqual(failures, {grace001: 'stopped on grace001', other0001: 'stopped on other0001'}, 'the second failure keeps the first');
     assert.ok(h.core.storedScores().songs.every(song => song.yieldedAt === null));
 });
+
+test('an extraction waits for the re-timing it cancelled to exit, and a stopping service takes no new work', async () => {
+    const gen = deferredGenerator();
+    const retimes = [];
+    const h = makeHarness({
+        scoreEnabled: false,
+        generateScore: gen.generateScore,
+        retimeWords: args => {
+            const entry = {args, cancelled: false, resolve: null};
+            retimes.push(entry);
+            return {promise: new Promise(r => { entry.resolve = r; }), cancel: () => { entry.cancelled = true; }};
+        },
+    });
+    h.report(10.5, true);
+    await h.flush();
+    h.core.command({op: 'generateScore', force: true});
+    gen.calls[0].resolve({...structuredClone(SAMPLE_SCORE), heardWords: []});
+    await h.flush();
+    h.core.command({op: 'tooSlow'});
+    h.core.command({op: 'tooSlow'});
+    assert.deepEqual(h.core.command({op: 'retimeWords'}), {ok: true});
+
+    h.core.command({op: 'generateScore', force: true});
+    assert.equal(retimes[0].cancelled, true);
+    assert.equal(gen.calls.length, 1, 'the extraction waits for the cancelled re-timer');
+    assert.equal(h.core.state().score.message, 'Extracting melody · waiting for the previous run to stop');
+    retimes[0].resolve({ok: false, cancelled: true, error: 'cancelled'});
+    await h.flush();
+    assert.equal(gen.calls.length, 2);
+
+    let stopped = false;
+    h.core.shutdown().then(() => { stopped = true; });
+    assert.deepEqual(h.core.command({op: 'generateScore', force: true}), {ok: false, code: 'stopping', error: 'The service is stopping.'});
+    assert.equal(h.core.command({op: 'retimeWords', videoId: 'grace001'}).code, 'stopping');
+    gen.calls[1].resolve({ok: false, cancelled: true, error: 'cancelled'});
+    await h.flush();
+    assert.equal(stopped, true);
+    assert.equal(gen.calls.length, 2);
+});

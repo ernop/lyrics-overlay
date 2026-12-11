@@ -4,9 +4,11 @@
 // vocal note transcription -> scale/key + beat-grid quantization).
 //
 // Keeps strong JS references to the active Gio.Subprocess and its streams
-// until completion so GJS GC cannot collect them mid-run. A cancelled run
-// ends when its process has exited, since until then it may still write
-// files (the kept lead vocal). Never logs lyric text.
+// until completion so GJS GC cannot collect them mid-run. Each extractor
+// runs in its own process group (setsid), with the GPU gate and worker it
+// starts; a run ends only when that whole group has exited, since until
+// then it may still write files (the kept lead vocal) or hold the GPU.
+// Never logs lyric text.
 
 import GLib from 'gi://GLib';
 import Gio from 'gi://Gio';
@@ -80,10 +82,87 @@ export function validateScoreGeneratorConfig(raw, path) {
 
 const encoder = new TextEncoder();
 
-/** Seconds a cancelled extractor has to exit after SIGTERM before it is killed. */
-const KILL_AFTER_SECONDS = 20;
-/** Seconds the output pipes may stay open after the extractor exited. */
+/**
+ * Seconds a cancelled extractor's process group has to exit after SIGTERM
+ * before it is killed; generate-score.py gives its GPU gate 15 s of it.
+ */
+const KILL_AFTER_SECONDS = 30;
+/** Seconds processes the extractor started may outlive it before they are killed. */
+const GROUP_GRACE_SECONDS = 5;
+/** Seconds the output pipes may stay open after the extractor's group is gone. */
 const PIPE_GRACE_SECONDS = 5;
+
+const signalEnv = GLib.environ_setenv(GLib.get_environ(), 'LC_ALL', 'C', true);
+
+/** Sends `signal` ('TERM' or 'KILL') to process group `pgid`; false when no process is left in it. */
+function signalGroup(pgid, signal) {
+    // kill(-0) and kill(-1) mean this process's own group and every process.
+    if (!Number.isSafeInteger(pgid) || pgid <= 1)
+        throw new Error(`refusing to signal process group ${pgid}`);
+    const [, , stderr, status] = GLib.spawn_sync(null, ['/usr/bin/kill', `-${signal}`, '--', `-${pgid}`], signalEnv,
+        GLib.SpawnFlags.DEFAULT, null);
+    if (status === 0)
+        return true;
+    const reason = new TextDecoder().decode(stderr).trim();
+    if (reason.endsWith('No such process'))
+        return false;
+    throw new Error(`kill -${signal} of process group ${pgid} failed: ${reason || `wait status ${status}`}`);
+}
+
+/**
+ * How many live (not zombie) processes are in group `pgid`, read from
+ * /proc: a zombie counts for `kill -0` until something reaps it, which
+ * nothing may do for a child whose parent is gone.
+ */
+function liveInGroup(pgid) {
+    const proc = GLib.Dir.open('/proc', 0);
+    let count = 0;
+    for (let name = proc.read_name(); name !== null; name = proc.read_name()) {
+        if (!/^\d+$/u.test(name))
+            continue;
+        let stat;
+        try {
+            stat = new TextDecoder().decode(GLib.file_get_contents(`/proc/${name}/stat`)[1]);
+        } catch (error) {
+            // Exited between listing and reading.
+            if (error.matches?.(GLib.FileError, GLib.FileError.NOENT))
+                continue;
+            throw error;
+        }
+        // "pid (comm) state ppid pgrp ...": comm may hold spaces and parentheses.
+        const [state, , pgrp] = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+        if (Number(pgrp) === pgid && state !== 'Z')
+            count++;
+    }
+    proc.close();
+    return count;
+}
+
+const pause = ms => new Promise(resolve => GLib.timeout_add(GLib.PRIORITY_DEFAULT, ms, () => {
+    resolve();
+    return GLib.SOURCE_REMOVE;
+}));
+
+/**
+ * Resolves when process group `pgid` has no live process, killing what is
+ * left of it after GROUP_GRACE_SECONDS (`onLeftover` says so first). There
+ * is no event for a group emptying, so it is tested every 100 ms.
+ */
+async function drainGroup(pgid, onLeftover) {
+    const started = GLib.get_monotonic_time();
+    let killed = false;
+    while (liveInGroup(pgid) > 0) {
+        const seconds = (GLib.get_monotonic_time() - started) / 1e6;
+        if (!killed && seconds >= GROUP_GRACE_SECONDS) {
+            onLeftover();
+            signalGroup(pgid, 'KILL');
+            killed = true;
+        } else if (killed && seconds >= GROUP_GRACE_SECONDS + 5) {
+            throw new Error(`processes it started (group ${pgid}) are still there after SIGKILL`);
+        }
+        await pause(100);
+    }
+}
 
 /**
  * Runs one extractor process: writes `input` (when given) to a private JSON
@@ -97,6 +176,8 @@ function runExtractor({argv, input, inputArg, inputDir, inputName, projectDir, v
     let killTimer = 0;
     let inputPath = '';
     let proc = null;
+    // The extractor's process group, until it is empty.
+    let pgid = 0;
 
     const cleanupInput = () => {
         if (!inputPath)
@@ -130,21 +211,29 @@ function runExtractor({argv, input, inputArg, inputDir, inputName, projectDir, v
             }
             if (cancelled)
                 return {ok: false, cancelled: true, error: 'cancelled'};
-            proc = launcher.spawnv(argv);
+            // setsid execs in place (a spawned child leads no group), so the
+            // extractor's pid is its group's id.
+            proc = launcher.spawnv(['setsid', ...argv]);
             const child = proc;
+            pgid = Number(child.get_identifier());
             const stdoutReader = new Gio.DataInputStream({base_stream: child.get_stdout_pipe()});
             const stderrReader = new Gio.DataInputStream({base_stream: child.get_stderr_pipe()});
             const stderrErrors = [];
             let payload = null;
             let badStdout = false;
-            // Cut only when the pipes outlive the extractor (below).
+            // Cut only when the pipes outlive the extractor's group (below).
             const reading = new Gio.Cancellable();
+            let pipesHeld = false;
             // A failed read leaves the extractor writing into a pipe nobody
-            // drains, so it is stopped; the run still ends only at its exit.
+            // drains, so its group is stopped; the run still ends only when
+            // the group has exited.
             let readError = null;
             const failRead = error => {
+                if (pipesHeld)
+                    return;
                 readError ??= error;
-                child.force_exit();
+                if (pgid)
+                    signalGroup(pgid, 'KILL');
             };
 
             const readStderr = (async () => {
@@ -183,8 +272,9 @@ function runExtractor({argv, input, inputArg, inputDir, inputName, projectDir, v
 
             const reads = Promise.all([readStdout.catch(failRead), readStderr.catch(failRead)]);
             await child.wait_async(null);
-            // A process the extractor started can outlive it holding the pipes.
-            let pipesHeld = false;
+            await drainGroup(pgid, () => log(`${what} for ${videoId} exited, but processes it started did not; killing them`));
+            pgid = 0;
+            // A process that left the group can still hold the pipes.
             let pipeTimer = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, PIPE_GRACE_SECONDS, () => {
                 pipeTimer = 0;
                 pipesHeld = true;
@@ -228,11 +318,13 @@ function runExtractor({argv, input, inputArg, inputDir, inputName, projectDir, v
                 return {ok: false, error: `${what} exited with status ${child.get_exit_status()} after its result`};
             return payload;
         } catch (error) {
-            // Only a failure setting up its reads gets here with the process
-            // alive; the run still ends at its exit.
-            if (proc?.get_identifier()) {
-                proc.force_exit();
+            // A failure setting up its reads, or draining its group: the run
+            // still ends when the group has exited.
+            if (pgid) {
+                signalGroup(pgid, 'KILL');
                 await proc.wait_async(null);
+                await drainGroup(pgid, () => {});
+                pgid = 0;
             }
             if (cancelled)
                 return {ok: false, cancelled: true, error: 'cancelled'};
@@ -249,19 +341,20 @@ function runExtractor({argv, input, inputArg, inputDir, inputName, projectDir, v
 
     return {
         promise,
-        /** Asks the process to stop; the promise settles when it has exited. */
+        /** Asks the extractor's group to stop; the promise settles when all of it has exited. */
         cancel() {
             if (cancelled)
                 return;
             cancelled = true;
-            if (!proc)
+            if (!pgid)
                 return;
-            // Race-free: an exited subprocess is not signalled.
-            proc.send_signal(15);
+            signalGroup(pgid, 'TERM');
             killTimer = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, KILL_AFTER_SECONDS, () => {
                 killTimer = 0;
-                log(`${what} for ${videoId} did not exit ${KILL_AFTER_SECONDS} s after SIGTERM; killing it`);
-                proc?.force_exit();
+                if (pgid) {
+                    log(`${what} for ${videoId} did not exit ${KILL_AFTER_SECONDS} s after SIGTERM; killing it`);
+                    signalGroup(pgid, 'KILL');
+                }
                 return GLib.SOURCE_REMOVE;
             });
         },
