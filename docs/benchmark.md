@@ -308,12 +308,21 @@ dynamic programming (the beat-tracking form of Ellis, 2007):
   below the beat. A beat the tracker also heard as a downbeat weighs more.
 - After a break (2.5 periods with no beat) the run goes on; skipped beats
   are filled in evenly, as many as the gap holds, so the bars after a
-  break or a half-time passage keep count. A held beat (up to 1.65
-  periods) is not split.
+  break or a half-time passage keep count. Where the tempo before and
+  after a break both fit the gap, the beats keep the tempo before it. A
+  held beat (up to 1.65 periods) is not split.
+- The run starts at the first beat and ends at the last, unless that
+  beat is a mark closer than 0.6 of a period to its neighbour.
 
 The song's tempo is now read from the middle gap itself: numpy's median
 averages the two middle gaps, which on a list of beats and off-beats can
-fall between them (148 BPM for 111).
+fall between them (148 BPM for 111). A tempo faster than 154 BPM is the
+tracker marking subdivisions; it was halved until in range, which read
+eighth triplets at 120 as 90. Now the gap is multiplied by 2, 3, 4, 6, 8
+... into 62-154 BPM, and the multiple that divides the bar (the middle gap
+between raw downbeats) into 4, then 3, then 2 beats is the beat; twelve
+marks a bar read as 4/4 rather than 3/4 in sixteenths, six as 3/4 in
+eighths rather than 2/4 in triplets.
 
 Beat This! run once on each file and its output kept, old and new grid
 on the same output. "Uneven" counts gaps of half or one and a half times
@@ -324,20 +333,23 @@ count:
 |-----|-----|-----|
 | synthetic 3/4 (24), downbeat F | 0.858 (6 wrong) | 1.000 |
 | synthetic 4/4 (48), downbeat F | 1.000 | 1.000 |
-| real (65), uneven gaps | 978 | 113 |
+| real (65), uneven gaps | 978 | 112 |
 | real songs with 4 or more | 30 | 9 |
 
 The bar lines of 39 real songs change (more than 5 % of them move), one
-changes meter (4/4 to 2/4), and six change tempo by more than 3 %. Most
+changes meter (4/4 to 2/4), and six change tempo by more than 3 %. Fewer
+uneven gaps show a steadier beat, not the right one: a half-beat step is
+always wrong, but a tempo read at the wrong multiple is steady too. Most
 of the nine songs still uneven are ones where the tracker itself is
 unsure: raw marks a sixth or a third of a beat apart, switching between
 triplets and eighths, downbeats every half beat. There are no real-song
 labels to say how many of the 39 are now right. The tests in
 `tests/beat-grid.test.mjs` fail without the change (off-beat passages,
-double time with a missing eighth, the median, sixteenths, a held beat,
-a break, double detections in a quiet passage), and guard a song that
-slows by 40 %, a section 1.4 times slower, a half-time passage and a
-beat heard early.
+double time with a missing eighth, the median, sixteenths, eighth
+triplets, a held beat inside or at either end, a break, a break before a
+slower section, double detections in a quiet passage), and guard a song
+that slows by 40 %, a section 1.4 times slower, a half-time passage and
+a beat heard early.
 
 ### Lyric placement (2026-12-10)
 

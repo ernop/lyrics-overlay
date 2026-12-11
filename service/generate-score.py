@@ -613,6 +613,20 @@ _LOCAL_GAP_RANGE = 4.5
 _LOCAL_PERIOD_FOLD_WITHIN = 1.3
 # Shortest gap read as a beat gap; closer marks are double detections.
 _BEAT_MIN_SECONDS = 0.08
+# A gap where the tempo changes is measured against whichever of the
+# periods before and after it fits it better; within this ratio the two fit
+# alike, and the period before wins, so the beats filled into a break where
+# either tempo fits keep the tempo the music stopped at.
+_GAP_FIT_MARGIN = 1.01
+# Lead-sheet tempo range (BPM) a song's beat is read in.
+_TEMPO_RANGE = (62.0, 154.0)
+# Beats in a bar, in order of preference: when Beat This! marks
+# subdivisions throughout, the beat is the multiple of its gap that divides
+# the bar (the middle gap between raw downbeats) into one of these, within
+# _BAR_FIT as a ratio. Twelve triplet marks a bar read as 4/4, not 3/4 in
+# sixteenths; six marks as 3/4 in eighths, not 2/4 in triplets.
+_BAR_BEATS = (4, 3, 2)
+_BAR_FIT = 1.1
 
 
 def _track_beats(mix_wav: Path, device: str) -> tuple[list[float], list[float], float, list[int]]:
@@ -656,18 +670,21 @@ def _local_periods(beats: list[float], period: float) -> list[float]:
     return periods
 
 
-def _gap_fit(gap: float, periods: tuple[float, float]) -> tuple[float, int, float]:
-    """(cost, beats spanned, period) of a gap between two beats, against
-    whichever of the two beats' local periods fits it better: a gap where
-    the tempo changes belongs to either side."""
+def _gap_fit(gap: float, before: float, after: float) -> tuple[float, int]:
+    """(cost, beats spanned) of a gap between two beats whose local periods
+    are before and after: against the period that fits it better, the one
+    before unless the one after fits it more than _GAP_FIT_MARGIN better."""
     import math
 
-    fits = []
-    for period in periods:
+    def fit(period: float) -> tuple[float, int]:
         span = 1 if gap < _BEAT_FILL_FROM * period else max(2, round(gap / period))
-        cost = _BEAT_GAP_COST * math.log(gap / (span * period)) ** 2 + _BEAT_SKIP_COST * (span - 1)
-        fits.append((cost, span, period))
-    return min(fits)
+        return abs(math.log(gap / (span * period))), span
+
+    error, span = fit(before)
+    error_after, span_after = fit(after)
+    if error_after < error - math.log(_GAP_FIT_MARGIN):
+        error, span = error_after, span_after
+    return _BEAT_GAP_COST * error**2 + _BEAT_SKIP_COST * (span - 1), span
 
 
 def _regular_beats(beats: list[float], periods: list[float], weights: list[float]) -> list[int]:
@@ -675,8 +692,11 @@ def _regular_beats(beats: list[float], periods: list[float], weights: list[float
     the most weight (dynamic programming over Beat This!'s beats). Beat This!
     sometimes adds the off-beats between beats, for a few bars or a whole
     section; a beat list that steps onto them shifts every later bar line by
-    half a beat."""
+    half a beat. The run starts at the first beat and ends at the last,
+    unless that beat is a mark closer than _BEAT_MIN_GAP periods to its
+    neighbour (an off-beat or a double detection)."""
     import bisect
+    import math
 
     score = [0.0] * len(beats)
     prev = [-1] * len(beats)
@@ -684,7 +704,8 @@ def _regular_beats(beats: list[float], periods: list[float], weights: list[float
     for i, t in enumerate(beats):
         period = periods[i]
         first_near = bisect.bisect_left(beats, t - _BEAT_RESTART_AFTER * period, 0, i)
-        best, arg = weights[i], -1
+        starts = t - beats[0] < _BEAT_MIN_GAP * max(period, periods[0])
+        best, arg = (weights[i], -1) if starts else (-math.inf, -1)
         if i > 0 and first_near == i:
             # A break: nothing to choose between, so the run goes on.
             best, arg = score[best_upto[i - 1]] + weights[i], best_upto[i - 1]
@@ -696,18 +717,49 @@ def _regular_beats(beats: list[float], periods: list[float], weights: list[float
             gap = t - beats[j]
             if gap < _BEAT_MIN_GAP * max(period, periods[j]):
                 continue
-            cost = _gap_fit(gap, (periods[j], period))[0]
+            cost = _gap_fit(gap, periods[j], period)[0]
             candidate = score[j] + weights[i] - cost
             if candidate > best:
                 best, arg = candidate, j
+        if best == -math.inf:
+            raise RuntimeError(f"no run of beats reaches the beat at {t:.2f} s")
         score[i], prev[i] = best, arg
         best_upto.append(i if not best_upto or best > score[best_upto[-1]] else best_upto[-1])
+    last = len(beats) - 1
+    ends = [k for k in range(last, -1, -1) if beats[last] - beats[k] < _BEAT_MIN_GAP * max(periods[k], periods[last])]
     run: list[int] = []
-    i = best_upto[-1]
+    i = max(ends, key=lambda k: score[k])
     while i >= 0:
         run.append(i)
         i = prev[i]
     return run[::-1]
+
+
+def _fold_fast_period(gap: float, raw_downbeats: list[float]) -> float:
+    """The beat period from a gap between beats faster than _TEMPO_RANGE:
+    the multiple of the gap (2, 3, 4, 6, 8 ...) in that range whose period
+    divides the bar into _BAR_BEATS beats, the earlier in that list first;
+    among equals, or with no bar to divide (fewer than two raw downbeats),
+    the octave fold (a power of two)."""
+    import math
+
+    bar_gaps = sorted(b - a for a, b in zip(raw_downbeats, raw_downbeats[1:]))
+    bar = bar_gaps[len(bar_gaps) // 2] if bar_gaps else None
+    lo, hi = 60.0 / _TEMPO_RANGE[1], 60.0 / _TEMPO_RANGE[0]
+    candidates = []
+    for multiple in (2, 3, 4, 6, 8, 12, 16, 24, 32):
+        period = gap * multiple
+        if not lo <= period <= hi:
+            continue
+        meter_rank = 0
+        if bar is not None:
+            beats_in_bar = bar / period
+            fits = [k for k in _BAR_BEATS if abs(math.log(beats_in_bar / k)) <= math.log(_BAR_FIT)]
+            meter_rank = _BAR_BEATS.index(fits[0]) if fits else len(_BAR_BEATS)
+        candidates.append((meter_rank, multiple & (multiple - 1) != 0, multiple, period))
+    if not candidates:
+        raise RuntimeError(f"no multiple of a {gap:.3f} s beat gap lies in {_TEMPO_RANGE} BPM")
+    return min(candidates)[3]
 
 
 def _beat_grid(
@@ -734,10 +786,10 @@ def _beat_grid(
     else:
         bpm = 120.0
 
-    # Fold tempo octave into natural lead-sheet vocal reading range [62, 154] BPM.
-    # Avoids double-time 188 BPM cramming 4/4 bars into 1.28 s.
-    while bpm > 154.0:
-        bpm *= 0.5
+    # A beat faster than lead sheets are read at (double-time 188 BPM would
+    # cram 4/4 bars into 1.28 s) is the tracker marking subdivisions.
+    if bpm > _TEMPO_RANGE[1]:
+        bpm = 60.0 / _fold_fast_period(60.0 / bpm, raw_downbeats)
 
     while bpm < 60.0 and len(beats) >= 3:
         doubled: list[float] = []
@@ -759,7 +811,7 @@ def _beat_grid(
         filled: list[float] = [beats[run[0]]]
         for a, b in zip(run, run[1:]):
             gap = beats[b] - beats[a]
-            span = _gap_fit(gap, (periods[a], periods[b]))[1]
+            span = _gap_fit(gap, periods[a], periods[b])[1]
             filled.extend(beats[a] + gap * k / span for k in range(1, span))
             filled.append(beats[b])
         beats = filled

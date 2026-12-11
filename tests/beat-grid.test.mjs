@@ -219,3 +219,34 @@ test('a quiet passage with double detections keeps the beat', {skip: needsVenv},
     assert.equal(grid.beats.length, truth.length);
     assert.ok(grid.downbeats.every((t, i) => near(t, barStarts[i])));
 });
+
+test('a held first or last beat stays', {skip: needsVenv}, async () => {
+    // 120 BPM; the first and the last gap are held to 1.6 beats.
+    const truth = fromGaps([0.8, ...Array(62).fill(0.5), 0.8]);
+    const grid = await gridOf({beats: truth, barStarts: truth.filter((_, i) => i % 4 === 1)});
+    assert.equal(grid.beats.length, truth.length);
+    assert.ok(near(grid.beats[0], truth[0]) && near(grid.beats.at(-1), truth.at(-1)));
+});
+
+test('a song tracked in eighth triplets reads at its beat', {skip: needsVenv}, async () => {
+    // 4/4 at 120 BPM with a mark on every triplet eighth; twelve marks a bar
+    // could also be 3/4 at 90 in sixteenths, and four beats a bar come first.
+    const truth = Array.from({length: 64}, (_, i) => 1 + i * 0.5);
+    const triplets = Array.from({length: 190}, (_, i) => 1 + i / 6);
+    const barStarts = truth.filter((_, i) => i % 4 === 0);
+    const grid = await gridOf({beats: triplets, barStarts});
+    assert.ok(Math.abs(grid.bpm - 120) < 1, `bpm ${grid.bpm}`);
+    assert.deepEqual(grid.meter, [4, 4]);
+    assert.ok(grid.downbeats.every((t, i) => near(t, barStarts[i])));
+});
+
+test('a break before a slower section keeps the tempo the music stopped at', {skip: needsVenv}, async () => {
+    // 120 BPM; nothing heard for beats 32-37; from beat 38 the song is at 86
+    // BPM. The 3.5 s gap is seven beats at the old tempo or five at the new.
+    const truth = fromGaps([...Array(38).fill(0.5), ...Array(24).fill(0.7)]);
+    const heard = truth.filter((_, i) => !(i >= 32 && i <= 37));
+    const barStarts = truth.filter((_, i) => i % 4 === 0);
+    const grid = await gridOf({beats: heard, barStarts, heardBarStarts: barStarts.filter(t => heard.includes(t))});
+    assert.equal(grid.beats.length, truth.length);
+    assert.ok(grid.beats.every((t, i) => near(t, truth[i])));
+});
