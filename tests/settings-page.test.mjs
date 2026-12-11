@@ -265,10 +265,6 @@ test('settings page switches use aria-checked with accessible labels and timing 
         'lead-sheet.js must schedule spans via schedulePlaybackSpan and detect replacements via midiPlaybackPlanSignature and scorePayloadSignature');
     assert.ok(!leadSheetJs.includes('function scorePayloadSignature('),
         'lead-sheet.js must import scorePayloadSignature from shared/score-midi.js rather than duplicating it');
-    // The sample sheet (no song playing) follows no video, so nothing repaints
-    // it after its MIDI stops; the probe always has a song, so this is checked here.
-    assert.ok(/midiPlayBtn\.setAttribute\('aria-pressed', 'false'\);[\s\S]{0,240}if \(isSample\)\s*clearPlaybackMarks\(\);/.test(leadSheetJs),
-        'stopping the sample sheet\'s MIDI must take its playhead and highlights off');
     // Same-count lyric replacements and late older answers are checked in the
     // settings-page probe; a dropped forced refresh is too rare to stage there.
     assert.ok(/if \(force\)\s*redrawPending = true;[\s\S]*?const changed = redrawPending \|\|/.test(leadSheetJs),

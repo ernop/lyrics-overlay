@@ -990,7 +990,9 @@ function borderCells() {
     widthInput.addEventListener('input', () => {
         const pos = Number(widthInput.value);
         widthInput.style.setProperty('--pct', `${(pos / SLIDER_STEPS) * 100}%`);
-        set(`text-border-${activeIdx + 1}-width`, fromPos(pos));
+        // A drag keeps the ring it started on, even if the ring count changes
+        // under it (another page, the desktop) and moves activeIdx.
+        set(heldWidthKey || `text-border-${activeIdx + 1}-width`, fromPos(pos));
     });
     const widthCell = el('div', {class: 'cell cell-slider'},
         el('div', {class: 'slider-head'}, widthLabel, widthVal),

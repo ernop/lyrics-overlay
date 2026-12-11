@@ -967,11 +967,43 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
             bars.dispatchEvent(new Event('input', {bubbles: true}));
             bars.dispatchEvent(new PointerEvent('pointerup', {bubbles: true}));
 
+            // Stopping Play MIDI with no video time to follow (a song whose
+            // clock is missing) takes the playhead and highlights off.
+            window.fetch = async (url, init) => {
+                const res = await realFetch(url, init);
+                if (!String(url).endsWith('/api/score'))
+                    return res;
+                const data = await res.json();
+                return new Response(JSON.stringify({...data, clock: null, title: (data.title || '') + ' (no clock)'}), {
+                    status: res.status,
+                    headers: {'Content-Type': 'application/json'},
+                });
+            };
+            const title = () => document.querySelector('.ls-modal .modal-title')?.textContent ?? '';
+            const marks = () => ({
+                bar: Boolean(wrap.querySelector('.ls-measure-bg.ls-bar-active')),
+                playhead: Boolean(wrap.querySelector('.ls-playhead[visibility="visible"]')),
+                halo: Boolean(wrap.querySelector('.ls-note-active-halo[visibility="visible"]')),
+            });
+            const playBtn = [...document.querySelectorAll('.ls-toolbar button')].find(b => b.textContent.includes('Play MIDI') || b.textContent.includes('Stop MIDI'));
+            try {
+                seen.noClock = await until(() => title().includes('(no clock)'));
+                [...document.querySelectorAll('.ls-system-svg text')]
+                    .find(t => t.textContent?.trim().startsWith('2Click to play MIDI from bar 2'))
+                    ?.dispatchEvent(new MouseEvent('click', {bubbles: true}));
+                seen.marksWhilePlaying = await until(() => marks().bar && marks().playhead);
+                playBtn.click();
+                seen.marksAfterStop = await until(() => !Object.values(marks()).some(Boolean), 40) ? 'none' : JSON.stringify(marks());
+            } finally {
+                window.fetch = realFetch;
+            }
+
             // The real score again, drawn as before, then nothing for a while,
             // so the window below sees only redraws nothing asked for.
             seen.restored = await until(() => document.querySelector('.ls-meta')?.textContent?.includes('480 notes')
-                && !wrap.querySelector('.ls-paper-banner'), 160);
-            if (!seen.restored || !seen.firstMessage || !seen.nextMessage || !seen.thumbSnapped)
+                && !wrap.querySelector('.ls-paper-banner') && !title().includes('(no clock)'), 160);
+            if (!seen.restored || !seen.firstMessage || !seen.nextMessage || !seen.thumbSnapped
+                || !seen.noClock || !seen.marksWhilePlaying || seen.marksAfterStop !== 'none')
                 return JSON.stringify(seen);
             await new Promise(r => setTimeout(r, 1500));
             let redraws = 0;
@@ -988,6 +1020,8 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
         throw new Error(`a running extraction's new progress message was not shown: ${idleRes.value}`);
     if (!idle.thumbSnapped)
         throw new Error(`a released "Bars per row" slider stayed off its rounded value: ${idleRes.value}`);
+    if (!idle.noClock || !idle.marksWhilePlaying || idle.marksAfterStop !== 'none')
+        throw new Error(`stopping Play MIDI with no video clock left the playhead or highlights on: ${idleRes.value}`);
     if (!idle.restored)
         throw new Error(`the real score was not drawn again after the progress check: ${idleRes.value}`);
     if (idle.redraws !== 0)
@@ -1006,7 +1040,57 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
     const reflow = JSON.parse(reflowRes.value);
     if (!(reflow.width < idle.width))
         throw new Error(`a narrower window did not reflow the lead sheet: ${idle.width} px before, ${reflow.width} px after`);
-    console.log(`lead-sheet editor: new progress messages shown, released slider snaps, not redrawn while nothing changes, a narrower window reflows it (${idle.width} -> ${reflow.width} px)`);
+    console.log(`lead-sheet editor: new progress messages shown, released slider snaps, MIDI marks cleared on stop without a clock, not redrawn while nothing changes, a narrower window reflows it (${idle.width} -> ${reflow.width} px)`);
+
+    // 8c. A ring-width drag keeps the ring it started on: another page cuts
+    // the border from Triple to Double mid-drag, and the drag still writes
+    // ring 3's width, not ring 2's.
+    const {result: ringRes} = await session.send('script.evaluate', {
+        target: {context},
+        awaitPromise: true,
+        expression: `(async () => {
+            const until = async test => {
+                for (let i = 0; i < 80 && !test(); i++)
+                    await new Promise(r => setTimeout(r, 50));
+                return test();
+            };
+            const saved = async () => (await (await fetch('/api/settings')).json()).values;
+            const post = changes => fetch('/api/settings', {
+                method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({changes}),
+            });
+            const before = await saved();
+            const chips = () => document.querySelectorAll('.ring-chip');
+            const width = [...document.querySelectorAll('input[type="range"]')].find(i => i.getAttribute('aria-label') === 'Ring width');
+            const seen = {triple: await until(() => chips().length === 3)};
+            chips()[2].click();
+            width.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true}));
+            await post({'text-border': 'double'});
+            seen.cutToDouble = await until(() => chips().length === 2);
+            width.value = '900';
+            width.dispatchEvent(new Event('input', {bubbles: true}));
+            width.dispatchEvent(new PointerEvent('pointerup', {bubbles: true}));
+            // Until the drag's save lands on either ring.
+            let after = await saved();
+            for (let i = 0; i < 40 && after['text-border-3-width'] === before['text-border-3-width']
+                && after['text-border-2-width'] === before['text-border-2-width']; i++) {
+                await new Promise(r => setTimeout(r, 50));
+                after = await saved();
+            }
+            seen.ring3Written = after['text-border-3-width'] !== before['text-border-3-width'];
+            seen.ring2Kept = after['text-border-2-width'] === before['text-border-2-width'];
+            await post({
+                'text-border': before['text-border'],
+                'text-border-2-width': before['text-border-2-width'],
+                'text-border-3-width': before['text-border-3-width'],
+            });
+            seen.restored = await until(() => chips().length === 3);
+            return JSON.stringify(seen);
+        })()`,
+    });
+    const ring = JSON.parse(ringRes.value);
+    if (!ring.triple || !ring.cutToDouble || !ring.ring3Written || !ring.ring2Kept || !ring.restored)
+        throw new Error(`a ring-width drag moved to another ring when the ring count changed: ${ringRes.value}`);
+    console.log('settings page: a ring-width drag keeps its ring when another page changes the ring count');
 
     // 9. Accessibility & responsive layout checks (Audit #151/#153): all 10 switches
     // use aria-checked with real names, timing buttons explain direction visibly,

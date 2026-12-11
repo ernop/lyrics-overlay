@@ -829,6 +829,9 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
     let lastActiveSys = -1;
     let lastActiveItemId = null;
     let lastActiveBar = null;
+    // Whether a playhead or highlight may be painted, so clearing them costs
+    // nothing on the frames that follow.
+    let marksShown = false;
     let lastFetchedVideo = null;
     // Everything the sheet is drawn from, so any replacement redraws it.
     let lastFetchedSig = null;
@@ -1127,13 +1130,12 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
         midiPlaying = false;
         midiPlayBtn.textContent = '\u25b6 Play MIDI';
         midiPlayBtn.setAttribute('aria-pressed', 'false');
-        // The sample sheet follows no video, so nothing repaints it after its
-        // MIDI stops: take the playhead and highlights off here.
-        if (isSample)
-            clearPlaybackMarks();
     }
 
     function clearPlaybackMarks() {
+        if (!marksShown)
+            return;
+        marksShown = false;
         for (const r of systemsWrap.querySelectorAll('.ls-measure-bg.ls-bar-active'))
             r.classList.remove('ls-bar-active');
         for (const h of systemsWrap.querySelectorAll('.ls-note-active-halo[visibility="visible"]'))
@@ -1988,6 +1990,7 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
         lastActiveSys = -1;
         lastActiveItemId = null;
         lastActiveBar = null;
+        marksShown = false;
         if (midiPlaying) {
             if (!leadSheet) {
                 stopMidiPlayback();
@@ -2014,11 +2017,17 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
     }
 
     function paintLivePlayhead(allowScroll = true) {
-        if (!open || !leadSheet || (isSample && !midiPlaying))
+        if (!open || !leadSheet)
             return;
-        const t = currentMediaTime();
-        if (t === null)
+        // The sample follows no video, so only its MIDI gives it a time.
+        const t = isSample && !midiPlaying ? null : currentMediaTime();
+        if (t === null) {
+            // MIDI stopped with no video time to follow (the sample, or a
+            // song whose clock is missing): what was painted is out of date.
+            clearPlaybackMarks();
             return;
+        }
+        marksShown = true;
         const pos = findActiveLeadSheetPosition(leadSheet, t);
         const svgs = systemsWrap.querySelectorAll('.ls-system-svg');
         const showActiveMeasure = midiPlaying || Boolean(model.values?.['score-show-active-measure']);
