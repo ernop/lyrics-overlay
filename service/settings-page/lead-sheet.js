@@ -17,7 +17,8 @@ import {
     applyScoreEdits, findActiveLeadSheetPosition, layoutSystemLyrics,
 } from '/shared/score-layout.js';
 import {
-    buildMidiPlaybackPlan, encodeLeadSheetMidi, midiPlaybackPlanSignature, schedulePlaybackSpan,
+    buildMidiPlaybackPlan, encodeLeadSheetMidi, midiPlaybackPlanSignature,
+    schedulePlaybackSpan, scorePayloadSignature,
 } from '/shared/score-midi.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -1125,25 +1126,6 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
         if (!midiPlaying || !audioCtx)
             return null;
         return midiStartSongTime + Math.max(0, audioCtx.currentTime - midiStartCtxTime) * midiSpeed;
-    }
-
-    function scorePayloadSignature(score) {
-        if (!score)
-            return 'null';
-        return JSON.stringify({
-            at: score.at ?? null,
-            editedAt: score.editedAt ?? null,
-            quality: score.quality ?? null,
-            bpm: score.bpm ?? null,
-            meter: score.meter ?? null,
-            key: score.key ?? null,
-            voiceCount: score.voiceCount ?? null,
-            edits: score.edits ?? null,
-            notes: score.notes ?? null,
-            chords: score.chords ?? null,
-            beats: score.beats ?? null,
-            downbeats: score.downbeats ?? null,
-        });
     }
 
     function startMidiPlayback(fromSongTime = null, {track = true, plan = null} = {}) {

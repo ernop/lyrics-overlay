@@ -522,21 +522,25 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
         throw new Error(`a 12/8 note did not shorten by the sheet's quarters (want end ${wantEnd}): ${lengthen.value}`);
     console.log(`lead-sheet editor: a 12/8 dotted quarter shortens to a quarter (${lengthened.after.split(' \u00b7 ')[2]})`);
 
-    // 8. The second voice: hidden on the sheet, Play MIDI's "2nd voice" is
-    // not a greyed-out dead end; pressing it draws the voice again and
-    // sounds it—including live during playback, and Bottom mode defaults
-    // voice 2 on so vocals do not drop out.
+    // 8. The second voice, resumed chords, gain envelopes, live Bottom auto-enable,
+    // and same-metadata / duration-only score replacements: hidden on the sheet,
+    // Play MIDI's "2nd voice" is not a greyed-out dead end; pressing it draws
+    // the voice again and sounds it—including live during playback, short resumed
+    // chords clip without inflating, gain envelopes stay strictly monotonic,
+    // Bottom auto-enables voice 2 live even when the plan signature stays identical,
+    // and duration-only /api/score replacements rebuild and refresh audio.
     const {result: voices} = await session.send('script.evaluate', {
         target: {context},
         awaitPromise: true,
         expression: `(async () => {
             const button = text => [...document.querySelectorAll('.ls-toolbar button')].find(b => b.textContent === text);
             const sheetToggle = button('Show 2nd voice');
+            const midiMelBtn = button('Main voice');
             const midiVoice = button('2nd voice');
             const chordsBtn = button('Chords');
             const playBtn = [...document.querySelectorAll('.ls-toolbar button')].find(b => b.textContent.includes('Play MIDI') || b.textContent.includes('Stop MIDI'));
             const until = async test => {
-                for (let i = 0; i < 60 && !test(); i++)
+                for (let i = 0; i < 80 && !test(); i++)
                     await new Promise(r => setTimeout(r, 50));
                 return test();
             };
@@ -545,8 +549,11 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
                 return JSON.stringify(seen);
 
             const scheduled = [];
+            const gainEnvelopes = [];
+            const envelopeErrors = [];
             const proto = (window.AudioContext || window.webkitAudioContext)?.prototype;
             const origCreateOsc = proto?.createOscillator;
+            const origCreateGain = proto?.createGain;
             const baseProto = Object.getPrototypeOf(proto || {});
             const currentTimeDesc = Object.getOwnPropertyDescriptor(proto || {}, 'currentTime')
                 || Object.getOwnPropertyDescriptor(baseProto || {}, 'currentTime');
@@ -588,8 +595,31 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
                     return osc;
                 };
             }
+            if (origCreateGain) {
+                proto.createGain = function (...args) {
+                    const node = origCreateGain.apply(this, args);
+                    const events = [];
+                    gainEnvelopes.push(events);
+                    for (const method of ['setValueAtTime', 'linearRampToValueAtTime', 'exponentialRampToValueAtTime']) {
+                        const orig = node.gain[method].bind(node.gain);
+                        node.gain[method] = (v, t) => {
+                            events.push({op: method, value: Number(v), time: Number(t)});
+                            try {
+                                return orig(v, t);
+                            } catch (err) {
+                                envelopeErrors.push(method + ': ' + (err?.message || String(err)));
+                                throw err;
+                            }
+                        };
+                    }
+                    return node;
+                };
+            }
             const findTri = target => scheduled.find(r => r.type === 'triangle' && r.freqs.some(f => Math.abs(f - target) < 2));
+            const findSine = target => scheduled.find(r => r.type === 'sine' && r.freqs.some(f => Math.abs(f - target) < 2));
             const hasHz = target => Boolean(findTri(target));
+            const barButton = num => [...document.querySelectorAll('.ls-system-svg text')]
+                .find(t => t.textContent?.trim().startsWith(num + 'Click to play MIDI from bar ' + num));
             const realFetch = window.fetch;
             try {
                 // Mute chords so triangle oscillators represent vocal voices only.
@@ -598,7 +628,7 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
                 // Turn on 2nd voice and start MIDI from bar 2 (voice 1 = C5 ~523 Hz, voice 2 = G4 ~392 Hz, 1.33 s sustained).
                 if (midiVoice.getAttribute('aria-pressed') !== 'true')
                     midiVoice.click();
-                const bar2 = [...document.querySelectorAll('.ls-system-svg text')].find(t => t.textContent?.trim().startsWith('2Click to play MIDI from bar 2'));
+                const bar2 = barButton(2);
                 if (!bar2)
                     return JSON.stringify({...seen, bar2Missing: true});
                 scheduled.length = 0;
@@ -641,33 +671,100 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
                 seen.oldOscsStoppedOnUnmute = batchBeforeUnmute.length > 0 && batchBeforeUnmute.every(r => r.immediateStop);
                 seen.liveUnmuteRestoredVoice2 = hasHz(392.0);
 
-                // Stop playback, mute 2nd voice, then switch to Bottom: Bottom must enable 2nd voice
-                // AND actually sound voice 2 (G4 ~392 Hz) rather than the replaced voice 1 (C5 ~523 Hz).
+                // Short resumed chord check (Chords UNMUTED): play bar 2 (G7 chord [2.667, 3.97], G3 ~196 Hz sine),
+                // advance until ~0.073 s remains (below 0.15 s full-chord minDuration), then trigger a live restart.
+                // Resumed chord duration must clip (~0.173 s with 0.10 s tail, strictly < 0.21 s, never inflated to 0.25 s).
                 if (playBtn?.getAttribute('aria-pressed') === 'true')
                     playBtn.click();
+                if (chordsBtn?.getAttribute('aria-pressed') !== 'true')
+                    chordsBtn.click();
+                scheduled.length = 0;
+                barButton(2)?.dispatchEvent(new MouseEvent('click', {bubbles: true}));
+                await until(() => Boolean(findSine(196.0)));
+                const initChord = findSine(196.0);
+                const initChordDur = initChord && initChord.stopTime !== null && initChord.startTime !== null
+                    ? initChord.stopTime - initChord.startTime : null;
+                seen.initChordDur = initChordDur;
+                virtualOffset += 1.28;
+                const batchBeforeShortChord = [...scheduled];
+                scheduled.length = 0;
+                midiMelBtn?.click();
+                await until(() => Boolean(findSine(196.0)));
+                const resumedChord = findSine(196.0);
+                const resumedChordDur = resumedChord && resumedChord.stopTime !== null && resumedChord.startTime !== null
+                    ? resumedChord.stopTime - resumedChord.startTime : null;
+                seen.resumedChordDur = resumedChordDur;
+                seen.oldOscsStoppedOnShortChord = batchBeforeShortChord.length > 0 && batchBeforeShortChord.every(r => r.immediateStop);
+                seen.shortResumedChordClipped = Number.isFinite(initChordDur) && initChordDur > 1.2
+                    && Number.isFinite(resumedChordDur) && resumedChordDur > 0.11 && resumedChordDur < 0.21;
+                if (midiMelBtn?.getAttribute('aria-pressed') !== 'true')
+                    midiMelBtn.click();
+                if (playBtn?.getAttribute('aria-pressed') === 'true')
+                    playBtn.click();
+                if (chordsBtn?.getAttribute('aria-pressed') === 'true')
+                    chordsBtn.click();
+
+                // Live Bottom auto-enable with IDENTICAL midiPlaybackPlanSignature:
+                // serve a non-overlapping two-voice score (voice 1 has no note overlapping bar 2's voice-2 G4),
+                // start playing bar 2 in Both with 2nd voice muted (silent), then switch to Bottom LIVE without stopping.
+                const optsBtn = [...document.querySelectorAll('.ls-header button')].find(b => b.textContent.includes('Sheet options'));
+                const drawerBtn = text => [...document.querySelectorAll('.ls-config-drawer button')].find(b => b.textContent === text);
                 if (midiVoice.getAttribute('aria-pressed') === 'true')
                     midiVoice.click();
-                const optsBtn = [...document.querySelectorAll('.ls-header button')].find(b => b.textContent.includes('Sheet options'));
+                window.fetch = async (url, init) => {
+                    const res = await realFetch(url, init);
+                    if (String(url).endsWith('/api/score')) {
+                        const data = await res.json();
+                        if (data?.score?.notes?.length) {
+                            data.score = {
+                                ...data.score,
+                                notes: data.score.notes.filter(n => !(n.voice === 1 && n.pitch === 72)),
+                            };
+                        }
+                        return new Response(JSON.stringify(data), {
+                            status: res.status,
+                            headers: {'Content-Type': 'application/json'},
+                        });
+                    }
+                    return res;
+                };
+                await until(() => Boolean(document.querySelector('.ls-meta')?.textContent?.includes('440 notes') && barButton(2)));
+                scheduled.length = 0;
+                barButton(2)?.dispatchEvent(new MouseEvent('click', {bubbles: true}));
+                await until(() => playBtn?.getAttribute('aria-pressed') === 'true');
+                const silentBeforeLiveBottom = !hasHz(392.0) && !hasHz(523.25);
+                scheduled.length = 0;
                 optsBtn?.click();
-                const bottomBtn = [...document.querySelectorAll('.ls-config-drawer button')].find(b => b.textContent === 'Bottom');
-                bottomBtn?.click();
+                drawerBtn('Bottom')?.click();
+                seen.liveBottomAutoEnabled = await until(() => midiVoice.getAttribute('aria-pressed') === 'true');
+                seen.liveBottomSoundedWhilePlaying = silentBeforeLiveBottom
+                    && playBtn?.getAttribute('aria-pressed') === 'true'
+                    && await until(() => hasHz(392.0))
+                    && !hasHz(523.25);
+
+                // Restore full overlapping score in Both, verify overlapping Bottom replacement too.
+                if (playBtn?.getAttribute('aria-pressed') === 'true')
+                    playBtn.click();
+                drawerBtn('Both')?.click();
+                window.fetch = realFetch;
+                await until(() => Boolean(document.querySelector('.ls-meta')?.textContent?.includes('480 notes') && barButton(2)));
+                if (midiVoice.getAttribute('aria-pressed') === 'true')
+                    midiVoice.click();
+                drawerBtn('Bottom')?.click();
                 seen.bottomEnablesVoice2 = await until(() => midiVoice.getAttribute('aria-pressed') === 'true');
                 scheduled.length = 0;
-                const bar2Bottom = [...document.querySelectorAll('.ls-system-svg text')].find(t => t.textContent?.trim().startsWith('2Click to play MIDI from bar 2'));
-                bar2Bottom?.dispatchEvent(new MouseEvent('click', {bubbles: true}));
+                barButton(2)?.dispatchEvent(new MouseEvent('click', {bubbles: true}));
                 await until(() => hasHz(392.0));
                 seen.bottomAudioSoundsVoice2 = hasHz(392.0) && !hasHz(523.25);
 
                 // Switch back to Both, play bar 2, then replace /api/score with same videoId, note count,
                 // edits, editedAt, and at, changing voice-1 pitches to D5 (74, ~587.33 Hz): live playback
                 // must detect the audio-plan replacement, stop old oscillators, and schedule D5.
-                const bothBtn = [...document.querySelectorAll('.ls-config-drawer button')].find(b => b.textContent === 'Both');
-                bothBtn?.click();
+                drawerBtn('Both')?.click();
                 optsBtn?.click();
-                await until(() => [...document.querySelectorAll('.ls-system-svg text')].some(t => t.textContent?.trim().startsWith('2Click to play MIDI from bar 2')));
-                const bar2Both = [...document.querySelectorAll('.ls-system-svg text')].find(t => t.textContent?.trim().startsWith('2Click to play MIDI from bar 2'));
+                await until(() => Boolean(barButton(2)));
                 scheduled.length = 0;
-                bar2Both?.dispatchEvent(new MouseEvent('click', {bubbles: true}));
+                barButton(2)?.dispatchEvent(new MouseEvent('click', {bubbles: true}));
                 await until(() => hasHz(523.25));
                 const batchBeforeReplace = [...scheduled];
                 scheduled.length = 0;
@@ -691,16 +788,71 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
                 seen.scoreReplaceUpdatedAudio = await until(() => hasHz(587.33));
                 seen.oldOscsStoppedOnReplace = batchBeforeReplace.length > 0 && batchBeforeReplace.every(r => r.immediateStop);
 
+                // Duration-only replacement with identical videoId, at, editedAt, wordsAt, notes, chords,
+                // beats, downbeats, words, edits, and lyricsLines: extending duration brings a trailing
+                // heard lyric word into the last line's window (2 bars -> 6 bars) and refreshes live audio.
+                const spb = 60 / 90;
+                const durBeats = Array.from({length: 36}, (_, i) => i * spb);
+                let servedDuration = 10;
+                const fixedScore = () => ({
+                    version: 2, videoId: 'saltwaterjg', status: 'ready', quality: 'standard',
+                    at: 1700000000000, editedAt: null, wordsAt: 1700000000000, error: '',
+                    duration: servedDuration, language: 'en', bpm: 90, meter: [4, 4],
+                    key: {root: 0, type: 'major', margin: 1}, tuningCents: 0, medianMidi: 67,
+                    beats: durBeats, downbeats: durBeats.filter((_, i) => i % 4 === 0),
+                    chords: [{start: 0, end: 2 * spb, root: 0, quality: 'major'}],
+                    notes: [
+                        {id: 1, start: 0, end: 2 * spb - 0.03, pitch: 64, durBeats: 2, voice: 1},
+                        {id: 2, start: 4 * spb, end: 6 * spb - 0.03, pitch: 72, durBeats: 2, voice: 1},
+                    ],
+                    voiceCount: 1,
+                    words: [{word: 'alpha', start: 0.2, end: 0.6}, {word: 'omega', start: 14.0, end: 14.4}],
+                    edits: {},
+                });
+                const fixedLyrics = [{time: 0, text: 'alpha omega'}];
+                window.fetch = async (url, init) => {
+                    const res = await realFetch(url, init);
+                    if (String(url).endsWith('/api/score')) {
+                        const data = await res.json();
+                        return new Response(JSON.stringify({...data, score: fixedScore(), lyricsLines: fixedLyrics}), {
+                            status: res.status,
+                            headers: {'Content-Type': 'application/json'},
+                        });
+                    }
+                    return res;
+                };
+                await until(() => document.querySelector('.ls-meta')?.textContent?.includes('2 bars'));
+                scheduled.length = 0;
+                barButton(1)?.dispatchEvent(new MouseEvent('click', {bubbles: true}));
+                await until(() => hasHz(329.63));
+                const batchBeforeDurReplace = [...scheduled];
+                scheduled.length = 0;
+                servedDuration = 18;
+                seen.durationOnlyReplaceRebuilt = await until(() => document.querySelector('.ls-meta')?.textContent?.includes('6 bars'));
+                seen.durationOnlyReplaceRestartedAudio = await until(() => hasHz(329.63));
+                seen.oldOscsStoppedOnDurationReplace = batchBeforeDurReplace.length > 0 && batchBeforeDurReplace.every(r => r.immediateStop);
+
                 if (playBtn?.getAttribute('aria-pressed') === 'true')
                     playBtn.click();
                 if (chordsBtn?.getAttribute('aria-pressed') === 'false')
                     chordsBtn.click();
+
+                const multiPointEnvelopes = gainEnvelopes.filter(e => e.length >= 2);
+                const pianoEnvelopes = gainEnvelopes.filter(e => e.length >= 4);
+                seen.pianoEnvelopeCount = pianoEnvelopes.length;
+                seen.nonMonotonicEnvelopes = multiPointEnvelopes.filter(e => e.some((ev, i) => i > 0 && !(ev.time > e[i - 1].time))).length;
+                seen.badExpTargets = multiPointEnvelopes.filter(e => e.some(ev => ev.op === 'exponentialRampToValueAtTime' && !(ev.value > 0))).length;
+                seen.envelopeErrors = envelopeErrors;
+                seen.envelopesMonotonic = pianoEnvelopes.length > 0 && seen.nonMonotonicEnvelopes === 0
+                    && seen.badExpTargets === 0 && envelopeErrors.length === 0;
             } finally {
                 window.fetch = realFetch;
                 if (liveCtx)
                     delete liveCtx.currentTime;
                 if (origCreateOsc && proto)
                     proto.createOscillator = origCreateOsc;
+                if (origCreateGain && proto)
+                    proto.createGain = origCreateGain;
             }
             return JSON.stringify(seen);
         })()`,
@@ -710,11 +862,15 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
         || !voiceSteps.usableWhileHidden || !voiceSteps.oldOscsStoppedOnMute
         || !voiceSteps.resumedDurationShortened || !voiceSteps.liveMuteDroppedVoice2
         || !voiceSteps.drawnAgain || !voiceSteps.sounding || !voiceSteps.oldOscsStoppedOnUnmute
-        || !voiceSteps.liveUnmuteRestoredVoice2 || !voiceSteps.bottomEnablesVoice2
+        || !voiceSteps.liveUnmuteRestoredVoice2 || !voiceSteps.oldOscsStoppedOnShortChord
+        || !voiceSteps.shortResumedChordClipped || !voiceSteps.liveBottomAutoEnabled
+        || !voiceSteps.liveBottomSoundedWhilePlaying || !voiceSteps.bottomEnablesVoice2
         || !voiceSteps.bottomAudioSoundsVoice2 || !voiceSteps.scoreReplaceUpdatedAudio
-        || !voiceSteps.oldOscsStoppedOnReplace)
-        throw new Error(`the second-voice live MIDI and Bottom checks failed: ${voices.value}`);
-    console.log('lead-sheet editor: live MIDI stops old oscillators, clips resumed durations, sounds Bottom voice 2, and updates on score replacement');
+        || !voiceSteps.oldOscsStoppedOnReplace || !voiceSteps.durationOnlyReplaceRebuilt
+        || !voiceSteps.durationOnlyReplaceRestartedAudio || !voiceSteps.oldOscsStoppedOnDurationReplace
+        || !voiceSteps.envelopesMonotonic)
+        throw new Error(`the second-voice live MIDI, resumed-chord, Bottom, and replacement checks failed: ${voices.value}`);
+    console.log(`lead-sheet editor: live MIDI verified (${voiceSteps.pianoEnvelopeCount} monotonic envelopes, short resumed chord ${voiceSteps.resumedChordDur?.toFixed(3)} s, live Bottom auto-enable, pitch & duration-only replacements)`);
 
     // 9. Accessibility & responsive layout checks (Audit #151/#153): all 10 switches
     // use aria-checked with real names, timing buttons explain direction visibly,

@@ -258,9 +258,13 @@ test('settings page switches use aria-checked with accessible labels and timing 
     assert.ok(settingsJs.includes("pressButton('Too slow ("),
         'timing too-slow button must carry a visible explanatory label');
 
-    // Lead-sheet live MIDI playback must clip resumed spans and track audio-plan content signatures.
-    assert.ok(leadSheetJs.includes('schedulePlaybackSpan(') && leadSheetJs.includes('midiPlaybackPlanSignature('),
-        'lead-sheet.js must schedule spans via schedulePlaybackSpan and detect replacements via midiPlaybackPlanSignature');
+    // Lead-sheet live MIDI playback must clip resumed spans and track audio-plan + score signatures via shared helpers.
+    assert.ok(leadSheetJs.includes('schedulePlaybackSpan(')
+        && leadSheetJs.includes('midiPlaybackPlanSignature(')
+        && leadSheetJs.includes('scorePayloadSignature('),
+        'lead-sheet.js must schedule spans via schedulePlaybackSpan and detect replacements via midiPlaybackPlanSignature and scorePayloadSignature');
+    assert.ok(!leadSheetJs.includes('function scorePayloadSignature('),
+        'lead-sheet.js must import scorePayloadSignature from shared/score-midi.js rather than duplicating it');
     assert.ok(!leadSheetJs.includes('(n.end - n.start) / midiSpeed') && !leadSheetJs.includes('(ch.end - ch.start) / midiSpeed'),
         'lead-sheet.js must not use unclipped full note/chord durations when resuming playback');
 });

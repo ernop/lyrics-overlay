@@ -238,6 +238,35 @@ export function midiPlaybackPlanSignature(plan) {
 }
 
 /**
+ * Deterministic content signature of a raw `/api/score` record for polling
+ * change detection. Includes `duration` and `words` alongside notes, chords,
+ * beats, downbeats, edits, and metadata so replacements with unchanged
+ * `videoId`, `at`, `editedAt`, and `wordsAt` are never skipped.
+ */
+export function scorePayloadSignature(score) {
+    if (!score)
+        return 'null';
+    return JSON.stringify({
+        at: score.at ?? null,
+        editedAt: score.editedAt ?? null,
+        wordsAt: score.wordsAt ?? null,
+        quality: score.quality ?? null,
+        duration: score.duration ?? null,
+        bpm: score.bpm ?? null,
+        meter: score.meter ?? null,
+        key: score.key ?? null,
+        medianMidi: score.medianMidi ?? null,
+        voiceCount: score.voiceCount ?? null,
+        edits: score.edits ?? null,
+        notes: score.notes ?? null,
+        chords: score.chords ?? null,
+        beats: score.beats ?? null,
+        downbeats: score.downbeats ?? null,
+        words: score.words ?? null,
+    });
+}
+
+/**
  * Computes WebAudio `{when, duration}` for a planned note or chord span
  * `[start, end]` given playback starting at `startSongTime` (mapped to
  * `startCtxTime`) at `speed`. Spans already sounding at `startSongTime` resume

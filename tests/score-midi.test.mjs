@@ -4,7 +4,7 @@ import test from 'node:test';
 import {sampleLeadSheetForPreview} from '../shared/lead-sheet-engraver.js';
 import {
     buildMidiPlaybackPlan, encodeLeadSheetMidi, midiPlaybackPlanSignature,
-    parseChordSymbolToMidi, schedulePlaybackSpan,
+    parseChordSymbolToMidi, schedulePlaybackSpan, scorePayloadSignature,
 } from '../shared/score-midi.js';
 
 function readU32(bytes, offset) {
@@ -167,41 +167,43 @@ test('a 12/8 sheet plays in quarters per minute and clicks once per dotted quart
     assert.deepEqual([...bytes.slice(timeSig, timeSig + 4)], [12, 3, 36, 8]);
 });
 
-test('schedulePlaybackSpan clips resumed notes and chords to remaining duration and skips finished spans', () => {
-    // Future note: starts at 2.0, ends at 3.0, playing from 1.0 at 1x -> starts at +1.0s, duration 1.0s.
-    const future = schedulePlaybackSpan(2.0, 3.0, {startSongTime: 1.0, startCtxTime: 10.05, speed: 1.0, minDuration: 0.05});
-    assert.deepEqual(future, {when: 11.05, duration: 1.0});
-
-    // Mid-note restart: sustained note [1.0, 3.0] resumed at 2.2 -> starts immediately for only 0.8s, not 2.0s.
-    const resumedNote = schedulePlaybackSpan(1.0, 3.0, {startSongTime: 2.2, startCtxTime: 10.05, speed: 1.0, minDuration: 0.05});
-    assert.ok(resumedNote);
-    assert.equal(resumedNote.when, 10.05);
-    assert.ok(Math.abs(resumedNote.duration - 0.8) < 1e-9);
-
-    // Mid-chord restart with 0.08s left must NOT inflate to the 0.15s full-chord minimum.
-    const resumedChord = schedulePlaybackSpan(1.0, 3.0, {startSongTime: 2.92, startCtxTime: 10.05, speed: 1.0, minDuration: 0.15});
-    assert.ok(resumedChord);
-    assert.equal(resumedChord.when, 10.05);
-    assert.ok(Math.abs(resumedChord.duration - 0.08) < 1e-9);
-
-    // Playback speed scales remaining duration cleanly.
-    const halfSpeed = schedulePlaybackSpan(1.0, 3.0, {startSongTime: 2.5, startCtxTime: 10.05, speed: 0.5, minDuration: 0.05});
-    assert.ok(halfSpeed);
-    assert.equal(halfSpeed.when, 10.05);
-    assert.ok(Math.abs(halfSpeed.duration - 1.0) < 1e-9);
-
-    // Already-finished span (e.g., short Voice 2 note behind an earlier long Voice 1 note) is skipped.
-    assert.equal(schedulePlaybackSpan(0.0, 0.5, {startSongTime: 1.2, startCtxTime: 10.05, speed: 1.0}), null);
-
-    // Sub-threshold tail (<20 ms) of a resumed note is skipped rather than re-attacked.
-    assert.equal(schedulePlaybackSpan(0.0, 1.215, {startSongTime: 1.2, startCtxTime: 10.05, speed: 1.0}), null);
-});
-
-test('midiPlaybackPlanSignature detects score replacements with identical metadata and ignores layout-only changes', async () => {
+test('schedulePlaybackSpan clips resumed notes and chords across all playback speeds and interleaved voices', async () => {
     const {buildLeadSheet} = await import('../shared/lead-sheet-engraver.js');
-    const makeRecord = (pitch, chordRoot = 0, noteEnd = 0.9) => ({
+
+    // Supported UI playback speeds: 0.5x, 0.75x, 1.0x, 1.25x.
+    for (const speed of [0.5, 0.75, 1.0, 1.25]) {
+        // Future note [2.0, 3.0] from 1.0 -> starts at +(1.0 / speed), duration 1.0 / speed.
+        const future = schedulePlaybackSpan(2.0, 3.0, {startSongTime: 1.0, startCtxTime: 10.05, speed, minDuration: 0.05});
+        assert.ok(future);
+        assert.ok(Math.abs(future.when - (10.05 + 1.0 / speed)) < 1e-9);
+        assert.ok(Math.abs(future.duration - (1.0 / speed)) < 1e-9);
+
+        // Mid-note restart: sustained note [1.0, 3.0] resumed at 2.2 -> remaining 0.8 / speed, never full 2.0 / speed.
+        const resumedNote = schedulePlaybackSpan(1.0, 3.0, {startSongTime: 2.2, startCtxTime: 10.05, speed, minDuration: 0.05});
+        assert.ok(resumedNote);
+        assert.equal(resumedNote.when, 10.05);
+        assert.ok(Math.abs(resumedNote.duration - (0.8 / speed)) < 1e-9);
+
+        // Mid-chord restart with 0.06s left must NOT inflate to the 0.15s full-chord minimum.
+        const resumedChord = schedulePlaybackSpan(1.0, 3.0, {startSongTime: 2.94, startCtxTime: 10.05, speed, minDuration: 0.15});
+        assert.ok(resumedChord);
+        assert.equal(resumedChord.when, 10.05);
+        assert.ok(Math.abs(resumedChord.duration - (0.06 / speed)) < 1e-9);
+        assert.ok(resumedChord.duration < 0.15);
+    }
+
+    // Already-finished span and sub-20ms tail are skipped rather than re-attacked.
+    assert.equal(schedulePlaybackSpan(0.0, 0.5, {startSongTime: 1.2, startCtxTime: 10.05, speed: 1.0}), null);
+    assert.equal(schedulePlaybackSpan(0.0, 1.215, {startSongTime: 1.2, startCtxTime: 10.05, speed: 1.0}), null);
+    // At 1.25x, 0.022s song time is 0.0176s wall time (<20ms minResumeDuration) and must be skipped.
+    assert.equal(schedulePlaybackSpan(0.0, 1.222, {startSongTime: 1.2, startCtxTime: 10.05, speed: 1.25}), null);
+
+    // Interleaved-voice scheduling on a real playback plan:
+    // Voice 1 holds [0.0, 2.0] while Voice 2 has an already-finished note [0.0, 0.5],
+    // a mid-note resumed span [0.5, 1.5], and a future note [1.5, 2.0].
+    const plan = buildMidiPlaybackPlan(buildLeadSheet({
         version: 2,
-        videoId: 'samevideo01',
+        videoId: 'interleaved1',
         duration: 4,
         bpm: 120,
         meter: [4, 4],
@@ -209,6 +211,63 @@ test('midiPlaybackPlanSignature detects score replacements with identical metada
         beats: [0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5],
         downbeats: [0, 2.0],
         words: [],
+        chords: [],
+        notes: [
+            {id: 1, start: 0.0, end: 1.98, pitch: 72, durBeats: 4.0, voice: 1},
+            {id: 2, start: 0.0, end: 0.48, pitch: 60, durBeats: 1.0, voice: 2},
+            {id: 3, start: 0.5, end: 1.48, pitch: 64, durBeats: 2.0, voice: 2},
+            {id: 4, start: 1.5, end: 1.98, pitch: 67, durBeats: 1.0, voice: 2},
+        ],
+        edits: {},
+    }, {lyricLines: [], scaleSnap: 'soft', voiceMode: 'both', barsPerSystem: 4}));
+
+    // Verify Voice 1 [0, 2] precedes finished Voice 2 [0, 0.5] so findIndex starts at 0.
+    const startSec = 1.0;
+    const startIdx = plan.melody.findIndex(n => n.end > startSec + 0.01);
+    assert.equal(startIdx, 0);
+    assert.equal(plan.melody[0].voice, 1);
+    assert.equal(plan.melody[1].voice, 2);
+    assert.ok(plan.melody[1].end < startSec);
+
+    for (const speed of [0.5, 0.75, 1.0, 1.25]) {
+        const fired = [];
+        for (let i = startIdx; i < plan.melody.length; i++) {
+            const n = plan.melody[i];
+            const span = schedulePlaybackSpan(n.start, n.end, {
+                startSongTime: startSec,
+                startCtxTime: 10.05,
+                speed,
+                minDuration: 0.05,
+            });
+            if (span)
+                fired.push({voice: n.voice, midi: n.midi, when: span.when, duration: span.duration, end: n.end, start: n.start});
+        }
+        // Finished Voice 2 note (midi 60) must be skipped; remaining 3 spans scheduled accurately.
+        assert.deepEqual(fired.map(f => [f.voice, f.midi]), [[1, 72], [2, 64], [2, 67]]);
+        assert.equal(fired[0].when, 10.05);
+        assert.ok(Math.abs(fired[0].duration - (fired[0].end - startSec) / speed) < 1e-9);
+        assert.equal(fired[1].when, 10.05);
+        assert.ok(Math.abs(fired[1].duration - (fired[1].end - startSec) / speed) < 1e-9);
+        assert.ok(Math.abs(fired[2].when - (10.05 + (fired[2].start - startSec) / speed)) < 1e-9);
+        assert.ok(Math.abs(fired[2].duration - (fired[2].end - fired[2].start) / speed) < 1e-9);
+    }
+});
+
+test('scorePayloadSignature and midiPlaybackPlanSignature detect duration-only and content replacements with unchanged timestamps', async () => {
+    const {buildLeadSheet} = await import('../shared/lead-sheet-engraver.js');
+    const makeRecord = (pitch, chordRoot = 0, noteEnd = 0.9, duration = 4, words = []) => ({
+        version: 2,
+        videoId: 'samevideo01',
+        at: 1700000000000,
+        editedAt: null,
+        wordsAt: 1700000000000,
+        duration,
+        bpm: 120,
+        meter: [4, 4],
+        key: {root: 0, type: 'major'},
+        beats: [0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 4.5, 5.0, 5.5, 6.0, 6.5, 7.0, 7.5],
+        downbeats: [0, 2.0, 4.0, 6.0],
+        words,
         chords: [{start: 0, end: 2.0, root: chordRoot, quality: 'major'}],
         notes: [
             {id: 1, start: 0.0, end: noteEnd, pitch, durBeats: 2.0, voice: 1},
@@ -217,11 +276,36 @@ test('midiPlaybackPlanSignature detects score replacements with identical metada
         edits: {},
     });
 
-    const basePlan = buildMidiPlaybackPlan(buildLeadSheet(makeRecord(64), {lyricLines: [], scaleSnap: 'soft', voiceMode: 'both', barsPerSystem: 4}));
+    const baseRec = makeRecord(64);
+    const basePayloadSig = scorePayloadSignature(baseRec);
+    assert.equal(scorePayloadSignature({...baseRec}), basePayloadSig);
+    assert.equal(scorePayloadSignature(null), 'null');
+
+    // Duration-only replacement with identical videoId, at, editedAt, wordsAt, notes, chords, beats, downbeats, and edits.
+    const longerRec = makeRecord(64, 0, 0.9, 10);
+    assert.notEqual(scorePayloadSignature(longerRec), basePayloadSig);
+
+    // Words-only replacement (can split held notes) is also detected even with unchanged timestamps.
+    const withWordsRec = makeRecord(64, 0, 0.9, 4, [{word: 'hi', start: 0.4, end: 0.6}]);
+    assert.notEqual(scorePayloadSignature(withWordsRec), basePayloadSig);
+
+    // End-to-end duration-only replacement changes both scorePayloadSignature and midiPlaybackPlanSignature
+    // when the extended duration brings a trailing heard lyric word into the final line's window.
+    const lyricLines = [{time: 0, text: 'alpha omega'}];
+    const sharedWords = [{word: 'alpha', start: 0.1, end: 0.3}, {word: 'omega', start: 6.5, end: 6.8}];
+    const shortDurRec = makeRecord(64, 0, 0.9, 4, sharedWords);
+    const longDurRec = makeRecord(64, 0, 0.9, 8, sharedWords);
+    assert.notEqual(scorePayloadSignature(longDurRec), scorePayloadSignature(shortDurRec));
+    const shortPlan = buildMidiPlaybackPlan(buildLeadSheet(shortDurRec, {lyricLines, scaleSnap: 'soft', voiceMode: 'both', barsPerSystem: 4}));
+    const longPlan = buildMidiPlaybackPlan(buildLeadSheet(longDurRec, {lyricLines, scaleSnap: 'soft', voiceMode: 'both', barsPerSystem: 4}));
+    assert.ok(longPlan.duration > shortPlan.duration);
+    assert.notEqual(midiPlaybackPlanSignature(longPlan), midiPlaybackPlanSignature(shortPlan));
+
+    const basePlan = buildMidiPlaybackPlan(buildLeadSheet(baseRec, {lyricLines: [], scaleSnap: 'soft', voiceMode: 'both', barsPerSystem: 4}));
     const baseSig = midiPlaybackPlanSignature(basePlan);
 
     // Visual-only change (barsPerSystem) keeps the exact same audio signature.
-    const reflowPlan = buildMidiPlaybackPlan(buildLeadSheet(makeRecord(64), {lyricLines: [], scaleSnap: 'soft', voiceMode: 'both', barsPerSystem: 2}));
+    const reflowPlan = buildMidiPlaybackPlan(buildLeadSheet(baseRec, {lyricLines: [], scaleSnap: 'soft', voiceMode: 'both', barsPerSystem: 2}));
     assert.equal(midiPlaybackPlanSignature(reflowPlan), baseSig);
 
     // Replacing a pitch, timing, chord, or voice mode changes the signature even with identical song ID, note count, edits, and no editedAt.
@@ -234,7 +318,7 @@ test('midiPlaybackPlanSignature detects score replacements with identical metada
     const diffChord = buildMidiPlaybackPlan(buildLeadSheet(makeRecord(64, 7), {lyricLines: [], scaleSnap: 'soft', voiceMode: 'both', barsPerSystem: 4}));
     assert.notEqual(midiPlaybackPlanSignature(diffChord), baseSig);
 
-    const topOnly = buildMidiPlaybackPlan(buildLeadSheet(makeRecord(64), {lyricLines: [], scaleSnap: 'soft', voiceMode: 'top', barsPerSystem: 4}));
+    const topOnly = buildMidiPlaybackPlan(buildLeadSheet(baseRec, {lyricLines: [], scaleSnap: 'soft', voiceMode: 'top', barsPerSystem: 4}));
     assert.notEqual(midiPlaybackPlanSignature(topOnly), baseSig);
 
     assert.equal(midiPlaybackPlanSignature(null), 'null');
