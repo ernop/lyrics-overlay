@@ -552,7 +552,9 @@ Active when `scoreGenerator` is configured in `settings.json` and either
      killed, with a log line, 30 s after SIGTERM (generate-score.py gives
      its GPU gate 15 s of that, so the gate keeps the GPU until its worker
      has exited). Processes left in the group 5 s after the extractor
-     exited are killed with a log line; a failed read of its output kills
+     exited are killed with a log line; one that outlives SIGKILL (stuck in
+     the kernel) keeps the run open, logged every minute, since the run
+     ends only when its processes have; a failed read of its output kills
      the group first; output pipes still open 5 s after the group is gone
      (a process that left it holds them) end the run with that reason. The
      service starts no extraction while a cancelled extraction or
@@ -619,8 +621,9 @@ Active when `scoreGenerator` is configured in `settings.json` and either
   stored score (`status`, `at`, `retimable`: has `alignedLines`,
   `heardWords` and `leadVocalRun`, `failure`: the song's last failed
   re-extraction, `yieldedAt`: when its batch run last stepped aside for
-  the song playing; both kept per song, in memory) and the video being
-  extracted. The `reextractStored` command (`videoId`) extracts a
+  the song playing; both kept per song, in memory), the video being
+  extracted (`extracting`), and the one accepted but waiting for a
+  cancelled run to exit (`waiting`). The `reextractStored` command (`videoId`) extracts a
   stored song that need not be playing: forced, at its stored quality,
   in the GPU gate's `backfill` lane with a 10-minute wait for the gate,
   and only when no extraction runs and the song playing has its melody.

@@ -2196,6 +2196,8 @@ export class LyricsCore {
     storedScores() {
         return {
             extracting: this._scoring?.videoId ?? null,
+            // Accepted, and starting once cancelled runs have exited.
+            waiting: this._scoreAfterCancel?.videoId ?? null,
             songs: this._deps.store.listScoreIds().map(videoId => {
                 const score = this._score(videoId);
                 const failure = this._scoreFailures.get(videoId) ?? null;
@@ -2223,10 +2225,11 @@ export class LyricsCore {
             return;
         // Tracked until its process has exited, like a cancelled extraction.
         this._retimeCancelling.add(active);
-        active.handle.promise.finally(() => {
+        const exited = () => {
             this._retimeCancelling.delete(active);
             this._startWaitingScore();
-        });
+        };
+        active.handle.promise.then(exited, exited);
         active.handle.cancel();
     }
 

@@ -133,7 +133,8 @@ for (const {videoId} of todo) {
             await sleep(POLL_MS);
             const list = await stored();
             after = list.songs.find(song => song.videoId === videoId);
-            if (list.extracting !== videoId)
+            // `waiting`: accepted, starting once a cancelled run has exited.
+            if (list.extracting !== videoId && list.waiting !== videoId)
                 break;
         } while (Date.now() - started < SONG_LIMIT_MS);
         if (after.failure && after.failure.at > (before.failure?.at ?? 0)) {

@@ -14,7 +14,10 @@ async function standIn(t, onRun) {
     const state = {
         song: {videoId: 'storedA0001', status: 'ready', at: 1000, retimable: true, failure: null, yieldedAt: null},
         extracting: null,
+        waiting: null,
         runs: 0,
+        // How many polls a run first spends waiting for a cancelled run to exit.
+        waitPolls: 0,
     };
     const server = http.createServer((req, res) => {
         let body = '';
@@ -22,16 +25,22 @@ async function standIn(t, onRun) {
         req.on('end', () => {
             res.setHeader('Content-Type', 'application/json');
             if (req.method === 'GET' && req.url === '/api/stored-scores') {
-                const answer = {extracting: state.extracting, songs: [structuredClone(state.song)]};
-                // The run ends between this answer and the next poll.
-                if (state.extracting) {
+                const answer = {extracting: state.extracting, waiting: state.waiting, songs: [structuredClone(state.song)]};
+                if (state.waiting && state.waitPolls-- <= 1) {
+                    state.extracting = state.waiting;
+                    state.waiting = null;
+                } else if (state.extracting) {
+                    // The run ends between this answer and the next poll.
                     state.extracting = null;
                     onRun(state, state.runs);
                 }
                 res.end(JSON.stringify(answer));
             } else if (req.method === 'POST' && req.url === '/api/command' && JSON.parse(body).op === 'reextractStored') {
                 state.runs++;
-                state.extracting = state.song.videoId;
+                if (state.waitPolls)
+                    state.waiting = state.song.videoId;
+                else
+                    state.extracting = state.song.videoId;
                 res.end(JSON.stringify({ok: true}));
             } else {
                 res.statusCode = 404;
@@ -79,4 +88,13 @@ test('the stored-song batch stops on a run that ends with no reported outcome', 
     assert.notEqual(out.code, 0);
     assert.match(out.stderr, /storedA0001: the run ended with no outcome the service reported/u);
     assert.equal(state.runs, 1, 'not retried');
+});
+
+test('the stored-song batch waits through a run the service accepted but has not started yet', async t => {
+    const {state, url} = await standIn(t, s => { s.song.at = 9000; });
+    state.waitPolls = 2;
+    const out = await run(url);
+    assert.equal(out.code, 0, out.stderr);
+    assert.match(out.stdout, /storedA0001: done in/u);
+    assert.equal(state.runs, 1);
 });

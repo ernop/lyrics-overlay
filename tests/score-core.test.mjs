@@ -1231,3 +1231,39 @@ test('an extraction waits for the re-timing it cancelled to exit, and a stopping
     assert.equal(stopped, true);
     assert.equal(gen.calls.length, 2);
 });
+
+test('a stored song whose re-timing is cancelled by its re-extraction is listed as waiting, and a re-timer that rejects still frees the way', async () => {
+    const gen = deferredGenerator();
+    const retimes = [];
+    const h = makeHarness({
+        scoreEnabled: false,
+        generateScore: gen.generateScore,
+        retimeWords: args => {
+            const entry = {args, cancelled: false, reject: null};
+            retimes.push(entry);
+            return {promise: new Promise((_, reject) => { entry.reject = reject; }), cancel: () => { entry.cancelled = true; }};
+        },
+    });
+    h.report(10.5, true);
+    await h.flush();
+    h.core.command({op: 'generateScore', force: true});
+    gen.calls[0].resolve({...structuredClone(SAMPLE_SCORE), heardWords: []});
+    await h.flush();
+    h.core.command({op: 'tooSlow'});
+    h.core.command({op: 'tooSlow'});
+    assert.deepEqual(h.core.command({op: 'retimeWords'}), {ok: true});
+    h.report(30, false);
+    h.advance(200_000);
+    h.report(30, false);
+
+    assert.deepEqual(h.core.command({op: 'reextractStored', videoId: 'grace001'}), {ok: true});
+    assert.equal(retimes[0].cancelled, true);
+    const listed = h.core.storedScores();
+    assert.deepEqual([listed.extracting, listed.waiting], [null, 'grace001'], 'accepted, waiting for the re-timer to exit');
+
+    retimes[0].reject(new Error('the re-timer could not be read'));
+    await h.flush();
+    await h.flush();
+    assert.equal(gen.calls.length, 2, 'the re-extraction starts');
+    assert.deepEqual([h.core.storedScores().extracting, h.core.storedScores().waiting], ['grace001', null]);
+});

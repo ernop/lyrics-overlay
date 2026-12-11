@@ -161,7 +161,9 @@ still to do. `--list` shows
 them, `--max N` stops after N songs, and `--before-each "<command>"`
 runs a check before each song and stops the batch when it fails (exit
 status 2). A song that fails keeps its sheet and is listed at the end
-(exit status 1). A song whose run ends without a reported outcome
+(exit status 1). A song the service accepted but has not started yet
+(`waiting`, behind a cancelled run) is waited for. A song whose run ends
+without a reported outcome
 (cancelled from the page, or the service restarted) stops the batch with
 that reason.
 
