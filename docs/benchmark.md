@@ -797,29 +797,50 @@ replacing the chroma templates.
 ### No singing (2026-12-12)
 
 Between its two separation passes the extractor checks for singing
-(`_has_singing`): 1 s windows (every 0.5 s, RMS over both channels, so a
-voice in opposite phase on the two is not cancelled) where the vocal
-stem is above -50 dBFS and within 20 dB of the instrumental in the same
-window are sung; a recording needs 8 s of them, anywhere. Measured on
-pass 1's stems (for HookTheory, the vocal stem is the kept mix minus the
-kept instrumental, which matches the extractor's vocal stem to -70 dB):
+(`_has_singing`): 0.1 s frames (power over both channels, so a voice in
+opposite phase on the two is not cancelled) where the vocal stem is above
+-50 dBFS and within 20 dB of the instrumental over the second around the
+frame are sung; a recording needs 8 s of them, anywhere. Measured on the
+extractor's own pass-1 stems (HookTheory: the 50 recordings downloaded
+whole, each separated again in the backfill lane; songs and pieces told
+apart by their titles):
 
 | Recordings | Singing found | Sung seconds |
 |------------|---------------|--------------|
-| 48 HookTheory recordings | all | 51 and more |
-| 11 stored songs with their stems kept | all | 143 and more |
-| ht-050 (game soundtrack) | no | 0 |
-| ht-057 (instrument melody, no words heard) | no | 6, in bursts of 3 s or less |
+| 40 HookTheory songs | all | 91 and more |
+| 11 stored songs with their stems kept | all | 118 and more |
+| 4 HookTheory instrumentals whose vocal stem holds a voice-like synth lead (game music, French house) | yes | 13 to 47 |
+| 6 HookTheory instrumentals (game music, a keyboard piece, electronic) | no | 0 to 5.3 |
 | a stored song LRCLIB lists as instrumental | no | 0 |
 
+The check stops runs whose vocal stem holds only bleed, where the
+karaoke pass would fail; it does not tell a synth lead from a voice,
+which the separator already counts as vocals. Those four instrumentals
+pass, as before the check, and get a melody from their lead, which is
+also what HookTheory annotates for them. Every song sits far above 8 s.
 The stored instrumental's sheet, made before the check, has 204 notes,
-all bleed. A first version of the check compared the vocal stem's
-loudest 5 % of windows with the instrumental's median window and gave the
-same answers on these recordings, but an audit showed it missing brief
-singing (10 s in a five-minute recording), singing over a sparse band, and
-a voice in opposite phase on the two channels; the per-window rule above
-finds all three (tests/generate-score-device.test.mjs). Stems of
-different lengths stop the run instead of being judged.
+all bleed.
+
+A first measurement used the kept mix minus the kept instrumental as the
+vocal stem. That is wrong where the separator scales its output: for
+ht-009 it left -33 dB of music where the real vocal stem is at -91 dB,
+and it counted the HookTheory instrumentals as sung. The table above
+replaces it.
+
+The check has had three versions; audits found the cases the earlier
+ones got wrong, now in tests/generate-score-device.test.mjs. The first
+compared the vocal stem's loudest 5 % of windows with the instrumental's
+median window, and missed brief singing (10 s in a five-minute
+recording), singing over a sparse band and a voice in opposite phase.
+The second counted overlapping 1 s windows, so eight loud 0.1 s bursts
+counted as 8 s; on the real stems above it answers as the third does.
+Stems of different lengths or sample rates stop the run instead of being
+judged.
+
+The lead blend (`_blend_adaptive_lead_vocal`) measures its loudness the
+same way, over both channels: averaging them first made a voice in
+opposite phase look silent. On the 11 stored songs' kept stems the
+blend's weights moved by more than 0.05 on at most 1 % of frames.
 
 On HookTheory, ht-050 and ht-057 are now left out as "no singing": 67
 sections from 45 recordings. The chord scores do not change (extractor

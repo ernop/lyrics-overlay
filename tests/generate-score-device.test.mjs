@@ -173,8 +173,8 @@ sys.exit(gs.main())
 const venvPython = path.join(root, '.venv-score', 'bin', 'python');
 const needsVenv = fs.existsSync(venvPython) ? false : 'needs the optional .venv-score (scripts/install-score.sh)';
 
-// docs/benchmark.md, "No singing": windows above -50 dBFS and within 20 dB
-// of the band in the same window, 8 s of them in all.
+// docs/benchmark.md, "No singing": 0.1 s frames above -50 dBFS and within
+// 20 dB of the band around them, 8 s of them in all.
 test('singing is 8 s of vocal stem near the band, wherever it is; bleed, bursts and noise are not', {skip: needsVenv}, async () => {
     const program = `
 import importlib.util, json, sys, tempfile, os
@@ -191,10 +191,15 @@ band = tone(300, 0.3, 110)
 # A sparse band: two loud hits in five minutes, silence between.
 hits = tone(300, 0.9, 110, 100, 101) + tone(300, 0.9, 110, 200, 201)
 quiet = tone(300, 0, 110)
+def bursts(count, seconds, every):
+    return sum(tone(300, 0.5, 440, 10 + k * every, 10 + k * every + seconds) for k in range(count))
 cases = {
     "sung throughout": (tone(300, 0.2, 440), band),
     "10 s of singing in 5 min": (tone(300, 0.2, 440, 140, 150), band),
     "6 s of an instrument's bursts": (tone(300, 0.2, 440, 140, 146), band),
+    "eight 0.1 s bursts": (bursts(8, 0.1, 5), band),
+    "twenty 0.3 s bursts": (bursts(20, 0.3, 5), band),
+    "ninety 0.1 s syllables": (bursts(90, 0.1, 0.2), band),
     "bleed 37 dB under the band": (tone(300, 0.3 * 0.014, 440), band),
     "silent vocal stem": (quiet, band),
     "a cappella": (tone(300, 0.2, 440), quiet),
@@ -222,6 +227,9 @@ print(json.dumps(out))
         'sung throughout': true,
         '10 s of singing in 5 min': true,
         '6 s of an instrument\'s bursts': false,
+        'eight 0.1 s bursts': false,
+        'twenty 0.3 s bursts': false,
+        'ninety 0.1 s syllables': true,
         'bleed 37 dB under the band': false,
         'silent vocal stem': false,
         'a cappella': true,
@@ -229,6 +237,39 @@ print(json.dumps(out))
         'voice in opposite phase': true,
         'singing over a sparse band': true,
         'different lengths': 'vocal separation pass 1 wrote stems of different lengths (300.0 s and 200.0 s)',
+    });
+});
+
+test('the lead blend hears a voice in opposite phase on the two channels', {skip: needsVenv}, async () => {
+    const program = `
+import importlib.util, json, sys, tempfile, os
+import numpy as np, soundfile as sf
+spec = importlib.util.spec_from_file_location("gs", sys.argv[1])
+gs = importlib.util.module_from_spec(spec); spec.loader.exec_module(gs)
+sr = 22050
+t = np.arange(10 * sr) / sr
+def stereo(x, phase=1.0):
+    return np.stack([x, phase * x], axis=1).astype(np.float32)
+voice = 0.3 * np.sin(2 * np.pi * 330 * t)
+out = {}
+with tempfile.TemporaryDirectory() as tmp:
+    def blend(voc, lead):
+        v, l, o = (os.path.join(tmp, n) for n in ("v.wav", "l.wav", "o.wav"))
+        sf.write(v, voc, sr); sf.write(l, lead, sr)
+        try:
+            gs._blend_adaptive_lead_vocal(v, l, o)
+        except RuntimeError as exc:
+            return str(exc)
+        mixed, _ = sf.read(o, always_2d=True)
+        return "lead" if np.allclose(mixed[:, 0], -mixed[:, 1], atol=1e-3) else "vocals"
+    out["opposite-phase vocals, silent lead"] = blend(stereo(voice, -1.0), stereo(0 * voice))
+    out["opposite-phase lead"] = blend(stereo(voice), stereo(voice, -1.0))
+print(json.dumps(out))
+`;
+    const {stdout} = await execFileAsync(venvPython, ['-c', program, scriptPath], {timeout: 60_000});
+    assert.deepEqual(JSON.parse(stdout), {
+        'opposite-phase vocals, silent lead': 'lead vocal stem is silent where the vocal stem has sound',
+        'opposite-phase lead': 'lead',
     });
 });
 

@@ -480,12 +480,13 @@ _FRAME_HOP_SECONDS = 0.5
 _FRAME_WINDOW_SECONDS = 1.0
 # Below this a stem is silent (-80 dBFS).
 _SILENCE_RMS = 1e-4
-# Singing, on pass 1's stems: windows where the vocal stem is above
-# _SINGING_FLOOR (-50 dBFS, over a near-silent band too) and within 20 dB
-# of the instrumental in the same window, _MIN_SINGING_SECONDS of them in
-# all, anywhere in the recording. 59 recordings with singing measured 51 s
-# or more; three without, whose vocal stems held bleed and short bursts of
-# an instrument, 0, 0 and 6 s (docs/benchmark.md, "No singing").
+# Singing, on pass 1's stems: 0.1 s frames (so a burst counts for as long
+# as it lasts) where the vocal stem is above _SINGING_FLOOR (-50 dBFS, over
+# a near-silent band too) and within 20 dB of the instrumental over the
+# second around the frame, _MIN_SINGING_SECONDS of them in all, anywhere in
+# the recording (docs/benchmark.md, "No singing").
+_SINGING_FRAME_SECONDS = 0.1
+_SINGING_BED_FRAMES = 10
 _SINGING_FLOOR = 10 ** (-50 / 20)
 _SINGING_OVER_INSTRUMENTAL = 0.1
 _MIN_SINGING_SECONDS = 8.0
@@ -506,7 +507,8 @@ def _frame_rms(samples, sr: int):
     return np.sqrt((summed[ends] - summed[starts]) / (ends - starts)).astype(np.float32)
 
 
-def _has_singing(vocals_wav: Path, instrumental_wav: Path) -> bool:
+def _sung_seconds(vocals_wav: Path, instrumental_wav: Path) -> float:
+    """How long pass 1's vocal stem holds singing (see _SINGING_FLOOR)."""
     import numpy as np
     import soundfile as sf
 
@@ -514,15 +516,28 @@ def _has_singing(vocals_wav: Path, instrumental_wav: Path) -> bool:
     inst, sr_i = sf.read(str(instrumental_wav), dtype="float32", always_2d=True)
     if voc.shape[0] == 0 or inst.shape[0] == 0:
         raise RuntimeError("vocal separation pass 1 wrote an empty stem")
-    if abs(voc.shape[0] / sr - inst.shape[0] / sr_i) > _FRAME_HOP_SECONDS:
+    if sr != sr_i:
+        raise RuntimeError(f"vocal separation pass 1 wrote stems at different sample rates ({sr} and {sr_i})")
+    if abs(voc.shape[0] - inst.shape[0]) > sr * _FRAME_HOP_SECONDS:
         raise RuntimeError(
-            f"vocal separation pass 1 wrote stems of different lengths ({voc.shape[0] / sr:.1f} s and {inst.shape[0] / sr_i:.1f} s)"
+            f"vocal separation pass 1 wrote stems of different lengths ({voc.shape[0] / sr:.1f} s and {inst.shape[0] / sr:.1f} s)"
         )
-    voc_frames = _frame_rms(voc, sr)
-    inst_frames = _frame_rms(inst, sr_i)
-    n = min(voc_frames.shape[0], inst_frames.shape[0])
-    sung = (voc_frames[:n] >= _SINGING_FLOOR) & (voc_frames[:n] >= _SINGING_OVER_INSTRUMENTAL * inst_frames[:n])
-    return float(np.count_nonzero(sung)) * _FRAME_HOP_SECONDS >= _MIN_SINGING_SECONDS
+    frame = max(1, int(sr * _SINGING_FRAME_SECONDS))
+    frames = min(voc.shape[0], inst.shape[0]) // frame
+
+    def power(samples):
+        # Mean power over each frame and all channels: a voice in opposite
+        # phase on the two channels counts, where their sum would cancel it.
+        return np.mean(np.square(samples[: frames * frame], dtype=np.float64).reshape(frames, frame, -1), axis=(1, 2))
+
+    voc_rms = np.sqrt(power(voc))
+    bed = np.convolve(power(inst), np.ones(_SINGING_BED_FRAMES) / _SINGING_BED_FRAMES, mode="same")
+    sung = (voc_rms >= _SINGING_FLOOR) & (voc_rms >= _SINGING_OVER_INSTRUMENTAL * np.sqrt(bed))
+    return float(np.count_nonzero(sung)) * _SINGING_FRAME_SECONDS
+
+
+def _has_singing(vocals_wav: Path, instrumental_wav: Path) -> bool:
+    return _sung_seconds(vocals_wav, instrumental_wav) >= _MIN_SINGING_SECONDS
 
 
 def _blend_adaptive_lead_vocal(vocals_wav: Path, lead_wav: Path, out_wav: Path) -> Path:
@@ -547,8 +562,10 @@ def _blend_adaptive_lead_vocal(vocals_wav: Path, lead_wav: Path, out_wav: Path) 
     # RMS envelopes to detect sections where Pass-2 karaoke cancelled a duet
     # or soft passage that Pass-1 still kept.
     hop = max(1, int(sr * _FRAME_HOP_SECONDS))
-    voc_rms = _frame_rms(np.mean(voc, axis=1, keepdims=True), sr)
-    lead_rms = _frame_rms(np.mean(lead, axis=1, keepdims=True), sr)
+    # Over both channels, as the singing check measures: averaging them
+    # first would cancel a voice in opposite phase and call it silence.
+    voc_rms = _frame_rms(voc, sr)
+    lead_rms = _frame_rms(lead, sr)
     n_frames = voc_rms.shape[0]
 
     # A karaoke model that returns silence where there is singing (checked
