@@ -7,7 +7,7 @@ import GLib from 'gi://GLib';
 import Gio from 'gi://Gio';
 
 import {MIN_GEOMETRY_HEIGHT, MIN_GEOMETRY_WIDTH, clampGeometry} from '../shared/overlay-geometry.js';
-import {VALUE_CHECKS, crossKeyProblem} from '../shared/settings-rules.js';
+import {VALUE_CHECKS, brokenRules, crossKeyProblem} from '../shared/settings-rules.js';
 
 export const SCHEMA_ID = 'org.gnome.shell.extensions.lyrics-overlay';
 
@@ -89,6 +89,17 @@ export class SettingsStore {
                 ...describeRange(key),
             };
         }
+        // GSettings reads a stored value its schema no longer accepts as the
+        // default; a rule the stored values break together (written by an
+        // older version, or around the service) is repaired the same way:
+        // its keys go back to their defaults, once, for the service to log.
+        /** What starting set back to defaults: [{keys, reason}]. */
+        this.startupRepairs = brokenRules(this.values()).map(rule => ({keys: rule.keys, reason: rule.problem}));
+        if (this.startupRepairs.length) {
+            for (const repair of this.startupRepairs)
+                repair.keys.forEach(name => this._settings.reset(name));
+            this._settings.apply();
+        }
     }
 
     /** Every key's type, default, range or choices, and whether the page may write it. */
@@ -118,7 +129,7 @@ export class SettingsStore {
             throw new SettingsError('changes must be an object naming at least one setting');
         const variants = Object.entries(changes).map(([name, value]) => [name, this._variant(name, value)]);
         const after = {...this.values(), ...changes};
-        const problem = crossKeyProblem(after);
+        const problem = crossKeyProblem(after, Object.keys(changes));
         if (problem)
             throw new SettingsError(problem);
         for (const [name, variant] of variants)
@@ -134,6 +145,10 @@ export class SettingsStore {
             if (!(name in this._keys))
                 throw new SettingsError(`there is no setting named ${JSON.stringify(name)}`);
         }
+        const defaults = names.map(name => [name, this._schema.get_key(name).get_default_value().deepUnpack()]);
+        const problem = crossKeyProblem({...this.values(), ...Object.fromEntries(defaults)}, names);
+        if (problem)
+            throw new SettingsError(`resetting ${names.join(', ')} would break a rule: ${problem}`);
         for (const name of names)
             this._settings.reset(name);
         this._settings.apply();

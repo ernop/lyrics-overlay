@@ -30,6 +30,31 @@ test('parseGSchemaXml loads canonical keys, defaults, ranges, and choices', () =
     assert.deepEqual(schema.box.default, {cx: 0.5, cy: 0.75, width: 0.6, height: 0.14});
 });
 
+// Audits 240 and 254: a choice since removed ('both' harmony) or a range
+// saved broken stopped the Windows service at start. They read as their
+// defaults instead, like GSettings on Linux, and the file is rewritten so
+// each repair is logged once.
+test('WindowsSettingsStore sets retired choices and broken ranges back to defaults at start', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lyrics-win-settings-'));
+    try {
+        const storagePath = path.join(dir, 'ui-settings.json');
+        fs.writeFileSync(storagePath, JSON.stringify({
+            'score-harmony': 'both', 'font-size': 64, 'voice-range-low': 67, 'voice-range-high': 67, 'voice-range-set': true,
+        }));
+        const store = new WindowsSettingsStore({schemaXmlPath, storagePath});
+        assert.equal(store.get('score-harmony'), 'below');
+        assert.equal(store.get('font-size'), 64, 'valid values stay');
+        assert.equal(store.get('voice-range-set'), true);
+        assert.deepEqual([store.get('voice-range-low'), store.get('voice-range-high')], [48, 67]);
+        assert.deepEqual(store.startupRepairs.map(repair => repair.keys), [['score-harmony'], ['voice-range-low', 'voice-range-high']]);
+        assert.match(store.startupRepairs[0].reason, /score-harmony must be one of off, below, above/u);
+        assert.deepEqual(JSON.parse(fs.readFileSync(storagePath, 'utf8')), {'font-size': 64, 'voice-range-set': true});
+        assert.deepEqual(new WindowsSettingsStore({schemaXmlPath, storagePath}).startupRepairs, [], 'repaired once');
+    } finally {
+        fs.rmSync(dir, {recursive: true, force: true});
+    }
+});
+
 test('WindowsSettingsStore validates, persists, and resets settings', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lyrics-win-settings-'));
     try {
@@ -50,6 +75,11 @@ test('WindowsSettingsStore validates, persists, and resets settings', () => {
         assert.throws(() => store.set({'voice-range-notice-harmony': 'not a video id!'}), /YouTube video id/u);
         store.set({'voice-range-set': true, 'voice-range-low': 43, 'voice-range-high': 62});
         assert.equal(store.get('voice-range-high'), 62);
+        // Audit 254: a reset that would leave the range under a fifth is refused.
+        store.set({'voice-range-low': 67, 'voice-range-high': 79});
+        assert.throws(() => store.reset(['voice-range-high']), /resetting voice-range-high would break a rule/u);
+        assert.equal(store.get('voice-range-high'), 79);
+        store.reset(['voice-range-low', 'voice-range-high']);
 
         const reloaded = new WindowsSettingsStore({schemaXmlPath, storagePath});
         assert.equal(reloaded.get('overlay-enabled'), true);

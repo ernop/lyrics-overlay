@@ -29,13 +29,46 @@ export const VALUE_CHECKS = Object.freeze({
 });
 
 /**
- * The first rule that the settings after a write break together, or null.
- * @param {Record<string, unknown>} values every key's value after the write
+ * Rules over several keys. A write or reset is checked against the rules
+ * whose keys it touches, so a stored state that breaks a rule (an older
+ * version's, or one written around the service) never blocks writes to
+ * other keys; at start each store sets a broken rule's keys back to their
+ * defaults, which keep every rule.
  */
-export function crossKeyProblem(values) {
-    if (values['pitch-range-top'] - values['pitch-range-bottom'] < MIN_PITCH_SPAN)
-        return `the top of the pitch range must be at least ${MIN_PITCH_SPAN} semitones above its bottom`;
-    if (values['voice-range-high'] - values['voice-range-low'] < MIN_VOICE_RANGE)
-        return `the highest note of your range must be at least ${MIN_VOICE_RANGE} semitones (a fifth) above the lowest`;
+export const CROSS_KEY_RULES = Object.freeze([
+    {
+        keys: ['pitch-range-bottom', 'pitch-range-top'],
+        problem: values => (values['pitch-range-top'] - values['pitch-range-bottom'] < MIN_PITCH_SPAN
+            ? `the top of the pitch range must be at least ${MIN_PITCH_SPAN} semitones above its bottom`
+            : null),
+    },
+    {
+        keys: ['voice-range-low', 'voice-range-high'],
+        problem: values => (values['voice-range-high'] - values['voice-range-low'] < MIN_VOICE_RANGE
+            ? `the highest note of your range must be at least ${MIN_VOICE_RANGE} semitones (a fifth) above the lowest`
+            : null),
+    },
+]);
+
+/**
+ * The first rule touching `names` that `values` break, or null.
+ * @param {Record<string, unknown>} values every key's value after the write or reset
+ * @param {string[]} names the keys written or reset
+ */
+export function crossKeyProblem(values, names) {
+    for (const rule of CROSS_KEY_RULES) {
+        if (!rule.keys.some(key => names.includes(key)))
+            continue;
+        const problem = rule.problem(values);
+        if (problem)
+            return problem;
+    }
     return null;
+}
+
+/** The rules `values` break, with why: a store repairs these at start. */
+export function brokenRules(values) {
+    return CROSS_KEY_RULES
+        .map(rule => ({keys: rule.keys, problem: rule.problem(values)}))
+        .filter(rule => rule.problem !== null);
 }

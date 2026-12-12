@@ -304,7 +304,13 @@ page offers whatever extension version is installed, and adds the checks
 a schema cannot express (`shared/settings-rules.js`, which the Windows
 service's JSON store applies too: colors, monitor indexes, the pitch
 panel's span of at least 6 semitones, the singer's range of at least a
-fifth). A change on the page is a `POST /api/settings`;
+fifth). A rule over two keys is checked on a write or reset that touches
+one of them, so a stored state that breaks it never blocks other writes,
+and a reset that would break it is refused. At start each store sets a
+broken rule's keys, and (Windows) a stored value the schema no longer
+accepts, such as a removed choice, back to the default and the service
+logs it; GSettings already reads such a value as the default. A change on
+the page is a `POST /api/settings`;
 the service writes GSettings, and the shell redraws the line or the panel
 as the key changes. Changes made on the desktop (Ctrl+wheel, drags) go to
 GSettings too, and the page shows them at its next poll (each second).

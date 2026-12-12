@@ -62,6 +62,8 @@ const look = new SettingsStore({
     schemaSourceDir: GLib.build_filenamev([projectDir, 'shared', 'schemas']),
     compiledDir: GLib.build_filenamev([runtimeDir, 'schemas']),
 });
+for (const repair of look.startupRepairs)
+    log(`settings: set ${repair.keys.join(', ')} back to the default at start: ${repair.reason}`);
 
 const timers = {
     set: (callback, delayMs) => GLib.timeout_add(GLib.PRIORITY_DEFAULT, Math.round(delayMs), () => {

@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import {MIN_GEOMETRY_HEIGHT, MIN_GEOMETRY_WIDTH, clampGeometry} from '../../shared/overlay-geometry.js';
-import {VALUE_CHECKS, crossKeyProblem} from '../../shared/settings-rules.js';
+import {VALUE_CHECKS, brokenRules, crossKeyProblem} from '../../shared/settings-rules.js';
 
 const BOX_KEYS = ['cx', 'cy', 'width', 'height'];
 const BOX_TYPE = 'a{sd}';
@@ -136,9 +136,15 @@ export class WindowsSettingsStore {
         this._storagePath = storagePath;
         this._overrides = {};
         this._listeners = new Set();
+        /** What loading set back to defaults, for the service to log: [{keys, reason}]. */
+        this.startupRepairs = [];
         this._loadOverrides();
     }
 
+    // A saved value this schema no longer accepts (a choice since removed)
+    // reads as its default, as GSettings does on Linux, and so do the keys
+    // of a rule the saved values break together; the file is rewritten so
+    // each repair is made and logged once.
     _loadOverrides() {
         if (!fs.existsSync(this._storagePath))
             return;
@@ -148,8 +154,21 @@ export class WindowsSettingsStore {
         for (const [name, value] of Object.entries(raw)) {
             if (!(name in this._keys))
                 continue;
-            this._overrides[name] = this._validate(name, value);
+            try {
+                this._overrides[name] = this._validate(name, value);
+            } catch (error) {
+                if (!(error instanceof SettingsError))
+                    throw error;
+                this.startupRepairs.push({keys: [name], reason: error.message});
+            }
         }
+        for (const rule of brokenRules(this.values())) {
+            for (const name of rule.keys)
+                delete this._overrides[name];
+            this.startupRepairs.push({keys: rule.keys, reason: rule.problem});
+        }
+        if (this.startupRepairs.length)
+            this._saveOverrides();
     }
 
     _saveOverrides() {
@@ -181,7 +200,7 @@ export class WindowsSettingsStore {
             throw new SettingsError('changes must be an object naming at least one setting');
         const validated = Object.entries(changes).map(([name, value]) => [name, this._validate(name, value)]);
         const after = {...this.values(), ...Object.fromEntries(validated)};
-        const problem = crossKeyProblem(after);
+        const problem = crossKeyProblem(after, Object.keys(changes));
         if (problem)
             throw new SettingsError(problem);
         const changedNames = [];
@@ -203,6 +222,10 @@ export class WindowsSettingsStore {
             if (!(name in this._keys))
                 throw new SettingsError(`there is no setting named ${JSON.stringify(name)}`);
         }
+        const after = {...this.values(), ...Object.fromEntries(names.map(name => [name, this._keys[name].default]))};
+        const problem = crossKeyProblem(after, names);
+        if (problem)
+            throw new SettingsError(`resetting ${names.join(', ')} would break a rule: ${problem}`);
         const changedNames = [];
         for (const name of names) {
             if (Object.hasOwn(this._overrides, name)) {

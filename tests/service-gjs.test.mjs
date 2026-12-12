@@ -92,14 +92,34 @@ const report = (port, payload, headers = {}) => request(port, {
     method: 'POST', urlPath: '/api/report', body: JSON.stringify(payload), headers: {...EXTENSION_HEADERS, ...headers},
 });
 
-/** The real service on a private bus; stopped and removed when the test ends. */
-async function startService(t, extraSettings = {}) {
+/**
+ * The real service on a private bus; stopped and removed when the test ends.
+ * `seed` writes settings (gsettings syntax) into the private dconf first.
+ */
+async function startService(t, extraSettings = {}, seed = {}) {
     const stub = await startStubLrclib();
     const realDconfBefore = await realDconf(WRITTEN_DCONF);
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lyrics-overlay-test-'));
     const env = isolatedEnv(dir);
     const bus = await startBus(dir, 'session', env, dconfServiceDir(dir));
     env.DBUS_SESSION_BUS_ADDRESS = bus.address;
+    // Cleanup is registered before anything that can fail, so a failed seed
+    // or start never leaves the private bus running.
+    let service = null;
+    t.after(async () => {
+        service?.kill('SIGTERM');
+        bus.daemon.kill();
+        stub.server.close();
+        fs.rmSync(dir, {recursive: true, force: true});
+        assert.equal(await realDconf(WRITTEN_DCONF), realDconfBefore, 'the real session’s lyrics overlay settings changed; restore them');
+    });
+    if (Object.keys(seed).length) {
+        const schemaDir = path.join(dir, 'seed-schemas');
+        fs.mkdirSync(schemaDir);
+        await run('glib-compile-schemas', ['--strict', `--targetdir=${schemaDir}`, path.join(root, 'shared', 'schemas')]);
+        for (const [key, value] of Object.entries(seed))
+            await run('gsettings', ['set', 'org.gnome.shell.extensions.lyrics-overlay', key, value], {env: {...env, GSETTINGS_SCHEMA_DIR: schemaDir}});
+    }
     const port = await freePort();
     const settingsPath = path.join(dir, 'settings.json');
     fs.writeFileSync(settingsPath, JSON.stringify({
@@ -108,15 +128,8 @@ async function startService(t, extraSettings = {}) {
         ...extraSettings,
     }));
     serviceLog = '';
-    const service = spawn('gjs', ['-m', path.join(root, 'tests/service-under-gc.js'), '--settings', settingsPath], {env, stdio: ['ignore', 'inherit', 'pipe']});
+    service = spawn('gjs', ['-m', path.join(root, 'tests/service-under-gc.js'), '--settings', settingsPath], {env, stdio: ['ignore', 'inherit', 'pipe']});
     service.stderr.on('data', data => { serviceLog += data; });
-    t.after(async () => {
-        service.kill('SIGTERM');
-        bus.daemon.kill();
-        stub.server.close();
-        fs.rmSync(dir, {recursive: true, force: true});
-        assert.equal(await realDconf(WRITTEN_DCONF), realDconfBefore, 'the real session’s lyrics overlay settings changed; restore them');
-    });
 
     await waitFor(async () => (await request(port).catch(() => null))?.status === 200, 'the service to listen');
     const gdbus = async (method, ...args) => {
@@ -357,6 +370,16 @@ test('the settings page reads and writes the settings the shell reads, and only 
     const reset = await pagePost(port, '/api/settings/reset', {keys: ['font-size', 'pitch-dock']});
     assert.equal(reset.status, 200);
     await waitFor(async () => await stored('font-size') === '48.0', 'the reset size in dconf');
+
+    // Audit 254: resetting one end of the range to its default (G4) under a
+    // lowest note of G4 would leave no range; refused, and nothing changes.
+    assert.equal((await pagePost(port, '/api/settings', {changes: {'voice-range-low': 67, 'voice-range-high': 79}})).status, 200);
+    const breaking = await pagePost(port, '/api/settings/reset', {keys: ['voice-range-high']});
+    assert.equal(breaking.status, 400);
+    assert.match(JSON.parse(breaking.body).error, /resetting voice-range-high would break a rule: the highest note of your range must be at least 7/u);
+    assert.equal(await stored('voice-range-high'), '79');
+    assert.equal((await pagePost(port, '/api/settings/reset', {keys: ['voice-range-low', 'voice-range-high']})).status, 200, 'both ends together');
+    await waitFor(async () => await stored('voice-range-low') === '48', 'the reset range in dconf');
 
     assert.deepEqual(JSON.parse((await pagePost(port, '/api/command', {op: 'tooSlow'})).body), {ok: false}, 'no song playing');
     const freshIdle = await pagePost(port, '/api/command', {op: 'generateFromScratch'});
@@ -685,4 +708,16 @@ test('telemetry logs user actions locally with coalescing and stripping, and Cyc
         assert.equal(res.tabCount, 2);
     }
     assert.deepEqual(expectedTabs, [11, 10, 11]);
+});
+
+// Audit 254: a range stored broken (by an older version, or written around
+// the service) blocked every later write. The service now sets it back to
+// the defaults at start and says so in its log.
+test('the gjs service repairs a broken stored range at start and logs it', async t => {
+    const {port, stored} = await startService(t, {}, {'voice-range-low': '67', 'voice-range-high': '67'});
+    assert.equal(await stored('voice-range-low'), '48');
+    assert.equal(await stored('voice-range-high'), '67');
+    assert.match(serviceLog, /settings: set voice-range-low, voice-range-high back to the default at start: the highest note of your range must be at least 7/u);
+    assert.equal((await pagePost(port, '/api/settings', {changes: {'font-size': 50}})).status, 200);
+    await waitFor(async () => await stored('font-size') === '50.0', 'the size in dconf');
 });

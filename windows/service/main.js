@@ -47,6 +47,8 @@ const look = new WindowsSettingsStore({
     schemaXmlPath: path.join(projectDir, 'shared', 'schemas', 'org.gnome.shell.extensions.lyrics-overlay.gschema.xml'),
     storagePath: path.join(store.root, 'ui-settings.json'),
 });
+for (const repair of look.startupRepairs)
+    log(`settings: set ${repair.keys.join(', ')} back to the default at start: ${repair.reason}`);
 
 const timers = {
     set: (callback, delayMs) => setTimeout(callback, Math.max(0, Math.round(delayMs))),
