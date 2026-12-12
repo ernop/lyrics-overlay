@@ -673,7 +673,15 @@ node eval/hooktheory.mjs score build/eval/hooktheory/<corpus> [--json]
   per section, averaged. Only the extractor's voice 1 is scored. A
   section owns the notes starting inside it; a note starting up to 50 ms
   outside counts only when it matches, so the next section's first note
-  is not a wrong note here.
+  is not a wrong note here. HookTheory's melody is sometimes an
+  instrument's (an intro, a hook), which the extractor never writes, so
+  the melody is also reported over the sections pass 1 heard singing in
+  for at least half their time (the record's `singing` spans; a record
+  without them is refused), with F1 at 100 ms and 200 ms too, and a
+  breakdown at 100 ms (`melodyBreakdown`): each reference note is hit,
+  given another pitch at its onset, held over (an earlier estimated note
+  still sounds), or unsung; each estimated note is matched, splits a
+  reference note, or falls in a rest.
 - **Chords:** over the reference's chord time, pooled over all sections,
   each written chord over its own span (time between chords has none):
   the root; the root and the major or minor triad (a reference seventh,

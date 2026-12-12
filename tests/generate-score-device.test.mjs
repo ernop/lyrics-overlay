@@ -214,12 +214,14 @@ with tempfile.TemporaryDirectory() as tmp:
         sf.write(v, voc, sr); sf.write(i, inst, sr)
         return v, i
     for name, (voc, inst) in cases.items():
-        out[name] = gs._has_singing(*files(voc, inst))
+        out[name] = gs._has_singing(gs._sung_frames(*files(voc, inst)))
     try:
-        gs._has_singing(*files(tone(300, 0.2, 440), tone(200, 0.3, 110)))
+        gs._sung_frames(*files(tone(300, 0.2, 440), tone(200, 0.3, 110)))
         out["different lengths"] = "answered"
     except RuntimeError as exc:
         out["different lengths"] = str(exc)
+    out["spans of 10 s in 5 min"] = gs._singing_spans(gs._sung_frames(*files(tone(300, 0.2, 440, 140, 150), band)))
+out["spans bridge gaps under 0.5 s"] = gs._singing_spans(np.array([1, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1], dtype=bool))
 print(json.dumps(out))
 `;
     const {stdout} = await execFileAsync(venvPython, ['-c', program, scriptPath], {timeout: 60_000});
@@ -237,6 +239,8 @@ print(json.dumps(out))
         'voice in opposite phase': true,
         'singing over a sparse band': true,
         'different lengths': 'vocal separation pass 1 wrote stems of different lengths (300.0 s and 200.0 s)',
+        'spans of 10 s in 5 min': [[140, 150]],
+        'spans bridge gaps under 0.5 s': [[0, 0.6], [1.2, 1.3]],
     });
 });
 

@@ -38,6 +38,8 @@ export const MAX_SECTIONS_PER_RECORDING = 3;
 const MAX_RECORDING_SECONDS = 420;
 /** The annotation is aligned to one upload; a different length means different audio. */
 export const DURATION_TOLERANCE_SECONDS = 1.0;
+/** A section counts as sung when pass 1 heard singing for at least this share of it. */
+export const SUNG_SECTION_SHARE = 0.5;
 /** Sheet Sage searches this many octaves either way for the reference's best shift. */
 const OCTAVE_RADIUS = 16;
 const MAJOR_STEPS = '2,2,1,2,2,2';
@@ -248,6 +250,7 @@ export function sectionView(section) {
     }));
     const melody = annotations.melody.map(note => ({
         start: clock(note.onset),
+        end: clock(note.offset),
         midi: 60 + note.pitch_class + 12 * note.octave,
     }));
     const key = annotations.keys?.[0];
@@ -302,8 +305,7 @@ function maxMatching(ref, est, fits, preferred) {
  * notes starting inside it; a note starting up to 50 ms outside counts only
  * when it matches, so the next section's first note is not a wrong note here.
  */
-export function scoreSectionMelody(ref, estMelody) {
-    const tol = ONSET_TOLERANCE_SECONDS;
+export function scoreSectionMelody(ref, estMelody, tol = ONSET_TOLERANCE_SECONDS) {
     const est = estMelody.filter(note => note.start >= ref.start - tol && note.start < ref.end + tol);
     const inside = note => note.start >= ref.start && note.start < ref.end;
     let best = {f1: 0, precision: 0, recall: 0, octaveShift: 0, estNotes: est.filter(inside).length};
@@ -321,6 +323,51 @@ export function scoreSectionMelody(ref, estMelody) {
             best = {f1, precision, recall, octaveShift: shift, estNotes};
     }
     return {...best, refNotes: ref.melody.length};
+}
+
+/** Onset tolerance of the melody breakdown: wide enough that a note sung a little early or late is still the same note. */
+const BREAKDOWN_TOLERANCE_SECONDS = 0.1;
+
+/**
+ * Where a section's melody is lost (docs/benchmark.md, "Melody: where the
+ * notes go"), at 100 ms with the section's octave shift. Each reference
+ * note is hit, given a note at its onset with another pitch, held over (no
+ * onset of its own, but an estimated note started before it still sounds),
+ * or unsung (nothing sounds). Each estimated note inside the section is
+ * matched, splits a reference note (starts inside one), or falls in a rest.
+ */
+export function melodyBreakdown(ref, estMelody, octaveShift) {
+    const tol = BREAKDOWN_TOLERANCE_SECONDS;
+    const est = estMelody.filter(note => note.start >= ref.start - tol && note.start < ref.end + tol);
+    const owner = maxMatching(ref.melody, est, (r, e) => Math.abs(r.start - e.start) <= tol, () => true);
+    const byRef = new Map(owner.flatMap((r, e) => (r >= 0 ? [[r, est[e]]] : [])));
+    const counts = {hit: 0, wrongPitch: 0, heldOver: 0, unsung: 0, matched: 0, split: 0, inRest: 0};
+    ref.melody.forEach((note, r) => {
+        const sung = byRef.get(r);
+        if (sung)
+            counts[sung.midi === note.midi + 12 * octaveShift ? 'hit' : 'wrongPitch']++;
+        else if (est.some(other => other.start < note.start && other.end > note.start + tol / 2))
+            counts.heldOver++;
+        else
+            counts.unsung++;
+    });
+    est.forEach((note, e) => {
+        if (note.start < ref.start || note.start >= ref.end)
+            return;
+        if (owner[e] >= 0)
+            counts.matched++;
+        else if (ref.melody.some(r => note.start > r.start && note.start < r.end))
+            counts.split++;
+        else
+            counts.inRest++;
+    });
+    return counts;
+}
+
+/** Share of [start, end) inside the spans. */
+function coveredShare(spans, start, end) {
+    const covered = spans.reduce((sum, span) => sum + Math.max(0, Math.min(end, span.end) - Math.max(start, span.start)), 0);
+    return covered / (end - start);
 }
 
 const spanAt = (spans, time) => spans.find(span => time >= span.start && time < span.end) ?? null;
@@ -416,17 +463,28 @@ export function scoreHooktheoryCase(sectionsFile, analysis, chords = null) {
         return {excluded: {kind: 'recording length differs from the annotation',
             reason: `recording is ${Number(analysis.duration).toFixed(1)} s, the annotation's ${sectionsFile.duration.toFixed(1)} s`}};
     const est = analysisView(analysis);
+    if (!est.singing)
+        fail('analysis record has no singing list (made by an older extractor; regenerate it)');
     if (chords)
         est.chords = chords;
     return {
         sections: sectionsFile.sections.map(section => {
             const ref = sectionView(section);
+            const melody = scoreSectionMelody(ref, est.melody);
             return {
                 id: section.id,
                 bars: ref.bars,
+                // How much of the section pass 1 heard singing in: HookTheory's
+                // melody is sometimes an instrument's, which the extractor never writes.
+                sungShare: coveredShare(est.singing, ref.start, ref.end),
                 downbeat: scoreBars(ref, est).downbeat,
                 key: scoreKey(ref, est),
-                melody: scoreSectionMelody(ref, est.melody),
+                melody: {
+                    ...melody,
+                    f1At100: scoreSectionMelody(ref, est.melody, 0.1).f1,
+                    f1At200: scoreSectionMelody(ref, est.melody, 0.2).f1,
+                    breakdown: melodyBreakdown(ref, est.melody, melody.octaveShift),
+                },
                 chords: scoreSectionChords(ref, est.chords),
             };
         }),
@@ -474,6 +532,7 @@ export function poolScores(rows) {
     const mean = values => (values.length ? values.reduce((a, b) => a + b, 0) / values.length : null);
     const sum = pick => sections.reduce((total, section) => total + pick(section), 0);
     const keyed = sections.filter(section => section.key);
+    const sung = sections.filter(section => section.sungShare >= SUNG_SECTION_SHARE);
     return {
         recordings: rows.length,
         scoredRecordings: rows.filter(row => row.sections).length,
@@ -493,9 +552,14 @@ export function poolScores(rows) {
         },
         melodyF1: mean(sections.map(section => section.melody.f1)),
         // HookTheory's melody may be an instrument (an intro, game music);
-        // the extractor writes only the singing.
-        sungSections: sections.filter(section => section.melody.estNotes > 0).length,
-        melodyF1Sung: mean(sections.filter(section => section.melody.estNotes > 0).map(section => section.melody.f1)),
+        // the extractor writes only the singing, so the melody is judged on
+        // sections pass 1 heard singing in for at least half their time.
+        sungSections: sung.length,
+        melodyF1Sung: mean(sung.map(section => section.melody.f1)),
+        melodyF1SungAt100: mean(sung.map(section => section.melody.f1At100)),
+        melodyF1SungAt200: mean(sung.map(section => section.melody.f1At200)),
+        melodyBreakdown: Object.fromEntries(['hit', 'wrongPitch', 'heldOver', 'unsung', 'matched', 'split', 'inRest']
+            .map(name => [name, sum(section => (sung.includes(section) ? section.melody.breakdown[name] : 0))])),
         melodyOctaveShifts: Object.fromEntries([...new Set(sections.map(s => s.melody.octaveShift))].sort((a, b) => a - b)
             .map(shift => [shift, sections.filter(s => s.melody.octaveShift === shift).length])),
         downbeatF: mean(sections.map(section => section.downbeat.f)),
@@ -504,6 +568,14 @@ export function poolScores(rows) {
 }
 
 const pct = value => (value === null ? '-' : `${Math.round(value * 100)} %`);
+
+function melodyFates(b) {
+    const ref = b.hit + b.wrongPitch + b.heldOver + b.unsung;
+    const est = b.matched + b.split + b.inRest;
+    const of = (n, whole) => `${n} (${pct(share(n, whole))})`;
+    return `${ref}: hit ${of(b.hit, ref)}, another pitch ${of(b.wrongPitch, ref)}, held over ${of(b.heldOver, ref)}, unsung ${of(b.unsung, ref)};`
+        + ` estimated ${est}: split a note ${of(b.split, est)}, in a rest ${of(b.inRest, est)}`;
+}
 
 /**
  * A failed extraction's kind, in a few words, from the code its
@@ -531,7 +603,9 @@ export function summarize(pooled) {
         `sevenths: reference ${pct(c.refSeventhShare)} of its triad time, estimate ${pct(c.estSeventhShare)} of its chord time;`
             + ` plain triads written as sevenths ${pct(c.plainAsSeventh)}, a seventh written over the reference's sevenths ${pct(c.seventhWritten)}`,
         `chords a bar: reference ${c.refChordsPerBar?.toFixed(2)}, estimate ${c.estChordsPerBar?.toFixed(2)}`,
-        `melody F1 (Sheet Sage's measure) ${pct(pooled.melodyF1)}; ${pct(pooled.melodyF1Sung)} over the ${pooled.sungSections} sections where notes were written; octave shifts ${JSON.stringify(pooled.melodyOctaveShifts)}`,
+        `melody F1 (Sheet Sage's measure) ${pct(pooled.melodyF1)}; over the ${pooled.sungSections} sections at least half sung ${pct(pooled.melodyF1Sung)},`
+            + ` onsets within 100 ms ${pct(pooled.melodyF1SungAt100)}, 200 ms ${pct(pooled.melodyF1SungAt200)}; octave shifts ${JSON.stringify(pooled.melodyOctaveShifts)}`,
+        `melody notes in those sections (100 ms): reference ${melodyFates(pooled.melodyBreakdown)}`,
         `downbeat F ${pct(pooled.downbeatF)}, key ${pct(pooled.key)}`,
     ].join('\n');
 }

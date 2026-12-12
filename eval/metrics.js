@@ -107,7 +107,9 @@ export function analysisView(record) {
         .filter(note => (note.voice ?? 1) === 1)
         .map(note => ({start: note.start, end: note.end, midi: Math.round(note.pitch)}));
     const keys = record.key ? [{start: 0, end, root: record.key.root, type: record.key.type}] : [];
-    return {downbeats: [...record.downbeats], start: 0, end, chords, melody, keys};
+    // Where pass 1 heard singing; null in records made before it was written.
+    const singing = Array.isArray(record.singing) ? record.singing.map(([start, stop]) => ({start, end: stop})) : null;
+    return {downbeats: [...record.downbeats], start: 0, end, chords, melody, keys, singing};
 }
 
 function fMeasure(matched, refCount, estCount) {

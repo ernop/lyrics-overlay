@@ -112,7 +112,7 @@ gs._convert_wav = lambda src, dst, e, rate=44100, channels=2: mix
 def fake_sep(mix_wav, work_dir, sep_dir, **_):
     lead = work_dir / "lead.wav"
     sf.write(str(lead), np.sin(np.arange(16000) / 20).astype(np.float32) * 0.3, 16000)
-    return gs.SeparatedStems(lead, lead, lead, None, [])
+    return gs.SeparatedStems(lead, lead, lead, None, [], [[0.0, 1.0]])
 gs._separate_lead_vocal = fake_sep
 def boom_beats(_mix, _dev):
     raise RuntimeError("beat tracker boom")

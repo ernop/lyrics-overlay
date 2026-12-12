@@ -6,7 +6,7 @@ import test from 'node:test';
 
 import {ExtractorFailure, caseInput, extractAll, keepStemsOption, pruneStems} from '../eval/extract-corpus.mjs';
 import {
-    MAX_SECTIONS_PER_RECORDING, beatClock, chordClass, chordsFromLabels, eligibleSection, extractionFailureKind, parseHarteLabel, poolScores, sampleSections,
+    MAX_SECTIONS_PER_RECORDING, beatClock, chordClass, chordsFromLabels, eligibleSection, extractionFailureKind, melodyBreakdown, parseHarteLabel, poolScores, sampleSections,
     scoreCorpus, scoreHooktheoryCase, scoreSectionChords, scoreSectionMelody, sectionView,
 } from '../eval/hooktheory.mjs';
 import {CHORD_QUALITIES} from '../shared/lead-sheet.js';
@@ -44,9 +44,9 @@ function makeSection({split = 'TEST', tags = [], videoId = 'AAAAAAAAAAA', durati
 
 const NAMES = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'];
 
-function analysis({chords, notes, duration = 200}) {
+function analysis({chords, notes, duration = 200, singing = [[0, duration]]}) {
     return {
-        version: 2, duration, downbeats: [at(0), at(4)], key: {root: 0, type: 'major'},
+        version: 2, duration, downbeats: [at(0), at(4)], key: {root: 0, type: 'major'}, singing,
         chords: chords.map(([start, end, root, quality]) => ({start, end, root, quality, symbol: `${NAMES[root]}${CHORD_QUALITIES[quality].suffix}`})),
         notes: notes.map(([start, pitch]) => ({start, end: start + 0.4, pitch, voice: 1})),
     };
@@ -207,6 +207,30 @@ test('a case whose recording length differs from the annotation is left out, oth
     assert.equal(extractionFailureKind('no-singing'), 'no singing');
     assert.equal(extractionFailureKind(null), 'extraction failed');
     assert.throws(() => extractionFailureKind('rate-limited'), /does not know: rate-limited/u);
+});
+
+test('the melody breakdown says where each note went, and only sections at least half sung count', () => {
+    const s = makeSection();
+    const ref = sectionView({alignment: s.alignment.refined, annotations: s.annotations});
+    // E right; G sung as F# and held through where C should start; A not sung;
+    // a second onset inside E; a note in the rest after A.
+    const est = [
+        {start: at(0) + 0.05, end: at(0) + 0.2, midi: 64},
+        {start: at(0.6), end: at(1), midi: 64},
+        {start: at(2), end: at(4) + 0.4, midi: 66},
+        {start: at(7.4), end: at(7.8), midi: 60},
+    ];
+    assert.deepEqual(melodyBreakdown(ref, est, 0), {hit: 1, wrongPitch: 1, heldOver: 1, unsung: 1, matched: 2, split: 1, inRest: 1});
+
+    const sectionsFile = {duration: 200, sections: [{id: 'x', alignment: s.alignment.refined, annotations: s.annotations}]};
+    const sungFor = singing => poolScores([{case: 'ht-001', sectionCount: 1, ...scoreHooktheoryCase(sectionsFile, analysis({
+        chords: [[at(0), at(8), 0, 'major']], notes: [[at(0), 64], [at(2), 67], [at(4), 72], [at(6), 69]], singing,
+    }))}]);
+    // The section runs from 10 s to 14 s.
+    assert.deepEqual([sungFor([[10, 12]]).sungSections, sungFor([[10, 12]]).melodyF1Sung], [1, 1]);
+    assert.deepEqual([sungFor([[10, 11.9]]).sungSections, sungFor([[10, 11.9]]).melodyF1Sung], [0, null]);
+    assert.throws(() => scoreHooktheoryCase(sectionsFile, {...analysis({chords: [], notes: []}), singing: undefined}),
+        /no singing list \(made by an older extractor; regenerate it\)/u);
 });
 
 test('a corpus case left out by a failed extraction is labelled by its saved code, not its wording', t => {

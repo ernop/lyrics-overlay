@@ -490,6 +490,8 @@ _SINGING_BED_FRAMES = 10
 _SINGING_FLOOR = 10 ** (-50 / 20)
 _SINGING_OVER_INSTRUMENTAL = 0.1
 _MIN_SINGING_SECONDS = 8.0
+# Sung frames this close together are one span of the answer's `singing`.
+_SINGING_SPAN_GAP_SECONDS = 0.5
 
 
 def _frame_rms(samples, sr: int):
@@ -507,8 +509,8 @@ def _frame_rms(samples, sr: int):
     return np.sqrt((summed[ends] - summed[starts]) / (ends - starts)).astype(np.float32)
 
 
-def _sung_seconds(vocals_wav: Path, instrumental_wav: Path) -> float:
-    """How long pass 1's vocal stem holds singing (see _SINGING_FLOOR)."""
+def _sung_frames(vocals_wav: Path, instrumental_wav: Path):
+    """Whether each 0.1 s frame of pass 1's vocal stem is singing (see _SINGING_FLOOR)."""
     import numpy as np
     import soundfile as sf
 
@@ -532,12 +534,23 @@ def _sung_seconds(vocals_wav: Path, instrumental_wav: Path) -> float:
 
     voc_rms = np.sqrt(power(voc))
     bed = np.convolve(power(inst), np.ones(_SINGING_BED_FRAMES) / _SINGING_BED_FRAMES, mode="same")
-    sung = (voc_rms >= _SINGING_FLOOR) & (voc_rms >= _SINGING_OVER_INSTRUMENTAL * np.sqrt(bed))
-    return float(np.count_nonzero(sung)) * _SINGING_FRAME_SECONDS
+    return (voc_rms >= _SINGING_FLOOR) & (voc_rms >= _SINGING_OVER_INSTRUMENTAL * np.sqrt(bed))
 
 
-def _has_singing(vocals_wav: Path, instrumental_wav: Path) -> bool:
-    return _sung_seconds(vocals_wav, instrumental_wav) >= _MIN_SINGING_SECONDS
+def _has_singing(sung) -> bool:
+    return float(sung.sum()) * _SINGING_FRAME_SECONDS >= _MIN_SINGING_SECONDS
+
+
+def _singing_spans(sung) -> list[list[float]]:
+    """The sung frames as [start, end] seconds, gaps under _SINGING_SPAN_GAP_SECONDS bridged."""
+    spans: list[list[float]] = []
+    for idx in [int(i) for i in sung.nonzero()[0]]:
+        start, end = idx * _SINGING_FRAME_SECONDS, (idx + 1) * _SINGING_FRAME_SECONDS
+        if spans and start - spans[-1][1] < _SINGING_SPAN_GAP_SECONDS - 1e-9:
+            spans[-1][1] = end
+        else:
+            spans.append([start, end])
+    return [[round(a, 1), round(b, 1)] for a, b in spans]
 
 
 def _blend_adaptive_lead_vocal(vocals_wav: Path, lead_wav: Path, out_wav: Path) -> Path:
@@ -641,6 +654,8 @@ class SeparatedStems(NamedTuple):
     # Pass 1 vocals minus the lead; None without a karaoke split.
     backing: Path | None
     karaoke_errors: list[str]
+    # Where pass 1's vocal stem holds singing, [start, end] seconds.
+    singing: list[list[float]]
 
 
 def _separate_lead_vocal(
@@ -700,7 +715,8 @@ def _separate_lead_vocal(
     # Before the karaoke pass: on bleed alone it either returns silence (a
     # failed split) or a faint lead that peak normalization raises into a
     # melody of noise.
-    if not _has_singing(vocals_wav, instrumental_wav):
+    sung = _sung_frames(vocals_wav, instrumental_wav)
+    if not _has_singing(sung):
         raise NoSingingError("No singing found in this recording")
 
     # Pass 2: split lead vocals from backing harmonies on the isolated vocal stem.
@@ -731,7 +747,7 @@ def _separate_lead_vocal(
             karaoke_errors.append(f"{attempt_model}: {type(exc).__name__}: {str(exc)[:200]}")
             print(f"karaoke model failed: {karaoke_errors[-1]}", file=sys.stderr, flush=True)
             continue
-        return SeparatedStems(adaptive_wav, vocals_wav, instrumental_wav, backing_wav, karaoke_errors)
+        return SeparatedStems(adaptive_wav, vocals_wav, instrumental_wav, backing_wav, karaoke_errors, _singing_spans(sung))
     raise RuntimeError(f"lead-vocal separation failed with every karaoke model ({'; '.join(karaoke_errors)})")
 
 
@@ -2384,6 +2400,9 @@ def _analyze_audio(
         "medianMidi": median_midi,
         "voiceCount": voice_count,
         "keptLeadVocal": kept_lead_vocal,
+        # Where pass 1 heard singing: eval/hooktheory.mjs scores the melody
+        # over sung sections with it.
+        "singing": stems.singing,
         "language": language,
         **({"language_probability": language_prob} if language_prob is not None else {}),
         "beats": beats,
