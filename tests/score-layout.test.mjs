@@ -15,6 +15,7 @@ import {
     spellMidi,
 } from '../shared/score-layout.js';
 import {buildLeadSheet as engraveRecord, sampleLeadSheetForPreview} from '../shared/lead-sheet-engraver.js';
+import {outsideRangeParts, rangeNoticesToShow} from '../shared/voice-range.js';
 
 /** A version-2 analysis record of a made-up song, with the fields the producer requires. */
 const record = raw => ({version: 2, videoId: 'testvideo01', duration: 30, chords: [], words: [], ...raw});
@@ -557,4 +558,46 @@ test('the page planner gives each system room for the harmony staff under the ly
     assert.ok(withHarmony.harmonyH > withHarmony.sp * 4, 'the band holds at least a staff');
     assert.ok(withHarmony.systemH >= plain.systemH + withHarmony.harmonyH - 1);
     assert.ok(withHarmony.rows < plain.rows, 'fewer systems fit a page');
+});
+
+test('the singer\'s range keeps the harmony part inside it, says so once, and counts melody notes outside it', () => {
+    // The sample melody runs D4 (62) to D5 (74); a part below it may go down to D3.
+    const free = sampleLeadSheetForPreview({harmony: 'below'});
+    assert.equal(free.voiceRange, null);
+    assert.deepEqual(free.rangeNotices, []);
+
+    const range = {low: 60, high: 72};
+    const kept = sampleLeadSheetForPreview({harmony: 'below', voiceRange: range});
+    const harmonyMidis = kept.measures.flatMap(m => m.harmonyItems).filter(it => it.kind === 'note').map(it => it.midi);
+    assert.ok(harmonyMidis.length, 'a part is written');
+    assert.ok(harmonyMidis.every(midi => midi >= range.low && midi <= range.high), `inside C4..C5: ${harmonyMidis}`);
+    assert.deepEqual(kept.rangeNotices, [{kind: 'harmony', text: 'Harmony kept within your range, C4 to C5'}]);
+    assert.deepEqual({below: kept.voiceRange.below, above: kept.voiceRange.above}, {below: 0, above: 1}, 'the closing D5');
+
+    // A range wholly above the melody leaves no room under it: no part, the
+    // reason, and the sheet still drawn.
+    const cramped = sampleLeadSheetForPreview({harmony: 'below', voiceRange: {low: 74, high: 84}});
+    assert.equal(cramped.harmonyStaff, null);
+    assert.match(cramped.harmonyError, /your range, D5 to C6, leaves no room for a part below this melody/u);
+    assert.equal(cramped.harmonyRangeLimited, true);
+    assert.deepEqual(cramped.rangeNotices, []);
+    assert.ok(cramped.systems.length);
+
+    // A range wider than the part's own window limits nothing.
+    const roomy = sampleLeadSheetForPreview({harmony: 'below', voiceRange: {low: 40, high: 84}});
+    assert.deepEqual(roomy.rangeNotices, []);
+    assert.equal(roomy.harmonyRangeLimited, false);
+});
+
+test('a range notice shows on the first song it applies to, for as long as that song is shown, and never on another', () => {
+    const sheet = sampleLeadSheetForPreview({harmony: 'below', voiceRange: {low: 60, high: 72}});
+    const stored = {};
+    const shownFor = key => stored[key] ?? '';
+    const first = rangeNoticesToShow(sheet, 'songAAAAAAA', shownFor);
+    assert.deepEqual(first.map(n => [n.key, n.record]), [['voice-range-notice-harmony', true]]);
+    stored['voice-range-notice-harmony'] = 'songAAAAAAA';
+    assert.deepEqual(rangeNoticesToShow(sheet, 'songAAAAAAA', shownFor).map(n => n.record), [false], 'still shown on its song');
+    assert.deepEqual(rangeNoticesToShow(sheet, 'songBBBBBBB', shownFor), [], 'never on another song');
+    assert.deepEqual(outsideRangeParts(sheet.voiceRange), ['1 note above your range']);
+    assert.deepEqual(outsideRangeParts(null), []);
 });

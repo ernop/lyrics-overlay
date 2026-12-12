@@ -61,6 +61,24 @@
       <default>'both'</default>
       <summary>Which extracted vocal parts to display and play when a song has harmonizing voices: both (upper stems up, lower stems down), top, or bottom</summary>
     </key>
+    <key name="voice-range-set" type="b">
+      <default>false</default>
+      <summary>Whether the singer has set a comfortable range (voice-range-low to voice-range-high); without one nothing is limited by it</summary>
+    </key>
+    <key name="voice-range-low" type="i">
+      <range min="40" max="84"/>
+      <default>48</default>
+      <summary>Lowest comfortable sung note as a MIDI note number, E2 (40) to C6 (84); used when voice-range-set</summary>
+    </key>
+    <key name="voice-range-high" type="i">
+      <range min="40" max="84"/>
+      <default>67</default>
+      <summary>Highest comfortable sung note as a MIDI note number, at least 7 semitones above voice-range-low; used when voice-range-set</summary>
+    </key>
+    <key name="voice-range-notice-harmony" type="s">
+      <default>''</default>
+      <summary>The song whose sheet showed the one-time notice that the harmony part was kept within the singer's range; empty until then</summary>
+    </key>
     <key name="score-note-names" type="s">
       <choices>
         <choice value="letters"/>

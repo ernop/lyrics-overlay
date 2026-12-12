@@ -1938,6 +1938,22 @@ kbd {
     color: #ffffff;
 }
 
+/* The singer's range: a list of notes per end, dimmed while the range is off. */
+.note-select {
+    background: var(--surface);
+    color: #ffffff;
+    border: 2px solid var(--hairline);
+    border-radius: 6px;
+    padding: 0.25rem 0.45rem;
+    font-size: 0.95rem;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+}
+
+.is-off .note-select {
+    opacity: 0.6;
+}
+
 .ls-select {
     background: var(--surface);
     color: #ffffff;
@@ -2012,13 +2028,33 @@ kbd {
 }
 
 .ls-paper-head {
+    padding: 0.2rem 0.5rem 0.55rem;
+    margin-bottom: 0.5rem;
+    border-bottom: 2px solid #000000;
+}
+
+.ls-paper-head-row {
     display: flex;
     align-items: baseline;
     justify-content: space-between;
     gap: 1rem;
-    padding: 0.2rem 0.5rem 0.55rem;
-    margin-bottom: 0.5rem;
-    border-bottom: 2px solid #000000;
+}
+
+/* A one-time line under the title: what the singer's range changed. */
+.ls-paper-notice {
+    margin-top: 0.2rem;
+    font-size: 0.85rem;
+    color: #374151;
+}
+
+.ls-paper-notice .link-button {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: #1d4ed8;
+    font: inherit;
+    text-decoration: underline;
+    cursor: pointer;
 }
 
 .ls-paper-title {

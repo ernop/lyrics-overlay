@@ -10,7 +10,8 @@
 import {harmonize, isHarmonyError} from './harmony.js';
 import {TICKS_PER_QUARTER, barTimeline, chordSymbol, secondsAtTick, ticksPerBar} from './lead-sheet.js';
 import {produceLeadSheet, sheetBeatMap} from './lead-sheet-producer.js';
-import {keyName, pitchClassNames} from './scales.js';
+import {keyName, noteLabel, pitchClassNames} from './scales.js';
+import {MIN_VOICE_RANGE} from './voice-range.js';
 import {
     MIDDLE_STAFF_STEP, STAFF_BOTTOM_STEP, STAFF_TOP_STEP, applyScoreEdits, chooseClef,
     decomposeRhythm, keySignatureFor, scaleDegreeLabel, spellMidi,
@@ -209,6 +210,7 @@ function recordSource(record) {
  *   lyricLines: {time: number, text: string}[],
  *   scaleSnap: 'soft'|'strict'|'off',
  *   harmony?: 'off'|'below'|'above',
+ *   voiceRange?: {low: number, high: number}|null,
  *   voiceMode?: 'both'|'top'|'bottom',
  *   barsPerSystem?: number,
  *   showChords?: boolean,
@@ -218,6 +220,7 @@ export function buildLeadSheet(record, {
     lyricLines,
     scaleSnap,
     harmony = 'off',
+    voiceRange = null,
     voiceMode = 'both',
     barsPerSystem = 6,
     showChords = true,
@@ -226,6 +229,9 @@ export function buildLeadSheet(record, {
         throw new Error(`lead-sheet engraver: voice mode "${voiceMode}" is not one of ${VOICE_MODES.join(', ')}`);
     if (!HARMONY_MODES.includes(harmony))
         throw new Error(`lead-sheet engraver: harmony "${harmony}" is not one of ${HARMONY_MODES.join(', ')}`);
+    if (voiceRange !== null && !(Number.isInteger(voiceRange?.low) && Number.isInteger(voiceRange?.high)
+        && voiceRange.low >= 21 && voiceRange.high <= 108 && voiceRange.high - voiceRange.low >= MIN_VOICE_RANGE))
+        throw new Error(`lead-sheet engraver: voice range ${JSON.stringify(voiceRange)} is not two MIDI notes at least ${MIN_VOICE_RANGE} apart`);
     const produced = produceLeadSheet(record, {
         lyricLines,
         scaleSnap,
@@ -236,8 +242,8 @@ export function buildLeadSheet(record, {
     if (!produced.sheet.melody.length && !produced.secondVoice.length)
         return null;
     const score = applyScoreEdits(record);
-    const {part, error} = harmonyPart(produced.sheet, harmony);
-    return engrave(produced, {
+    const {part, error, limited} = harmonyPart(produced.sheet, harmony, voiceRange);
+    const layout = engrave(produced, {
         displayKey: score.key,
         clefOverride: score.clefOverride,
         edited: score.edited,
@@ -248,31 +254,72 @@ export function buildLeadSheet(record, {
         barsPerSystem,
         showChords,
     });
+    layout.voiceRange = voiceRangeReport(produced.sheet, voiceRange);
+    // What the singer's range changed on this sheet, each said once
+    // (docs/product.md, "Singability limits and the singer's range").
+    layout.rangeNotices = part && limited
+        ? [{kind: 'harmony', text: `Harmony kept within your range, ${layout.voiceRange.lowName} to ${layout.voiceRange.highName}`}]
+        : [];
+    layout.harmonyRangeLimited = limited;
+    return layout;
+}
+
+/**
+ * The singer's range as the sheet shows it, with the melody's notes below
+ * and above it counted (the singability check when a range is set), or null.
+ */
+function voiceRangeReport(sheet, range) {
+    if (!range)
+        return null;
+    const names = pitchClassNames(null);
+    return {
+        low: range.low,
+        high: range.high,
+        lowName: noteLabel(range.low, names),
+        highName: noteLabel(range.high, names),
+        below: sheet.melody.filter(n => n.midi < range.low).length,
+        above: sheet.melody.filter(n => n.midi > range.high).length,
+    };
 }
 
 /**
  * The practice part for `mode` from shared/harmony.js, which writes it by the
  * rules of part writing. It stays within an octave of the melody on its side
- * (docs/product.md, "Harmony is for practice"). A part the generator cannot
- * write comes back as `error`, shown beside the sheet, which is still drawn.
+ * (docs/product.md, "Harmony is for practice") and, when the singer has set
+ * a range, inside it (`limited` when that narrowed the part's notes). A part
+ * that cannot be written comes back as `error`, shown beside the sheet,
+ * which is still drawn.
  */
-function harmonyPart(sheet, mode) {
+function harmonyPart(sheet, mode, range) {
     if (mode === 'off')
-        return {part: null, error: null};
+        return {part: null, error: null, limited: false};
     if (!sheet.melody.length)
-        return {part: null, error: 'the sheet has no melody to harmonize'};
+        return {part: null, error: 'the sheet has no melody to harmonize', limited: false};
     const pitches = sheet.melody.map(n => n.midi);
     const low = Math.min(...pitches);
     const high = Math.max(...pitches);
-    const voices = mode === 'below'
-        ? [{name: 'Melody', melody: true}, {name: 'Harmony', low: Math.max(21, low - 12), high: high - 1}]
-        : [{name: 'Harmony', low: low + 1, high: Math.min(108, high + 12)}, {name: 'Melody', melody: true}];
+    const near = mode === 'below'
+        ? {low: Math.max(21, low - 12), high: high - 1}
+        : {low: low + 1, high: Math.min(108, high + 12)};
+    const allowed = range
+        ? {low: Math.max(near.low, range.low), high: Math.min(near.high, range.high)}
+        : near;
+    const limited = allowed.low !== near.low || allowed.high !== near.high;
+    if (allowed.high - allowed.low < MIN_VOICE_RANGE) {
+        const names = pitchClassNames(null);
+        const reason = range
+            ? `your range, ${noteLabel(range.low, names)} to ${noteLabel(range.high, names)}, leaves no room for a part ${mode} this melody`
+            : `there is no room for a part ${mode} this melody`;
+        return {part: null, error: reason, limited};
+    }
+    const part = {name: 'Harmony', ...allowed};
+    const voices = mode === 'below' ? [{name: 'Melody', melody: true}, part] : [part, {name: 'Melody', melody: true}];
     try {
-        return {part: harmonize(sheet, {voices}).parts[0], error: null};
+        return {part: harmonize(sheet, {voices}).parts[0], error: null, limited};
     } catch (error) {
         if (!isHarmonyError(error))
             throw error;
-        return {part: null, error: error.message};
+        return {part: null, error: error.message, limited};
     }
 }
 
@@ -662,7 +709,7 @@ function engrave({sheet, secondVoice, sources, report}, {displayKey, clefOverrid
  * idle preview: the opening of "Amazing Grace" (public domain), made into an
  * analysis record and engraved like a real song.
  */
-export function sampleLeadSheetForPreview({scaleSnap = 'soft', harmony = 'off', barsPerSystem = 4} = {}) {
+export function sampleLeadSheetForPreview({scaleSnap = 'soft', harmony = 'off', voiceRange = null, barsPerSystem = 4} = {}) {
     const spb = 60 / 84;
     const at = beat => Math.round(beat * spb * 1000) / 1000;
     // [start beat, beats, MIDI]: "A-ma-zing grace how sweet the sound that saved a wretch like me".
@@ -690,7 +737,7 @@ export function sampleLeadSheetForPreview({scaleSnap = 'soft', harmony = 'off', 
         {time: 0.0, text: 'A- ma- zing grace how sweet the sound'},
         {time: at(12) - 0.2, text: 'that saved a wretch like me'},
     ];
-    return buildLeadSheet(record, {lyricLines, scaleSnap, harmony, barsPerSystem});
+    return buildLeadSheet(record, {lyricLines, scaleSnap, harmony, voiceRange, barsPerSystem});
 }
 
 /**

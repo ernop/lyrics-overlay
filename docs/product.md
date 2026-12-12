@@ -861,6 +861,18 @@ from scratch when they are not.
   once per kind of change, never again. With no range set nothing is
   limited and no notice shows. Later: setting it by singing, and a "fit
   to my range" key change that runs only when pressed.
+  Built (2026-12-11): "Your voice" sits under "Lead sheet" on the
+  settings page, with a "Use my range" switch (off until a note is
+  chosen); each list offers only notes that keep the range at least a
+  fifth wide, and choosing a note too close to the other end moves that
+  end. The sheet's header counts the melody's notes below and above the
+  range ("160 notes above your range") on every song, in the settings
+  page's sheet and the score window. The notice line is shown on the
+  first song whose sheet the range changes, for as long as that song's
+  sheet is shown, and never on another song (the song is kept in
+  `voice-range-notice-harmony`); in the score window it sits in the
+  toolbar. A range that leaves no room for the part says so where the
+  part would be, with "Change your range".
 - **A song by name uses the recording of matching length (owner,
   2026-12-11).** Asked for a song by name and artist with no video
   playing, the service searches YouTube signed out and takes the upload

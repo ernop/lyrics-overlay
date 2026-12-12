@@ -251,7 +251,7 @@ test('settings page switches use aria-checked with accessible labels and timing 
         assert.ok(name && name !== 'On' && name !== 'Off', `createSwitchElement(${args}) lacks a real accessible name`);
         switchCalls.push(name);
     }
-    assert.equal(switchCalls.length, 10, `expected all 10 settings-page switches to be named, found ${switchCalls.length}: ${switchCalls.join(', ')}`);
+    assert.equal(switchCalls.length, 11, `expected all 11 settings-page switches to be named, found ${switchCalls.length}: ${switchCalls.join(', ')}`);
 
     assert.ok(settingsJs.includes("pressButton('Too fast ("),
         'timing too-fast button must carry a visible explanatory label');

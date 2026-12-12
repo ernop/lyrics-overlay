@@ -10,6 +10,7 @@ import {
     STAFF_BOTTOM_STEP, STAFF_TOP_STEP,
     computeAutoBarsPerSystem, layoutSystemLyrics, planLeadSheetPage,
 } from './score-layout.js';
+import {outsideRangeParts} from './voice-range.js';
 
 export {computeAutoBarsPerSystem, planLeadSheetPage};
 
@@ -1222,6 +1223,7 @@ export function paintLeadSheetPage(cr, leadSheet, {
                 parts.push('8vb');
             if (leadSheet.hasMultipleVoices)
                 parts.push('2 voices');
+            parts.push(...outsideRangeParts(leadSheet.voiceRange));
             const firstVis = leadSheet.systems[pageStart];
             const lastVis = leadSheet.systems[Math.min(totalSystems - 1, pageStart + visRows - 1)];
             if (hf.bars && firstVis && lastVis)

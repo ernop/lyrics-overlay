@@ -46,6 +46,10 @@ test('WindowsSettingsStore validates, persists, and resets settings', () => {
         assert.throws(() => store.set({'font-size': 4}), /from 16 to 256/u);
         assert.throws(() => store.set({'text-color': 'chartreuse'}), /one of/u);
         assert.throws(() => store.set({'pitch-range-bottom': 60, 'pitch-range-top': 62}), /at least 6/u);
+        assert.throws(() => store.set({'voice-range-low': 60, 'voice-range-high': 66}), /at least 7 semitones \(a fifth\)/u);
+        assert.throws(() => store.set({'voice-range-notice-harmony': 'not a video id!'}), /YouTube video id/u);
+        store.set({'voice-range-set': true, 'voice-range-low': 43, 'voice-range-high': 62});
+        assert.equal(store.get('voice-range-high'), 62);
 
         const reloaded = new WindowsSettingsStore({schemaXmlPath, storagePath});
         assert.equal(reloaded.get('overlay-enabled'), true);

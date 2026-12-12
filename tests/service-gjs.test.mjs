@@ -337,6 +337,9 @@ test('the settings page reads and writes the settings the shell reads, and only 
         [{'box': {cx: 0.5, cy: 0.5, width: 0.01, height: 0.5}}, /box\.width must be/u],
         [{'box': {cx: 0.5, cy: 0.5, width: 0.5}}, /must hold exactly/u],
         [{'pitch-range-top': 50}, /at least 6 semitones/u],
+        [{'voice-range-high': 50}, /at least 7 semitones \(a fifth\) above the lowest/u],
+        [{'voice-range-low': 39}, /from 40 to 84/u],
+        [{'voice-range-notice-harmony': '../x'}, /empty or a YouTube video id/u],
         [{'no-such-key': true}, /no setting named/u],
     ];
     for (const [changes, why] of refusals) {

@@ -30,6 +30,7 @@ const OUT_SONG = path.join(ARTIFACTS, 'readme-settings-song.png');
 // eighth triplets as 12/8, with two voices and chords (no test renders its
 // SVG otherwise).
 const OUT_LEAD_SHEET = path.join(ARTIFACTS, 'lead-sheet-editor.png');
+const OUT_RANGE_NOTICE = path.join(ARTIFACTS, 'lead-sheet-range-notice.png');
 const OUT_FULL = path.join(ARTIFACTS, 'readme-full-lyrics.png');
 
 const args = process.argv.slice(2);
@@ -328,23 +329,29 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
     const ready = `(async () => {
         const fontsLoaded = await Promise.race([document.fonts.ready.then(() => true),
             new Promise(resolve => setTimeout(() => resolve(false), ${FONTS_CHECK_MS}))]);
-        const filled = fontsLoaded && Boolean(document.querySelector('#stage canvas')) &&
-            document.querySelectorAll('.settings-group').length === 3 &&
-            Boolean(document.getElementById('song')) &&
-            document.querySelectorAll('.fonts button').length > 1 &&
-            document.querySelectorAll('[aria-label="Microphones"] button').length === 3 &&
-            document.querySelectorAll('.ring-chip').length === 3 &&
-            document.getElementById('banner').textContent === '';
+        // Each part of a filled page, by name, so a timeout says which is missing.
+        const checks = {
+            fontsLoaded,
+            stageCanvas: Boolean(document.querySelector('#stage canvas')),
+            fourSections: document.querySelectorAll('.settings-group').length === 4,
+            songPanel: Boolean(document.getElementById('song')),
+            fontButtons: document.querySelectorAll('.fonts button').length > 1,
+            threeMicrophones: document.querySelectorAll('[aria-label="Microphones"] button').length === 3,
+            threeRingChips: document.querySelectorAll('.ring-chip').length === 3,
+            noBanner: document.getElementById('banner')?.textContent === '',
+        };
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-        return filled;
+        return JSON.stringify({missing: Object.keys(checks).filter(name => !checks[name]),
+            banner: document.getElementById('banner')?.textContent ?? null});
     })()`;
     const deadline = Date.now() + READY_WAIT_MS;
     for (;;) {
         const {result} = await session.send('script.evaluate', {expression: ready, target: {context}, awaitPromise: true});
-        if (result.value === true)
+        const state = JSON.parse(result.value);
+        if (!state.missing.length)
             break;
         if (Date.now() > deadline)
-            throw new Error('the settings page did not fill in');
+            throw new Error(`the settings page did not fill in: missing ${state.missing.join(', ')}; banner ${JSON.stringify(state.banner)}`);
         await sleep(250);
     }
     await sleep(300);
@@ -1257,7 +1264,137 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
         throw new Error(`a slider drag let polls change what it edits, or stayed held after it ended: ${ringRes.value}`);
     console.log('settings page: a ring-width drag keeps its ring until let go; drags end on release anywhere or a buttonless move; right presses and second fingers hold nothing');
 
-    // 9. Accessibility & responsive layout checks (Audit #151/#153): all 10 switches
+    // 8d. Your voice: choosing a note sets the range (the other end moves to
+    // stay a fifth away), Hear plays the note, and the song's sheet then says
+    // once that the harmony part was kept within the range, counts melody
+    // notes above it, records the song it said so for, says nothing once
+    // another song has had the notice, and its "change" link comes back here.
+    await session.send('browsingContext.setViewport', {context, viewport: {width: WINDOW.width, height: WINDOW.height}});
+    const {result: voiceRes} = await session.send('script.evaluate', {
+        target: {context},
+        awaitPromise: true,
+        expression: `(async () => {
+            const until = async (test, tries = 80) => {
+                for (let i = 0; i < tries; i++) {
+                    if (await test())
+                        return true;
+                    await new Promise(r => setTimeout(r, 50));
+                }
+                return false;
+            };
+            const saved = async () => (await (await fetch('/api/settings')).json()).values;
+            const post = changes => fetch('/api/settings', {
+                method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({changes}),
+            });
+            const choose = (select, midi) => {
+                select.value = String(midi);
+                select.dispatchEvent(new Event('change', {bubbles: true}));
+            };
+            const seen = {};
+            const backdrop = document.querySelector('.ls-modal').closest('.modal-backdrop');
+            const wasOpen = !backdrop.hidden;
+            const closeButton = [...document.querySelectorAll('.ls-modal button')].find(b => b.textContent.startsWith('Close'));
+            if (wasOpen)
+                closeButton.click();
+            const section = document.getElementById('voice');
+            const [low, high] = section.querySelectorAll('select');
+            const [hearLow] = [...section.querySelectorAll('button')].filter(b => b.textContent.includes('Hear'));
+            const rangeSwitch = section.querySelector('[role="switch"]');
+            seen.offAtFirst = rangeSwitch.getAttribute('aria-checked') === 'false';
+
+            // From the default C3 (48), a highest note of E3 (52) moves the lowest to A2 (45).
+            choose(high, 52);
+            seen.otherEndMoves = await until(async () => {
+                const v = await saved();
+                return v['voice-range-set'] === true && v['voice-range-low'] === 45 && v['voice-range-high'] === 52;
+            });
+            seen.switchOn = await until(() => rangeSwitch.getAttribute('aria-checked') === 'true');
+            choose(high, 67);
+            choose(low, 55);
+            seen.rangeSaved = await until(async () => {
+                const v = await saved();
+                return v['voice-range-low'] === 55 && v['voice-range-high'] === 67;
+            });
+
+            const proto = (window.AudioContext || window.webkitAudioContext).prototype;
+            const origCreateOsc = proto.createOscillator;
+            const freqs = [];
+            proto.createOscillator = function (...args) {
+                const osc = origCreateOsc.apply(this, args);
+                const origSet = osc.frequency.setValueAtTime.bind(osc.frequency);
+                osc.frequency.setValueAtTime = (v, t) => {
+                    freqs.push(v);
+                    return origSet(v, t);
+                };
+                return osc;
+            };
+            try {
+                hearLow.click();
+                seen.hearPlaysG3 = await until(() => freqs.some(f => Math.abs(f - 196.0) < 1));
+            } finally {
+                proto.createOscillator = origCreateOsc;
+            }
+
+            [...document.querySelectorAll('#topbar button')].find(b => b.textContent.trim() === 'Lead sheet').click();
+            const notice = () => document.querySelector('.ls-paper-notice')?.textContent ?? '';
+            seen.noticeShown = await until(() => notice().startsWith('Harmony kept within your range, G3 to G4'));
+            seen.notesAboveCounted = /\\d+ notes? above your range/u.test(document.querySelector('.ls-paper-meta')?.textContent ?? '');
+            seen.songRecorded = await until(async () => (await saved())['voice-range-notice-harmony'] === '${SHEET_VIDEO_ID}');
+            seen.staysForItsSong = notice() !== '';
+            document.querySelector('.ls-paper-head').scrollIntoView({block: 'start'});
+            await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+            window.__rangeProbe = {seen, wasOpen};
+            return JSON.stringify(seen);
+        })()`,
+    });
+    if (Object.values(JSON.parse(voiceRes.value)).some(v => v !== true))
+        throw new Error(`the Your voice section or its one-time sheet notice failed: ${voiceRes.value}`);
+    await capture(OUT_RANGE_NOTICE);
+    const {result: voiceRes2} = await session.send('script.evaluate', {
+        target: {context},
+        awaitPromise: true,
+        expression: `(async () => {
+            const until = async (test, tries = 80) => {
+                for (let i = 0; i < tries; i++) {
+                    if (await test())
+                        return true;
+                    await new Promise(r => setTimeout(r, 50));
+                }
+                return false;
+            };
+            const saved = async () => (await (await fetch('/api/settings')).json()).values;
+            const post = changes => fetch('/api/settings', {
+                method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({changes}),
+            });
+            const {seen, wasOpen} = window.__rangeProbe;
+            const backdrop = document.querySelector('.ls-modal').closest('.modal-backdrop');
+            const closeButton = [...document.querySelectorAll('.ls-modal button')].find(b => b.textContent.startsWith('Close'));
+            const section = document.getElementById('voice');
+            const notice = () => document.querySelector('.ls-paper-notice')?.textContent ?? '';
+
+            document.querySelector('.ls-paper-notice .link-button').click();
+            seen.changeClosesSheet = await until(() => backdrop.hidden);
+            seen.changeShowsSection = await until(() => Math.abs(section.getBoundingClientRect().top) < 160);
+
+            await post({'voice-range-notice-harmony': 'otherSong12'});
+            [...document.querySelectorAll('#topbar button')].find(b => b.textContent.trim() === 'Lead sheet').click();
+            await until(() => document.querySelector('.ls-system-svg .ls-harmony-note'));
+            seen.notShownAfterAnotherSong = await until(async () => (await saved())['voice-range-notice-harmony'] === 'otherSong12')
+                && await until(() => notice() === '');
+
+            await post({'voice-range-set': false, 'voice-range-low': 48, 'voice-range-high': 67, 'voice-range-notice-harmony': ''});
+            seen.restored = await until(async () => (await saved())['voice-range-set'] === false);
+            if (!wasOpen)
+                closeButton.click();
+            return JSON.stringify(seen);
+        })()`,
+    });
+    const rangeSteps = JSON.parse(voiceRes2.value);
+    if (Object.values(rangeSteps).some(v => v !== true))
+        throw new Error(`the Your voice section or its one-time sheet notice failed: ${voiceRes2.value}`);
+    console.log('settings page: Your voice sets the range from its note lists (other end kept a fifth away), Hear plays the note, and the sheet says once that the harmony part was kept within it, counts notes above it and links back');
+
+    // 9. Accessibility & responsive layout checks (Audit #151/#153): all 11 switches
     // use aria-checked with real names, timing buttons explain direction visibly,
     // audition toolbar wraps on mobile, and visible pitch & offset steppers do not clip at 1000 px.
     await session.send('browsingContext.setViewport', {context, viewport: {width: 420, height: 880}});
@@ -1337,7 +1474,7 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
         })()`,
     });
     const a11y = JSON.parse(a11yRes.value);
-    if (a11y.switchCount !== 10 || a11y.badSwitches !== 0 || !a11y.hasTimingLabels || !a11y.openEditorModal
+    if (a11y.switchCount !== 11 || a11y.badSwitches !== 0 || !a11y.hasTimingLabels || !a11y.openEditorModal
         || a11y.cellStepperCount !== 2 || a11y.visibleCellSteppers !== 2
         || a11y.visibleStepperCount < 3 || a11y.clippedSteppers !== 0)
         throw new Error(`settings page accessibility or narrow-layout checks failed: ${a11yRes.value}`);

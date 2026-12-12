@@ -268,6 +268,17 @@ rests, ties and beams like `items`), the systems' and measures'
 planner counts the staff's band (`harmonyH`), and every painter draws it
 under the lyrics, aligned beat for beat with the melody.
 
+With the singer's range set (`voiceRange: {low, high}` from
+`shared/voice-range.js` `voiceRangeOf(settings)`), the part's window is
+also cut to that range: `layout.harmonyRangeLimited` says the range
+narrowed it, `layout.rangeNotices` holds the one-time line to show
+(`{kind: 'harmony', text}`), and a range that leaves less than a fifth
+gives `harmonyError` instead of a part. `layout.voiceRange` (null without
+a range) names the range and counts the melody's notes `below` and
+`above` it, the singability check a sheet shows when a range is set; the
+benchmark (`eval/metrics.js`) has no singer and keeps the 19-semitone
+rule.
+
 - **Figures:** a note or rest whose start and length are on the eighth
   grid is written as plain or dotted figures, split at the bar's beat
   groups and tied across bar lines. The producer writes triplet songs in

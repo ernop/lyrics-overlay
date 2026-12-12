@@ -18,6 +18,7 @@ import {isReportError, isValidVideoId, parseCommandResult, parseGone, parseRepor
 import {isSettingsError} from './settings-store.js';
 import {LEVELS, isLeadSheetError, reduceToLevel, validateLeadSheet} from '../shared/lead-sheet.js';
 import {buildLeadSheet} from '../shared/lead-sheet-engraver.js';
+import {voiceRangeOf} from '../shared/voice-range.js';
 import {isProducerError, produceLeadSheet} from '../shared/lead-sheet-producer.js';
 import {encodeLeadSheetMidi} from '../shared/score-midi.js';
 
@@ -447,6 +448,7 @@ export function startHttp({port, hostname, files, core, browser, addon, settings
                         lyricLines: payload.lyricsLines ?? [],
                         scaleSnap: vals['score-scale-snap'],
                         harmony: vals['score-harmony'],
+                        voiceRange: voiceRangeOf(vals),
                         voiceMode: vals['score-voices'],
                     });
                 } catch (error) {
@@ -557,7 +559,7 @@ export function loadStaticFiles(projectDir) {
     add('/settings.js', 'service/settings-page/settings.js', 'text/javascript; charset=utf-8');
     add('/preview.js', 'service/settings-page/preview.js', 'text/javascript; charset=utf-8');
     add('/lead-sheet.js', 'service/settings-page/lead-sheet.js', 'text/javascript; charset=utf-8');
-    for (const name of ['harmony.js', 'lead-sheet.js', 'lead-sheet-engraver.js', 'lead-sheet-producer.js', 'lyrics-status.js', 'overlay-geometry.js', 'pitch-layout.js', 'scales.js', 'score-layout.js', 'score-midi.js', 'text-ink.js'])
+    for (const name of ['harmony.js', 'lead-sheet.js', 'lead-sheet-engraver.js', 'lead-sheet-producer.js', 'lyrics-status.js', 'overlay-geometry.js', 'pitch-layout.js', 'scales.js', 'score-layout.js', 'score-midi.js', 'text-ink.js', 'voice-range.js'])
         add(`/shared/${name}`, `shared/${name}`, 'text/javascript; charset=utf-8');
     // The extension's icon is the product's one mark, so the favicon is that file.
     add('/favicon.svg', 'firefox/icon.svg', 'image/svg+xml');

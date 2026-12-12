@@ -7,7 +7,8 @@ import {LYRICS_STATUS_TEXT} from '/shared/lyrics-status.js';
 import {BORDER_DEFAULTS, PLACEMENT_PRESETS, borderSpec} from '/shared/overlay-geometry.js';
 import {keyName, noteLabel, pitchClassNames, SCALES} from '/shared/scales.js';
 import {TEXT_COLORS, hexColor, nearestNamedColor, parseHexColor, resolveRingColors, resolveTextColor} from '/shared/text-ink.js';
-import {createLeadSheetModal} from '/lead-sheet.js';
+import {MIN_VOICE_RANGE} from '/shared/voice-range.js';
+import {createLeadSheetModal, schedulePianoVoice} from '/lead-sheet.js';
 import {DragSnapshot, LeadSheetPreviewCanvas, LyricPreviewCanvas, PitchPreviewCanvas, ScreenPlacementMap} from '/preview.js';
 
 const POLL_MS = 1000;
@@ -1446,6 +1447,65 @@ function buildScoreGrid() {
     };
 }
 
+// ----- Your voice: the singer's comfortable range (docs/product.md,
+// "Singability limits and the singer's range")
+
+let hearContext = null;
+
+function hearNote(midi) {
+    const AudioCtor = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtor) {
+        showBanner('This browser cannot play sound (no WebAudio), so the note cannot be heard here.');
+        return;
+    }
+    hearContext ??= new AudioCtor();
+    hearContext.resume().catch(error => showBanner(`The note could not play: ${error.message}`));
+    schedulePianoVoice(hearContext, midi, hearContext.currentTime + 0.03, 1.2, 0.3, true);
+    trackEvent('voice.hear_note', {meta: {midi}});
+}
+
+// A list of notes; choosing one sets the range, moving the other end when
+// the two would be closer than a fifth.
+function voiceNoteCell(key, label) {
+    const {min, max} = model.schema[key];
+    const isLow = key === 'voice-range-low';
+    const otherKey = isLow ? 'voice-range-high' : 'voice-range-low';
+    const select = el('select', {class: 'note-select', 'aria-label': `${label} comfortable note`});
+    for (let midi = isLow ? min : min + MIN_VOICE_RANGE; midi <= (isLow ? max - MIN_VOICE_RANGE : max); midi++)
+        select.append(el('option', {value: String(midi)}, noteLabel(midi, SHARPS)));
+    select.addEventListener('change', () => {
+        const value = Number(select.value);
+        const changes = {'voice-range-set': true, [key]: value};
+        const other = model.values[otherKey];
+        if (isLow && other - value < MIN_VOICE_RANGE)
+            changes[otherKey] = value + MIN_VOICE_RANGE;
+        if (!isLow && value - other < MIN_VOICE_RANGE)
+            changes[otherKey] = value - MIN_VOICE_RANGE;
+        setMany(changes);
+    });
+    view(values => {
+        select.value = String(values[key]);
+    });
+    const hear = pressButton('\u25b6 Hear', () => hearNote(model.values[key]), {class: 'compact', 'aria-label': `Hear the ${label.toLowerCase()} note`});
+    return cell(label, {}, select, hear);
+}
+
+function buildVoiceGrid() {
+    const rangeSwitch = sectionSwitchButton('voice-range-set', '', {label: 'Use my range'});
+    const grid = el('div', {class: 'grid-2'},
+        voiceNoteCell('voice-range-low', 'Lowest'),
+        voiceNoteCell('voice-range-high', 'Highest'),
+    );
+    view(values => grid.classList.toggle('is-off', !values['voice-range-set']));
+    return {
+        headerRight: [rangeSwitch],
+        body: el('div', {class: 'section-body'},
+            el('p', {class: 'note'}, 'The notes you can sing comfortably. While on, the lead sheet counts the melody\u2019s notes outside them and keeps the harmony part inside them.'),
+            grid,
+        ),
+    };
+}
+
 // ----- Pitch (compact 2-column inspector)
 
 function lineColorCell() {
@@ -2386,10 +2446,12 @@ function buildLyricsModal() {
 
 function buildWorkspace() {
     const score = buildScoreGrid();
+    const voice = buildVoiceGrid();
     const pitch = buildPitchGrid();
     document.getElementById('workspace').replaceChildren(
         pageSection('lyrics', 'Lyrics', buildLyricsGrid()),
         pageSection('score', 'Lead sheet', score.body, {headerRight: score.headerRight}),
+        pageSection('voice', 'Your voice', voice.body, {headerRight: voice.headerRight}),
         pageSection('pitch', 'Pitch', pitch.body, {headerRight: pitch.headerRight}),
     );
 }

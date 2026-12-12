@@ -146,7 +146,10 @@ powershell -ExecutionPolicy Bypass -File windows\install.ps1 -InstallAddon
   standard resizable white-paper window (rows auto-fill height and zoom
   reflows bars cleanly) plus a full-song interactive
   browser editor (`?score=1`, shortcut `S`) for chords, notes, key, tempo,
-  meter, MIDI export/audition, and HQ refinement.
+  meter, MIDI export/audition, and HQ refinement. A harmony part to practise
+  with (below or above the melody) sits on its own staff under the lyrics;
+  set your comfortable range under **Your voice** and the sheet keeps that
+  part inside it and counts the melody's notes outside it.
 - **Extra fonts:** `scripts/install-fonts.sh` unpacks extra fonts into
   `~/.local/share/fonts/` for your user.
 - **Update:** `git pull && scripts/install.sh` (overlay and service changes

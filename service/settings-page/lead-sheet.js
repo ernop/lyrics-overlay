@@ -11,6 +11,7 @@
 import {SCALES, pitchClassNames} from '/shared/scales.js';
 import {TICKS_PER_QUARTER, isLeadSheetError, parseChordSymbol} from '/shared/lead-sheet.js';
 import {buildLeadSheet, sampleLeadSheetForPreview, splitTicks, timeAfter, writtenTicks} from '/shared/lead-sheet-engraver.js';
+import {outsideRangeParts, rangeNoticesToShow, voiceRangeOf} from '/shared/voice-range.js';
 import {CHORD_OVERRIDE_KEY, isProducerError} from '/shared/lead-sheet-producer.js';
 import {
     MIDDLE_STAFF_STEP, STAFF_BOTTOM_STEP, STAFF_TOP_STEP,
@@ -168,6 +169,45 @@ function drawSvgRest(g, item, x, yForStep, sp) {
     }
     if (item.dots > 0)
         g.append(svgEl('circle', {cx: x + sp * 0.72, cy: yForStep(35), r: Math.max(1.4, sp * 0.17), fill: '#000000'}));
+}
+
+function midiToHz(midi) {
+    return 440 * Math.pow(2, (midi - 69) / 12);
+}
+
+/**
+ * One piano-like note on `ctx`: Play MIDI's voices, and the settings page's
+ * "Hear" buttons. Returns the oscillators, for stopping it early.
+ */
+export function schedulePianoVoice(ctx, midi, when, duration, gainPeak, bright = true) {
+    const osc1 = ctx.createOscillator();
+    const osc2 = ctx.createOscillator();
+    const gain = ctx.createGain();
+    const freq = midiToHz(midi);
+    osc1.type = bright ? 'triangle' : 'sine';
+    osc2.type = 'sine';
+    osc1.frequency.setValueAtTime(freq, when);
+    osc2.frequency.setValueAtTime(freq * 2, when);
+    const subGain = ctx.createGain();
+    subGain.gain.setValueAtTime(bright ? 0.22 : 0.12, when);
+
+    const dur = Math.max(0.02, duration);
+    const attackEnd = when + Math.min(0.012, dur * 0.3);
+    const decayEnd = when + Math.max(Math.min(dur * 0.65, 0.35), Math.min(0.012, dur * 0.3) + 0.005);
+    gain.gain.setValueAtTime(0.0001, when);
+    gain.gain.linearRampToValueAtTime(gainPeak, attackEnd);
+    gain.gain.exponentialRampToValueAtTime(Math.max(0.0008, gainPeak * 0.45), decayEnd);
+    gain.gain.exponentialRampToValueAtTime(0.0001, when + dur + 0.08);
+
+    osc1.connect(gain);
+    osc2.connect(subGain);
+    subGain.connect(gain);
+    gain.connect(ctx.destination);
+    osc1.start(when);
+    osc2.start(when);
+    osc1.stop(when + dur + 0.1);
+    osc2.stop(when + dur + 0.1);
+    return [osc1, osc2];
 }
 
 function renderSystemSvg(leadSheet, sys, {
@@ -1126,41 +1166,6 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
     let midiBeatIdx = 0;
     let midiActiveNodes = [];
 
-    function midiToHz(midi) {
-        return 440 * Math.pow(2, (midi - 69) / 12);
-    }
-
-    function schedulePianoVoice(ctx, midi, when, duration, gainPeak, bright = true) {
-        const osc1 = ctx.createOscillator();
-        const osc2 = ctx.createOscillator();
-        const gain = ctx.createGain();
-        const freq = midiToHz(midi);
-        osc1.type = bright ? 'triangle' : 'sine';
-        osc2.type = 'sine';
-        osc1.frequency.setValueAtTime(freq, when);
-        osc2.frequency.setValueAtTime(freq * 2, when);
-        const subGain = ctx.createGain();
-        subGain.gain.setValueAtTime(bright ? 0.22 : 0.12, when);
-
-        const dur = Math.max(0.02, duration);
-        const attackEnd = when + Math.min(0.012, dur * 0.3);
-        const decayEnd = when + Math.max(Math.min(dur * 0.65, 0.35), Math.min(0.012, dur * 0.3) + 0.005);
-        gain.gain.setValueAtTime(0.0001, when);
-        gain.gain.linearRampToValueAtTime(gainPeak, attackEnd);
-        gain.gain.exponentialRampToValueAtTime(Math.max(0.0008, gainPeak * 0.45), decayEnd);
-        gain.gain.exponentialRampToValueAtTime(0.0001, when + dur + 0.08);
-
-        osc1.connect(gain);
-        osc2.connect(subGain);
-        subGain.connect(gain);
-        gain.connect(ctx.destination);
-        osc1.start(when);
-        osc2.start(when);
-        osc1.stop(when + dur + 0.1);
-        osc2.stop(when + dur + 0.1);
-        midiActiveNodes.push(osc1, osc2);
-    }
-
     function scheduleClickVoice(ctx, when, downbeat) {
         const osc = ctx.createOscillator();
         const gain = ctx.createGain();
@@ -1276,7 +1281,7 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
                 });
                 if (!span)
                     continue;
-                schedulePianoVoice(audioCtx, n.midi, span.when, span.duration, 0.22, true);
+                midiActiveNodes.push(...schedulePianoVoice(audioCtx, n.midi, span.when, span.duration, 0.22, true));
             }
             while (midiHarmonyIdx < midiPlan.harmony.length && midiPlan.harmony[midiHarmonyIdx].start <= horizon) {
                 const n = midiPlan.harmony[midiHarmonyIdx++];
@@ -1290,7 +1295,7 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
                 });
                 if (!span)
                     continue;
-                schedulePianoVoice(audioCtx, n.midi, span.when, span.duration, 0.18, true);
+                midiActiveNodes.push(...schedulePianoVoice(audioCtx, n.midi, span.when, span.duration, 0.18, true));
             }
             while (midiChordIdx < midiPlan.chords.length && midiPlan.chords[midiChordIdx].start <= horizon) {
                 const ch = midiPlan.chords[midiChordIdx++];
@@ -1306,7 +1311,7 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
                     continue;
                 const perNote = 0.14 / Math.max(2, ch.midis.length);
                 for (const m of ch.midis)
-                    schedulePianoVoice(audioCtx, m, span.when, span.duration, perNote, false);
+                    midiActiveNodes.push(...schedulePianoVoice(audioCtx, m, span.when, span.duration, perNote, false));
             }
             while (midiBeatIdx < midiPlan.beats.length && midiPlan.beats[midiBeatIdx].time <= horizon) {
                 const b = midiPlan.beats[midiBeatIdx++];
@@ -1921,6 +1926,30 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
         }
     }
 
+    // The settings page's "Your voice" section, where the singer's range is set.
+    function showVoiceSection() {
+        close();
+        document.getElementById('voice')?.scrollIntoView({behavior: 'smooth', block: 'start'});
+    }
+
+    /**
+     * The one-time lines saying what the singer's range changed on this
+     * song's sheet: a kind of notice shows on the first song it applies to
+     * (recorded in its voice-range-notice-* setting) and never on another.
+     */
+    function rangeNoticeLines(videoId, vals) {
+        if (!videoId || !leadSheet)
+            return [];
+        return rangeNoticesToShow(leadSheet, videoId, key => vals[key]).map(notice => {
+            if (notice.record && open) {
+                set?.(notice.key, videoId);
+                trackEvent?.('lead_sheet.range_notice', {target: videoId, meta: {kind: notice.kind}});
+            }
+            const change = el('button', {type: 'button', class: 'link-button', onClick: showVoiceSection}, 'change');
+            return el('div', {class: 'ls-paper-notice', role: 'status'}, `${notice.text} \u00b7 `, change);
+        });
+    }
+
     function rebuildAndRender() {
         const vals = model.values ?? {};
         drawnValues = JSON.stringify(vals);
@@ -1932,6 +1961,7 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
             : clamp(Math.floor((svgW - 80) / 165), 1, 12);
         const scaleSnap = vals['score-scale-snap'] ?? 'soft';
         const harmony = vals['score-harmony'] ?? 'off';
+        const voiceRange = voiceRangeOf(vals);
         const voiceMode = vals['score-voices'] ?? 'both';
         // Bottom mode replaces overlapping main-voice notes with voice 2, so
         // entering it enables voice 2 in Play MIDI rather than playing gaps.
@@ -1954,6 +1984,7 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
                     lyricLines: payload.lyricsLines ?? [],
                     scaleSnap,
                     harmony,
+                    voiceRange,
                     voiceMode,
                     barsPerSystem,
                     showChords,
@@ -1969,7 +2000,7 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
             titleEl.textContent = payload.title || payload.videoId || 'Piano Lead Sheet';
         } else {
             isSample = true;
-            leadSheet = sampleLeadSheetForPreview({scaleSnap, harmony, barsPerSystem});
+            leadSheet = sampleLeadSheetForPreview({scaleSnap, harmony, voiceRange, barsPerSystem});
             titleEl.textContent = payload?.active
                 ? (payload.title || 'Piano Lead Sheet')
                 : 'Piano Lead Sheet (Sample Preview)';
@@ -1985,14 +2016,18 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
             if (vals['score-header-bars'] !== false) parts.push(`${leadSheet.totalBars} bars`);
             parts.push(`${leadSheet.noteCount} notes`);
             if (leadSheet.chordCount) parts.push(`${leadSheet.chordCount} chords`);
+            parts.push(...outsideRangeParts(leadSheet.voiceRange));
             if (payload?.score?.quality === 'high') parts.push('HQ');
             if (leadSheet.edited) parts.push('Edited');
             metaEl.textContent = parts.join(' \u00b7 ');
 
             paperHeader.hidden = !showHeader;
             paperHeader.replaceChildren(
-                vals['score-header-title'] !== false ? el('div', {class: 'ls-paper-title'}, titleEl.textContent) : el('div'),
-                el('div', {class: 'ls-paper-meta'}, parts.join(' \u00b7 ')),
+                el('div', {class: 'ls-paper-head-row'},
+                    vals['score-header-title'] !== false ? el('div', {class: 'ls-paper-title'}, titleEl.textContent) : el('div'),
+                    el('div', {class: 'ls-paper-meta'}, parts.join(' \u00b7 ')),
+                ),
+                ...rangeNoticeLines(isSample ? null : payload?.videoId ?? null, vals),
             );
         }
 
@@ -2033,6 +2068,9 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
                 el('span', {}, `No harmony part ${harmony} this melody: ${leadSheet.harmonyError}.`),
                 el('button', {type: 'button', class: 'compact primary', onClick: () => set?.('score-harmony', other)}, `Try ${other}`),
                 el('button', {type: 'button', class: 'compact', onClick: () => set?.('score-harmony', 'off')}, 'Turn harmony off'),
+                leadSheet.harmonyRangeLimited
+                    ? el('button', {type: 'button', class: 'compact', onClick: showVoiceSection}, 'Change your range')
+                    : null,
             ));
             trackEvent?.('lead_sheet.harmony_error', {target: payload?.videoId ?? undefined, meta: {error: leadSheet.harmonyError.slice(0, 200)}});
         }

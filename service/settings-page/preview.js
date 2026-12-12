@@ -16,6 +16,7 @@ import {
 import {labeledLines, noteLines} from '/shared/pitch-layout.js';
 import {keyName, noteLabel, pitchClassNames, scalePitchClasses} from '/shared/scales.js';
 import {sampleLeadSheetForPreview} from '/shared/lead-sheet-engraver.js';
+import {voiceRangeOf} from '/shared/voice-range.js';
 import {
     STAFF_BOTTOM_STEP, STAFF_TOP_STEP, layoutSystemLyrics, planLeadSheetPage,
 } from '/shared/score-layout.js';
@@ -56,6 +57,7 @@ function previewSampleSheet(values, barsPerSystem) {
     return sampleLeadSheetForPreview({
         scaleSnap: values['score-scale-snap'] ?? 'soft',
         harmony: values['score-harmony'] ?? 'off',
+        voiceRange: voiceRangeOf(values),
         barsPerSystem,
     });
 }

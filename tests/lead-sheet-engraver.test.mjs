@@ -104,6 +104,7 @@ test('records and settings the engraver cannot use are refused loudly', () => {
     assert.throws(() => engrave({...record({notes: [[0, 1, 64]]}), version: 1}), error => isProducerError(error));
     assert.throws(() => engrave(record({notes: [[0, 1, 64]]}), {voiceMode: 'middle'}), /voice mode "middle"/u);
     assert.throws(() => engrave(record({notes: [[0, 1, 64]]}), {harmony: 'fifths'}), /harmony "fifths"/u);
+    assert.throws(() => engrave(record({notes: [[0, 1, 64]]}), {voiceRange: {low: 60, high: 64}}), /voice range/u);
     const onlyBlips = record({notes: [[0, 0.1, 64]], chords: [{start: 0, end: 2, root: 0, quality: 'major'}]});
     assert.equal(engrave(onlyBlips), null, 'no sung notes: nothing to draw');
 });

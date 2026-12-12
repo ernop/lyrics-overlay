@@ -301,7 +301,10 @@ The look and the pitch panel's settings live in the shell extension's
 GSettings schema. `service/settings-store.js` compiles that schema from
 this checkout at start, so the service checks exactly the keys its own
 page offers whatever extension version is installed, and adds the checks
-a schema cannot express. A change on the page is a `POST /api/settings`;
+a schema cannot express (`shared/settings-rules.js`, which the Windows
+service's JSON store applies too: colors, monitor indexes, the pitch
+panel's span of at least 6 semitones, the singer's range of at least a
+fifth). A change on the page is a `POST /api/settings`;
 the service writes GSettings, and the shell redraws the line or the panel
 as the key changes. Changes made on the desktop (Ctrl+wheel, drags) go to
 GSettings too, and the page shows them at its next poll (each second).

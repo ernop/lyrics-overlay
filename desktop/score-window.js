@@ -17,6 +17,7 @@ import {
 } from '../shared/overlay-geometry.js';
 import {isLeadSheetError} from '../shared/lead-sheet.js';
 import {buildLeadSheet} from '../shared/lead-sheet-engraver.js';
+import {rangeNoticesToShow, voiceRangeOf} from '../shared/voice-range.js';
 import {isProducerError} from '../shared/lead-sheet-producer.js';
 import {findActiveLeadSheetPosition, planLeadSheetPage} from '../shared/score-layout.js';
 import {
@@ -34,6 +35,10 @@ const MIN_WIN_H = 220;
 const LOOK_KEYS = new Set([
     'score-scale-snap',
     'score-harmony',
+    'voice-range-set',
+    'voice-range-low',
+    'voice-range-high',
+    'voice-range-notice-harmony',
     'score-voices',
     'score-note-names',
     'score-background-opacity',
@@ -64,6 +69,9 @@ const LOOK_KEYS = new Set([
 const REBUILD_KEYS = new Set([
     'score-scale-snap',
     'score-harmony',
+    'voice-range-set',
+    'voice-range-low',
+    'voice-range-high',
     'score-voices',
     'score-bars-per-system',
     'score-scale',
@@ -401,6 +409,18 @@ export class ScoreWindow {
         this._wordsLbl.get_style_context().add_class('score-win-val');
         bar.pack_start(this._wordsLbl, false, false, 4);
 
+        // What happened to the harmony part: why there is none, or (once,
+        // on the first song it applies to) that the singer's range limited it.
+        this._sheetNoticeBtn = new Gtk.Button({label: '', relief: Gtk.ReliefStyle.NONE, no_show_all: true});
+        this._sheetNoticeBtn.get_style_context().add_class('score-tb-btn');
+        this._sheetNoticeBtn.connect('clicked', () => {
+            if (this._leadSheet?.harmonyError)
+                this.toggleConfigPanel();
+            else
+                this._onContextMenu?.();
+        });
+        bar.pack_start(this._sheetNoticeBtn, false, false, 4);
+
         // Hidden on one-voice songs. "Top" shows only the main (black) line.
         this._voiceBtn = new Gtk.Button({label: '2nd voice', no_show_all: true});
         this._voiceBtn.get_style_context().add_class('score-tb-btn');
@@ -490,6 +510,31 @@ export class ScoreWindow {
         this._wordsLbl.set_label(wordsNote);
         this._wordsLbl.set_tooltip_text(words?.state === 'stale' ? `${words.reason}${words.error ? ` Re-timing failed: ${words.error}` : ''}` : null);
         this._wordsLbl.set_visible(Boolean(wordsNote));
+        this._syncSheetNotice();
+    }
+
+    _syncSheetNotice() {
+        const sheet = this._leadSheet;
+        const videoId = this._payload?.videoId ?? null;
+        let text = '';
+        let tooltip = null;
+        if (sheet?.harmonyError) {
+            text = `No harmony part ${this._settings.get_string('score-harmony')} this melody \u00b7 change`;
+            tooltip = `${sheet.harmonyError}. Change Harmony in the sheet options${sheet.harmonyRangeLimited ? ', or your range on the settings page (Your voice)' : ''}.`;
+        } else if (sheet && videoId) {
+            const [notice] = rangeNoticesToShow(sheet, videoId, key => this._settings.get_string(key));
+            if (notice) {
+                if (notice.record && this._win.get_visible()) {
+                    this._settings.set_string(notice.key, videoId);
+                    this._onEvent?.({action: 'score.range_notice', meta: {kind: notice.kind}});
+                }
+                text = `${notice.text} \u00b7 change`;
+                tooltip = 'Your comfortable range is set on the settings page, under Your voice.';
+            }
+        }
+        this._sheetNoticeBtn.set_label(text);
+        this._sheetNoticeBtn.set_tooltip_text(tooltip);
+        this._sheetNoticeBtn.set_visible(Boolean(text));
     }
 
     _releasePinnedBarsIfNeeded(nextScale) {
@@ -651,6 +696,11 @@ export class ScoreWindow {
             lyricLines: this._payload?.lyricsLines ?? [],
             scaleSnap: s.get_string('score-scale-snap'),
             harmony: s.get_string('score-harmony'),
+            voiceRange: voiceRangeOf({
+                'voice-range-set': s.get_boolean('voice-range-set'),
+                'voice-range-low': s.get_int('voice-range-low'),
+                'voice-range-high': s.get_int('voice-range-high'),
+            }),
             voiceMode: s.get_string('score-voices'),
             barsPerSystem: cols,
             showChords,

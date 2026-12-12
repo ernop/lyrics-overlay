@@ -6,28 +6,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import {MIN_GEOMETRY_HEIGHT, MIN_GEOMETRY_WIDTH, clampGeometry} from '../../shared/overlay-geometry.js';
+import {VALUE_CHECKS, crossKeyProblem} from '../../shared/settings-rules.js';
 
 const BOX_KEYS = ['cx', 'cy', 'width', 'height'];
-const HEX_COLOR = /^#[0-9a-f]{6}$/iu;
-const MIN_FIXED_SPAN = 6;
 const BOX_TYPE = 'a{sd}';
-
-const optionalHex = value => value === '' || HEX_COLOR.test(value) || 'empty or a color written #rrggbb';
-
-const VALUE_CHECKS = {
-    'font-family': value => (value.length <= 200 && !/[\u0000-\u001f]/u.test(value)) || 'a font family name of at most 200 characters',
-    'text-custom-color': optionalHex,
-    'text-border-1-color': optionalHex,
-    'text-border-2-color': optionalHex,
-    'text-border-3-color': optionalHex,
-    'text-border-4-color': optionalHex,
-    'text-backdrop-color': value => HEX_COLOR.test(value) || 'a color written #rrggbb',
-    'pitch-line-color': value => HEX_COLOR.test(value) || 'a color written #rrggbb',
-    'pitch-microphone': value => /^[\w.:@+-]{0,200}$/u.test(value) || 'a microphone identifier, or empty for the default',
-    'box-monitor': value => (value >= -1 && value <= 32) || 'a monitor index (-1 for primary, or 0..32)',
-    'pitch-box-monitor': value => (value >= -1 && value <= 32) || 'a monitor index (-1 for primary, or 0..32)',
-    'score-box-monitor': value => (value >= -1 && value <= 32) || 'a monitor index (-1 for primary, or 0..32)',
-};
 
 const SCALAR_TYPES = {
     b: {check: value => typeof value === 'boolean', want: 'true or false'},
@@ -199,8 +181,9 @@ export class WindowsSettingsStore {
             throw new SettingsError('changes must be an object naming at least one setting');
         const validated = Object.entries(changes).map(([name, value]) => [name, this._validate(name, value)]);
         const after = {...this.values(), ...Object.fromEntries(validated)};
-        if (after['pitch-range-top'] - after['pitch-range-bottom'] < MIN_FIXED_SPAN)
-            throw new SettingsError(`the top of the pitch range must be at least ${MIN_FIXED_SPAN} semitones above its bottom`);
+        const problem = crossKeyProblem(after);
+        if (problem)
+            throw new SettingsError(problem);
         const changedNames = [];
         for (const [name, value] of validated) {
             const prev = JSON.stringify(this.get(name));
