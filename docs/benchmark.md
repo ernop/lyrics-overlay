@@ -892,9 +892,9 @@ Today's scores, 58 sections from 40 of 65 recordings:
 | Chord root / and triad / and seventh right | 78 % / 74 % / 64 % |
 | Plain triads written as sevenths | 3 % |
 | Chords a bar, reference / written | 1.11 / 0.91 |
-| Melody F1, all sections | 32 % |
-| Melody F1, 45 sections at least half sung, onsets within 50 / 100 / 200 ms | 40 % / 46 % / 50 % |
-| Downbeat F / key score | 83 % / 75 % |
+| Melody F1, all sections | 32 % (35 % without the merge, below) |
+| Melody F1, 45 sections at least half sung, onsets within 50 / 100 / 200 ms | 40 % / 46 % / 50 % (44 / 51 / 54 %) |
+| Downbeat F / key score | 83 % / 75 % (key 70 %, run-to-run) |
 
 The reference notes of those sung sections (2,308, at 100 ms): hit 43 %,
 another pitch at their onset 25 %, held over by an earlier note 25 %
@@ -930,16 +930,18 @@ could swap two right notes 80 ms apart into two wrong ones: hits were
   29 % of them but raises F1 only 0.6 points at 50 ms and 1.7 at 200 ms:
   GAME's pitch is as good as a separate pitch tracker's on the same
   stem.
-- **Segmentation is the transcriber's largest loss.** On the certain
-  notes it misses 24 % for want of an onset, against 16 % for another
-  pitch. Over all reference notes, a quarter are held over by an earlier
+- **Segmentation is the transcriber's largest loss** (revised below,
+  "Note segmentation": most of it was the extractor's own, after GAME).
+  On the certain notes it misses 24 % for want of an onset, against 16 %
+  for another pitch. Over all reference notes, a quarter are held over by an earlier
   note, and 16 % of GAME's notes split one. Cutting GAME's notes where Whisper heard a word start
   makes it worse (F1 34 % to 38 % at 50 ms for margins of 50 to 150 ms,
   against 40 %): heard words are timed too loosely to cut on.
 
 Answer: the reference itself (a third of the sung notes not as written,
-and one misaligned recording) and GAME's note segmentation lose most of
-the score; timing and GAME's pitch little. Comparing transcribers is
+and one misaligned recording) and the note segmentation lose most of
+the score (the segmentation loss turned out to be mostly the extractor's
+own steps after GAME, next section); timing and GAME's pitch little. Comparing transcribers is
 therefore worth doing only for segmentation, scored on the held-over and
 split counts. Licences, code / weights: GAME MIT / CC BY-NC-SA 4.0
 (release v1.0.0's notes); SOME, its predecessor, the same; ROSVOT MIT /
@@ -948,3 +950,78 @@ VOCANO MIT; basic-pitch Apache-2.0 for both (a general polyphonic model);
 RMVPE (Apache-2.0) and FCPE (MIT) give pitch frames only, so the
 segmentation would be ours. The word aligner MMS_FA's weights are CC
 BY-NC 4.0 too; Beat This! and lv-chordia are MIT, code and weights.
+
+### Note segmentation (2026-12-12)
+
+The question: is another note segmenter better than GAME's on the 45
+sung sections? Candidates ran on the kept lead stems; each was scored as
+the record's notes (`eval/hooktheory.mjs`), on F1 at 50 / 100 / 200 ms
+and the held-over and split shares of the 100 ms breakdown.
+
+**GAME's own notes were never what the sheet got.** GAME's raw notes on
+the lead stem (boundary threshold 0.18, as the extractor runs it) score
+54.6 / 63.0 / 67.2 %, with 11 % of reference notes held over; the
+record's voice 1 scored 39.6 / 46.0 / 49.6 %, with 25 % held over. Two
+steps after GAME lost the difference:
+
+- **A same-pitch merge** in the beat quantizer joined neighbouring notes
+  of the same pitch less than 45 ms apart unless a heard word started
+  within 30 ms of the join. GAME writes a repeated sung note as two
+  touching notes (3,388 of its 3,669 same-pitch neighbours touch), and
+  heard words are rarely that close, so the merge rejoined 3,031 of
+  them. On GAME's raw notes it costs 6.2 points at 50 ms (48.4 %) and
+  more than doubles held-over notes (27 %). It is deleted. Extracting
+  all 44 recordings again without it: sung-section melody F1 39.6 / 46.0
+  / 49.6 % to 43.8 / 50.7 / 54.1 %, held over 25 % to 12 %, split 16 %
+  either way, all sections 32 % to 35 %; chords and downbeats are
+  unchanged. On the certain notes of the alignment check (singer and
+  reference agree, 1,453), GAME's note at the onset has the pitch for
+  71 % (58 % before), another pitch 19 % (16 %), and an earlier note runs
+  over the onset 9 % (24 %).
+- **Voice 1 is the higher of two overlapping voices.** The second-voice
+  step (`_assign_polyphonic_voices`) makes the higher note voice 1, and
+  the sheet's melody is voice 1. Run on GAME's raw lead notes with the
+  extractor's CQT second voice from the kept vocal stems (the backing
+  stem's GAME notes, the other source, were not kept), it finds a
+  second note under 37 % of the lead's notes and puts 3,063 of them
+  (21 %) above the lead, mostly 2 to 5 and 10 to 11 semitones up; the
+  melody falls from 54.6 / 63.0 / 67.2 % to 44.2 / 51.0 / 54.5 %. With
+  voice 1 kept as the lead's notes nothing is lost. All 33 recordings
+  with sung sections came out with two voices. Which line is the melody
+  is the owner's decision (product.md says "voice 1 upper melody"), asked
+  as summon 183; the remaining "another pitch" share above is mostly
+  this.
+
+**GAME stays the segmenter.** On the same raw-note footing:
+
+| Candidate | F1 at 50 / 100 / 200 ms | Held over |
+|-----------|-------------------------|-----------|
+| GAME, threshold 0.18 | 54.6 / 63.0 / 67.2 % | 11 % |
+| GAME, 0.12 / 0.08 / 0.05 | 53.1 / 51.4 / 49.8 % at 50 ms | 10 / 9 / 8 % |
+| GAME cut at basic-pitch's same-pitch onsets | 52.9 / 61.2 / 65.4 % | 10 % |
+| basic-pitch alone | 34.1 / 44.5 / 56.2 % | 12 % |
+| pYIN frames + a simple segmenter | 27.2 / 38.5 / 49.8 % | 18 % |
+
+A lower boundary threshold cuts more notes and loses more to splits than
+it gains in onsets. basic-pitch (Apache-2.0, code and weights; ONNX,
+about 2 s a song on the CPU) holds over fewer notes, but a third of its
+notes split a reference note and it writes nothing at 29 % of the
+reference notes (GAME: 7 %); cutting GAME's notes at its onsets gained 1 to 3 points against
+the merged records, and loses 1.7 against GAME's raw notes. RMVPE and
+FCPE give pitch frames only; pYIN frames with a segmenter of ours
+(runs of 5 frames, notes of 8, median smoothing) score 27 %, and GAME's
+pitch is already as good as pYIN's (above), so a better frame tracker
+would not close the gap: not run. ROSVOT is out until its checkpoint's
+licence is settled.
+
+**GAME is not deterministic.** Two runs on the same stems give the same
+note (start, end and pitch) for 60 % of notes; pooled F1 moves 0.7
+points (54.6 / 53.9 % at 50 ms). Five recordings changed key between
+the two extractions above, all with key margins of 0.04 or less (key
+reads GAME's notes): key score 75 % to 70 %, a run-to-run flip, not the
+merge's (it runs after the key is chosen). A difference under a point
+between two extractions is noise.
+
+Answer: no segmenter tried beats GAME's; the loss was the extractor's.
+The merge is gone (+4.2 points at 50 ms end to end); making voice 1 the
+lead's notes would recover about 10 more, pending summon 183.

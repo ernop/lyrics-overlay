@@ -305,6 +305,23 @@ async function searchWith(ytDlpBody) {
     }
 }
 
+test('a repeated sung note stays two notes: same-pitch notes that touch are not joined', {skip: needsVenv}, async () => {
+    const program = `
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("gs", sys.argv[1])
+gs = importlib.util.module_from_spec(spec); spec.loader.exec_module(gs)
+beats = [k * 0.5 for k in range(16)]
+notes = [
+    {"start": 1.0, "end": 1.5, "pitch": 64.0, "voice": 1},
+    {"start": 1.5, "end": 2.0, "pitch": 64.0, "voice": 1},
+    {"start": 2.03, "end": 2.5, "pitch": 64.1, "voice": 1},
+]
+print(json.dumps([[n["start"], n["end"]] for n in gs._quantize_notes_to_beats(notes, beats, beats[::4], 120.0, [4, 4])]))
+`;
+    const {stdout} = await execFileAsync(venvPython, ['-c', program, scriptPath], {timeout: 60_000});
+    assert.deepEqual(JSON.parse(stdout), [[1, 1.5], [1.5, 2], [2.03, 2.5]]);
+});
+
 test('the extractor searches YouTube signed out and answers each upload\'s id, title, channel and length', async () => {
     const {answer, argv} = await searchWith(`
 json.dump(sys.argv[1:], open("argv.json", "w"))

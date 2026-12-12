@@ -2112,7 +2112,6 @@ def _quantize_notes_to_beats(
     downbeats: list[float],
     bpm: float,
     meter: list[int],
-    words: list[dict],
 ) -> list[dict]:
     if not notes:
         return []
@@ -2166,40 +2165,12 @@ def _quantize_notes_to_beats(
     use_triplet = total_w > 0 and (triplet_err * 1.15 < straight_err)
     grid_step = (1.0 / 3.0) if use_triplet else 0.25
 
-    word_starts = [w["start"] for w in words]
-
-    def _has_word_boundary_between(t1: float, t2: float) -> bool:
-        for ws in word_starts:
-            if t1 - 0.03 < ws < t2 + 0.03:
-                return True
-        return False
-
-    # Merge tiny accidental same-pitch splits (< 45 ms gap with no new word onset)
-    # strictly within the same voice so harmonizing voice 1 / voice 2 lines stay distinct.
-    merged: list[dict] = []
-    last_by_voice: dict[int, dict] = {}
-    for n in notes:
-        v = int(n.get("voice", 1) or 1)
-        prev = last_by_voice.get(v)
-        if (
-            prev is not None
-            and abs(round(n["pitch"]) - round(prev["pitch"])) == 0
-            and (n["start"] - prev["end"]) < 0.045
-            and not _has_word_boundary_between(prev["end"], n["start"])
-        ):
-            d1 = prev["end"] - prev["start"]
-            d2 = n["end"] - n["start"]
-            prev["pitch"] = (prev["pitch"] * d1 + n["pitch"] * d2) / max(1e-5, d1 + d2)
-            prev["end"] = n["end"]
-        else:
-            item = dict(n)
-            item["voice"] = v
-            merged.append(item)
-            last_by_voice[v] = item
-
-    has_multi_voice = any(int(n.get("voice", 1) or 1) >= 2 for n in merged)
+    # Same-pitch notes that touch stay apart: GAME writes a repeated sung
+    # note that way, and joining them cost 6 points of melody F1
+    # (docs/benchmark.md, "Melody: where the notes go").
+    has_multi_voice = any(int(n.get("voice", 1) or 1) >= 2 for n in notes)
     quantized: list[dict] = []
-    for idx, n in enumerate(merged, start=1):
+    for idx, n in enumerate(notes, start=1):
         b_start_raw = _time_to_beat(n["start"])
         b_end_raw = _time_to_beat(n["end"])
         b_start = round(b_start_raw / grid_step) * grid_step
@@ -2378,7 +2349,7 @@ def _analyze_audio(
         for n in raw_notes:
             n["pitch"] -= tuning_semi
         key = _detect_song_key(mix_wav, env, raw_notes, tuning_semi)
-        notes = _quantize_notes_to_beats(raw_notes, beats, downbeats, bpm, meter, words)
+        notes = _quantize_notes_to_beats(raw_notes, beats, downbeats, bpm, meter)
         median_midi = _weighted_median_midi(notes)
         timings["quantize"] = round(time.monotonic() - ts, 2)
 
