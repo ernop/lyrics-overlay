@@ -358,7 +358,7 @@ test('a recording without singing is stored as skipped with its reason, and is n
         scoreEnabled: true,
         generateScore: () => {
             calls++;
-            return {promise: Promise.resolve({ok: false, skip: true, error: 'No singing found in this recording'}), cancel: () => {}};
+            return {promise: Promise.resolve({ok: false, skip: true, code: 'no-singing', error: 'No singing found in this recording'}), cancel: () => {}};
         },
     });
     h.report(10.5, true);
@@ -368,8 +368,10 @@ test('a recording without singing is stored as skipped with its reason, and is n
     assert.equal(calls, 1);
     assert.equal(h.saved.scores.get('grace001').status, 'skipped');
     assert.equal(h.saved.scores.get('grace001').error, 'No singing found in this recording');
+    assert.equal(h.saved.scores.get('grace001').code, 'no-singing', 'the reason\'s code is kept');
     assert.equal(h.core.state().score.status, 'skipped');
     assert.equal(h.core.state().score.message, 'No singing found in this recording');
+    assert.equal(h.core.state().score.code, 'no-singing');
 
     // A day later, played again: not tried again; asked for, it runs.
     h.advance(24 * 3600_000);

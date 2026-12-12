@@ -413,7 +413,8 @@ export function scoreSectionChords(ref, estChords) {
 export function scoreHooktheoryCase(sectionsFile, analysis, chords = null) {
     const gap = Math.abs(Number(analysis.duration) - sectionsFile.duration);
     if (!(gap <= DURATION_TOLERANCE_SECONDS))
-        return {excluded: `recording is ${Number(analysis.duration).toFixed(1)} s, the annotation's ${sectionsFile.duration.toFixed(1)} s`};
+        return {excluded: {kind: 'recording length differs from the annotation',
+            reason: `recording is ${Number(analysis.duration).toFixed(1)} s, the annotation's ${sectionsFile.duration.toFixed(1)} s`}};
     const est = analysisView(analysis);
     if (chords)
         est.chords = chords;
@@ -447,12 +448,14 @@ export function scoreCorpus(dir, {chordsFile = null} = {}) {
         const caseDir = path.join(dir, name);
         const sectionsFile = readJson(path.join(caseDir, 'sections.json'));
         const sectionCount = sectionsFile.sections.length;
-        if (fs.existsSync(path.join(caseDir, 'extract-error.json')))
-            return {case: name, sectionCount, excluded: `extraction failed: ${readJson(path.join(caseDir, 'extract-error.json')).error}`};
+        if (fs.existsSync(path.join(caseDir, 'extract-error.json'))) {
+            const failure = readJson(path.join(caseDir, 'extract-error.json'));
+            return {case: name, sectionCount, excluded: {kind: extractionFailureKind(failure.code), reason: `extraction failed: ${failure.error}`}};
+        }
         if (!fs.existsSync(path.join(caseDir, 'analysis.json')))
-            return {case: name, sectionCount, excluded: 'not extracted yet'};
+            return {case: name, sectionCount, excluded: {kind: 'not extracted yet', reason: 'not extracted yet'}};
         if (chordsFile && !fs.existsSync(path.join(caseDir, chordsFile)))
-            return {case: name, sectionCount, excluded: `no ${chordsFile}`};
+            return {case: name, sectionCount, excluded: {kind: `no ${chordsFile}`, reason: `no ${chordsFile}`}};
         const chords = chordsFile ? chordsFromLabels(readJson(path.join(caseDir, chordsFile))) : null;
         return {case: name, sectionCount, ...scoreHooktheoryCase(sectionsFile, readJson(path.join(caseDir, 'analysis.json')), chords)};
     });
@@ -475,7 +478,7 @@ export function poolScores(rows) {
         recordings: rows.length,
         scoredRecordings: rows.filter(row => row.sections).length,
         sections: sections.length,
-        excluded: rows.filter(row => row.excluded).map(row => ({case: row.case, sections: row.sectionCount, reason: row.excluded})),
+        excluded: rows.filter(row => row.excluded).map(row => ({case: row.case, sections: row.sectionCount, ...row.excluded})),
         chords: {
             root: share(time.rootHit, time.root),
             majmin: share(time.triadHit, time.triad),
@@ -502,26 +505,25 @@ export function poolScores(rows) {
 
 const pct = value => (value === null ? '-' : `${Math.round(value * 100)} %`);
 
-/** Why a case was left out, in a few words: the full reasons are in --json. */
-export function exclusionKind(reason) {
-    if (reason.startsWith('recording is '))
-        return 'recording length differs from the annotation';
-    if (reason.includes('audio download failed'))
-        return 'video unavailable';
-    if (reason.endsWith('No singing found in this recording'))
-        return 'no singing';
-    if (reason === 'not extracted yet')
-        return reason;
-    return 'extraction failed';
+/**
+ * A failed extraction's kind, in a few words, from the code its
+ * extract-error.json kept (eval/extract-corpus.mjs); one without a code
+ * failed for another reason. The full reasons are in --json.
+ */
+export function extractionFailureKind(code) {
+    if (code === null || code === undefined)
+        return 'extraction failed';
+    const kind = {'video-unavailable': 'video unavailable', 'no-singing': 'no singing'}[code];
+    if (!kind)
+        fail(`extract-error.json has an extractor code this scorer does not know: ${code}`);
+    return kind;
 }
 
 export function summarize(pooled) {
     const c = pooled.chords;
     const kinds = new Map();
-    for (const e of pooled.excluded) {
-        const kind = exclusionKind(e.reason);
-        kinds.set(kind, [...(kinds.get(kind) ?? []), e.case]);
-    }
+    for (const e of pooled.excluded)
+        kinds.set(e.kind, [...(kinds.get(e.kind) ?? []), e.case]);
     return [
         `${pooled.sections} sections from ${pooled.scoredRecordings} of ${pooled.recordings} recordings`,
         ...[...kinds].map(([kind, cases]) => `  left out, ${kind}: ${cases.length} (${cases.join(', ')})`),

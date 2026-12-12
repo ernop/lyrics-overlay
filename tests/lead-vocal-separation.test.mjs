@@ -32,7 +32,8 @@ class Separator:
     def separate(self, path, custom_output_names=None):
         if custom_output_names is not None:
             written = []
-            t = np.arange(16000) / 16000
+            # Pass 1 writes 10 s: the singing check needs 8 s of voice.
+            t = np.arange(10 * 16000) / 16000
             for stem, out_name in custom_output_names.items():
                 if stem == "Instrumental" and "noinstrumental" in failing:
                     continue

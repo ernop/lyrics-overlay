@@ -6,8 +6,8 @@ import test from 'node:test';
 
 import {ExtractorFailure, caseInput, extractAll, keepStemsOption, pruneStems} from '../eval/extract-corpus.mjs';
 import {
-    MAX_SECTIONS_PER_RECORDING, beatClock, chordClass, chordsFromLabels, eligibleSection, exclusionKind, parseHarteLabel, poolScores, sampleSections,
-    scoreHooktheoryCase, scoreSectionChords, scoreSectionMelody, sectionView,
+    MAX_SECTIONS_PER_RECORDING, beatClock, chordClass, chordsFromLabels, eligibleSection, extractionFailureKind, parseHarteLabel, poolScores, sampleSections,
+    scoreCorpus, scoreHooktheoryCase, scoreSectionChords, scoreSectionMelody, sectionView,
 } from '../eval/hooktheory.mjs';
 import {CHORD_QUALITIES} from '../shared/lead-sheet.js';
 
@@ -188,9 +188,10 @@ test('a case whose recording length differs from the annotation is left out, oth
         chords: [[at(0), at(4), 0, 'major'], [at(4), at(8), 9, 'major']],
         notes: [[at(0), 64], [at(2), 67], [at(4), 72], [at(6), 69]],
     });
-    assert.match(scoreHooktheoryCase(sectionsFile, {...est, duration: 202}).excluded, /202\.0 s, the annotation's 200\.0 s/u);
+    assert.deepEqual(scoreHooktheoryCase(sectionsFile, {...est, duration: 202}).excluded,
+        {kind: 'recording length differs from the annotation', reason: 'recording is 202.0 s, the annotation\'s 200.0 s'});
     const scored = scoreHooktheoryCase(sectionsFile, est);
-    const pooled = poolScores([{case: 'ht-001', sectionCount: 1, ...scored}, {case: 'ht-002', sectionCount: 2, excluded: 'not extracted yet'}]);
+    const pooled = poolScores([{case: 'ht-001', sectionCount: 1, ...scored}, {case: 'ht-002', sectionCount: 2, excluded: {kind: 'not extracted yet', reason: 'not extracted yet'}}]);
     assert.equal(pooled.sections, 1);
     assert.equal(pooled.chords.root, 1);
     assert.equal(pooled.chords.majmin, 0.5, 'Am7 heard as A major');
@@ -200,11 +201,30 @@ test('a case whose recording length differs from the annotation is left out, oth
     assert.equal(pooled.sungSections, 1);
     assert.equal(pooled.downbeatF, 1);
     assert.equal(pooled.key, 1);
-    assert.deepEqual(pooled.excluded, [{case: 'ht-002', sections: 2, reason: 'not extracted yet'}]);
-    assert.equal(exclusionKind('recording is 202.0 s, the annotation\'s 200.0 s'), 'recording length differs from the annotation');
-    assert.equal(exclusionKind('extraction failed: x: extractor failed: audio download failed: ERROR: [youtube] x: Private video'), 'video unavailable');
-    assert.equal(exclusionKind('extraction failed: x: extractor failed: No singing found in this recording'), 'no singing');
-    assert.equal(exclusionKind('extraction failed: x: extractor failed: lead-vocal separation failed'), 'extraction failed');
+    assert.deepEqual(pooled.excluded, [{case: 'ht-002', sections: 2, kind: 'not extracted yet', reason: 'not extracted yet'}]);
+    // A failed extraction's kind comes from its code, whatever its wording.
+    assert.equal(extractionFailureKind('video-unavailable'), 'video unavailable');
+    assert.equal(extractionFailureKind('no-singing'), 'no singing');
+    assert.equal(extractionFailureKind(null), 'extraction failed');
+    assert.throws(() => extractionFailureKind('rate-limited'), /does not know: rate-limited/u);
+});
+
+test('a corpus case left out by a failed extraction is labelled by its saved code, not its wording', t => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'eval-score-corpus-'));
+    t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+    const failures = {
+        a: {error: 'x: extractor failed: the recording is an instrumental', code: 'no-singing'},
+        b: {error: 'x: extractor failed: out of memory after No singing found in this recording', code: null},
+        c: null,
+    };
+    for (const [name, failure] of Object.entries(failures)) {
+        fs.mkdirSync(path.join(dir, name));
+        fs.writeFileSync(path.join(dir, name, 'sections.json'), JSON.stringify({duration: 200, sections: [{}]}));
+        if (failure)
+            fs.writeFileSync(path.join(dir, name, 'extract-error.json'), JSON.stringify(failure));
+    }
+    assert.deepEqual(poolScores(scoreCorpus(dir)).excluded.map(e => [e.case, e.kind]),
+        [['a', 'no singing'], ['b', 'extraction failed'], ['c', 'not extracted yet']]);
 });
 
 function corpus(t, names) {

@@ -2057,7 +2057,7 @@ export class LyricsCore {
                 this._refresh();
                 return;
             }
-            const record = {version: SCORE_VERSION, videoId, status, at: now, error};
+            const record = {version: SCORE_VERSION, videoId, status, at: now, error, ...(result?.code ? {code: result.code} : {})};
             this._scores.set(videoId, record);
             store.saveScore?.(record);
             log(`score ${videoId}: ${status} (${error}), ${elapsedMs} ms`);
@@ -2589,6 +2589,7 @@ export class LyricsCore {
             quality: existing.quality ?? 'standard',
             stage: null,
             message: existing.error ?? '',
+            ...(existing.code ? {code: existing.code} : {}),
             bpm: existing.bpm ?? null,
             meter: existing.meter ?? null,
             key: existing.edits?.keyOverride ?? existing.key ?? null,

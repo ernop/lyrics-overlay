@@ -173,50 +173,63 @@ sys.exit(gs.main())
 const venvPython = path.join(root, '.venv-score', 'bin', 'python');
 const needsVenv = fs.existsSync(venvPython) ? false : 'needs the optional .venv-score (scripts/install-score.sh)';
 
-test('singing is a vocal stem within 20 dB of the instrumental; bleed and silence are not', {skip: needsVenv}, async () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'score-singing-test-'));
-    try {
-        const sr = SAMPLE_RATE;
-        const tone = (seconds, amplitude, hz, from = 0, to = seconds) => Float32Array.from({length: seconds * sr},
-            (_, i) => (i >= from * sr && i < to * sr ? amplitude * Math.sin(2 * Math.PI * hz * i / sr) : 0));
-        const write = (name, samples) => {
-            const file = path.join(tmp, name);
-            fs.writeFileSync(file, encodeWav(samples));
-            return file;
-        };
-        const band = write('band.wav', tone(20, 0.3, 110));
-        const cases = {
-            sung: [write('sung.wav', tone(20, 0.2, 440)), true],
-            // Singing in one verse of four is still singing.
-            oneVerse: [write('verse.wav', tone(20, 0.2, 440, 5, 10)), true],
-            // 37 dB under the band, as bleed measured in a real instrumental.
-            bleed: [write('bleed.wav', tone(20, 0.3 * 0.014, 440)), false],
-            silent: [write('silent.wav', tone(20, 0, 440)), false],
-        };
-        const results = await Promise.all(Object.entries(cases).map(async ([name, [vocals, expected]]) => {
-            const program = `
-import importlib.util, sys
+// docs/benchmark.md, "No singing": windows above -50 dBFS and within 20 dB
+// of the band in the same window, 8 s of them in all.
+test('singing is 8 s of vocal stem near the band, wherever it is; bleed, bursts and noise are not', {skip: needsVenv}, async () => {
+    const program = `
+import importlib.util, json, sys, tempfile, os
+import numpy as np, soundfile as sf
 spec = importlib.util.spec_from_file_location("gs", sys.argv[1])
 gs = importlib.util.module_from_spec(spec); spec.loader.exec_module(gs)
-print(gs._has_singing(sys.argv[2], sys.argv[3]))
+sr = 22050
+def tone(seconds, amp, hz, start=0.0, stop=None, stereo_phase=1.0):
+    t = np.arange(int(seconds * sr)) / sr
+    x = amp * np.sin(2 * np.pi * hz * t)
+    x[(t < start) | (t >= (seconds if stop is None else stop))] = 0
+    return np.stack([x, stereo_phase * x], axis=1).astype(np.float32)
+band = tone(300, 0.3, 110)
+# A sparse band: two loud hits in five minutes, silence between.
+hits = tone(300, 0.9, 110, 100, 101) + tone(300, 0.9, 110, 200, 201)
+quiet = tone(300, 0, 110)
+cases = {
+    "sung throughout": (tone(300, 0.2, 440), band),
+    "10 s of singing in 5 min": (tone(300, 0.2, 440, 140, 150), band),
+    "6 s of an instrument's bursts": (tone(300, 0.2, 440, 140, 146), band),
+    "bleed 37 dB under the band": (tone(300, 0.3 * 0.014, 440), band),
+    "silent vocal stem": (quiet, band),
+    "a cappella": (tone(300, 0.2, 440), quiet),
+    "noise over a silent band": (tone(300, 0.002, 440), quiet),
+    "voice in opposite phase": (tone(300, 0.2, 440, stereo_phase=-1.0), band),
+    "singing over a sparse band": (tone(300, 0.05, 440), hits),
+}
+out = {}
+with tempfile.TemporaryDirectory() as tmp:
+    def files(voc, inst):
+        v, i = os.path.join(tmp, "v.wav"), os.path.join(tmp, "i.wav")
+        sf.write(v, voc, sr); sf.write(i, inst, sr)
+        return v, i
+    for name, (voc, inst) in cases.items():
+        out[name] = gs._has_singing(*files(voc, inst))
+    try:
+        gs._has_singing(*files(tone(300, 0.2, 440), tone(200, 0.3, 110)))
+        out["different lengths"] = "answered"
+    except RuntimeError as exc:
+        out["different lengths"] = str(exc)
+print(json.dumps(out))
 `;
-            const {stdout} = await execFileAsync(venvPython, ['-c', program, scriptPath, vocals, band], {timeout: 30_000});
-            return [name, stdout.trim() === 'True', expected];
-        }));
-        for (const [name, got, expected] of results)
-            assert.equal(got, expected, name);
-        // A cappella: no band at all, the voice alone is singing.
-        const quiet = write('quiet.wav', tone(20, 0, 110));
-        const {stdout} = await execFileAsync(venvPython, ['-c', `
-import importlib.util, sys
-spec = importlib.util.spec_from_file_location("gs", sys.argv[1])
-gs = importlib.util.module_from_spec(spec); spec.loader.exec_module(gs)
-print(gs._has_singing(sys.argv[2], sys.argv[3]))
-`, scriptPath, cases.sung[0], quiet], {timeout: 30_000});
-        assert.equal(stdout.trim(), 'True', 'a cappella');
-    } finally {
-        fs.rmSync(tmp, {recursive: true, force: true});
-    }
+    const {stdout} = await execFileAsync(venvPython, ['-c', program, scriptPath], {timeout: 60_000});
+    assert.deepEqual(JSON.parse(stdout), {
+        'sung throughout': true,
+        '10 s of singing in 5 min': true,
+        '6 s of an instrument\'s bursts': false,
+        'bleed 37 dB under the band': false,
+        'silent vocal stem': false,
+        'a cappella': true,
+        'noise over a silent band': false,
+        'voice in opposite phase': true,
+        'singing over a sparse band': true,
+        'different lengths': 'vocal separation pass 1 wrote stems of different lengths (300.0 s and 200.0 s)',
+    });
 });
 
 // A stand-in yt-dlp that answers a search as YouTube's flat search does.

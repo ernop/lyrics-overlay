@@ -796,23 +796,30 @@ replacing the chroma templates.
 
 ### No singing (2026-12-12)
 
-Between its two separation passes the extractor checks for singing: the
-vocal stem's loudest 5 % of 1 s windows (every 0.5 s) must be within
-20 dB of the instrumental's median sounding window (`_has_singing`).
-Measured as that loudness in dB against the instrumental's median, on
+Between its two separation passes the extractor checks for singing
+(`_has_singing`): 1 s windows (every 0.5 s, RMS over both channels, so a
+voice in opposite phase on the two is not cancelled) where the vocal
+stem is above -50 dBFS and within 20 dB of the instrumental in the same
+window are sung; a recording needs 8 s of them, anywhere. Measured on
 pass 1's stems (for HookTheory, the vocal stem is the kept mix minus the
 kept instrumental, which matches the extractor's vocal stem to -70 dB):
 
-| Recordings | Singing found | dB |
-|------------|---------------|----|
-| 48 HookTheory recordings | all | -11.9 and louder |
-| 12 stored songs with their stems kept | all | -2.7 and louder |
-| ht-050 (game soundtrack) | no | -69 |
-| ht-057 (instrument melody, no words heard) | no | -33 |
-| a stored song LRCLIB lists as instrumental | no | -37 |
+| Recordings | Singing found | Sung seconds |
+|------------|---------------|--------------|
+| 48 HookTheory recordings | all | 51 and more |
+| 11 stored songs with their stems kept | all | 143 and more |
+| ht-050 (game soundtrack) | no | 0 |
+| ht-057 (instrument melody, no words heard) | no | 6, in bursts of 3 s or less |
+| a stored song LRCLIB lists as instrumental | no | 0 |
 
-The margin is 8 dB on the sung side and 13 dB on the other. The stored
-instrumental's sheet, made before the check, has 204 notes, all bleed.
+The stored instrumental's sheet, made before the check, has 204 notes,
+all bleed. A first version of the check compared the vocal stem's
+loudest 5 % of windows with the instrumental's median window and gave the
+same answers on these recordings, but an audit showed it missing brief
+singing (10 s in a five-minute recording), singing over a sparse band, and
+a voice in opposite phase on the two channels; the per-window rule above
+finds all three (tests/generate-score-device.test.mjs). Stems of
+different lengths stop the run instead of being judged.
 
 On HookTheory, ht-050 and ht-057 are now left out as "no singing": 67
 sections from 45 recordings. The chord scores do not change (extractor

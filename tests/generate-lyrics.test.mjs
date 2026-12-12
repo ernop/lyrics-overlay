@@ -892,6 +892,46 @@ loop.run();
     }
 });
 
+test('the extractor\'s reason code survives the service\'s adapter, and the YouTube search answers through it', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'lyrics-overlay-code-'));
+    try {
+        const standIn = path.join(tmp, 'stand-in.py');
+        fs.writeFileSync(standIn, `#!/usr/bin/env python3
+import json, sys
+if "--search-youtube" in sys.argv:
+    print(json.dumps({"ok": True, "results": [{"videoId": "topicaudio1", "title": "Song", "channel": "Singer - Topic", "duration": 201.0}], "query": sys.argv[-1]}))
+    sys.exit(0)
+print(json.dumps({"ok": False, "skip": True, "code": "no-singing", "error": "No singing found in this recording"}))
+sys.exit(1)
+`, {mode: 0o755});
+        const driver = path.join(tmp, 'code-driver.js');
+        fs.writeFileSync(driver, `
+import GLib from 'gi://GLib';
+import {createScoreGenerator, createYoutubeSearch, validateScoreGeneratorConfig} from ${JSON.stringify(`file://${path.join(root, 'service', 'score-generator.js')}`)};
+const loop = new GLib.MainLoop(null, false);
+const cfg = validateScoreGeneratorConfig({command: [${JSON.stringify(standIn)}]}, 's.json');
+const gen = createScoreGenerator({config: cfg, projectDir: ${JSON.stringify(root)}, runtimeDir: ${JSON.stringify(tmp)}, ytarchiveUrl: null, log: () => {}});
+const search = createYoutubeSearch({config: cfg, projectDir: ${JSON.stringify(root)}, log: () => {}});
+Promise.all([
+    gen({videoId: 'v5', identity: {artist: 'A', title: 'B', durationSeconds: 10}, force: true}).promise,
+    search('Singer Song'),
+]).then(results => {
+    print(JSON.stringify(results));
+    loop.quit();
+});
+loop.run();
+`);
+        const {stdout} = await execFileAsync('gjs', ['-m', driver], {timeout: 10_000});
+        const [skipped, searched] = JSON.parse(stdout);
+        assert.deepEqual(skipped, {ok: false, skip: true, busy: false, error: 'No singing found in this recording', code: 'no-singing'});
+        assert.equal(searched.ok, true);
+        assert.equal(searched.query, 'Singer Song');
+        assert.deepEqual(searched.results.map(r => r.videoId), ['topicaudio1']);
+    } finally {
+        fs.rmSync(tmp, {recursive: true, force: true});
+    }
+});
+
 test('a cancelled score extraction settles only once its process has exited', async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'lyrics-overlay-cancel-'));
     try {

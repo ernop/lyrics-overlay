@@ -366,6 +366,8 @@ function runExtractor({argv, input, inputArg, inputDir, inputName, projectDir, v
                     skip: Boolean(payload.skip),
                     busy: Boolean(payload.busy),
                     error: String(payload.error || `${what} failed`),
+                    // The extractor's reason as a code ("no-singing"), when it gave one.
+                    ...(typeof payload.code === 'string' ? {code: payload.code} : {}),
                 };
             }
             // A result is trusted only from an extractor that finished cleanly.

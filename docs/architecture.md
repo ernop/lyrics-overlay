@@ -643,9 +643,11 @@ Active when `scoreGenerator` is configured in `settings.json` and either
      two-pass FP16 vocal isolation (`model_bs_roformer_ep_317_sdr_12.9755.ckpt`
      -> `mel_band_roformer_karaoke_becruily.ckpt` with `use_autocast=True`,
      `overlap=2` standard or `overlap=4` HQ; between the passes, a vocal
-     stem whose loudest 5 % of 1 s windows is more than 20 dB under the
-     instrumental's median window is bleed, not singing, and the run stops
-     as `no-singing` (`_has_singing`; docs/benchmark.md, "No singing");
+     stem with under 8 s of 1 s windows above -50 dBFS and within 20 dB of
+     the instrumental in the same window is bleed, not singing, and the run
+     stops as `no-singing` (`_has_singing`; docs/benchmark.md, "No
+     singing"); the code is kept through the service into the stored
+     record and `state.score.code`;
      adaptive RMS blend back to full
      vocals where Karaoke over-suppresses quiet verses/duets, peak
      normalization to `-1 dBFS`), beat/downbeat tracking (`Beat This! final0`)
