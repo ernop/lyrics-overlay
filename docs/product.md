@@ -849,7 +849,16 @@ from scratch when they are not.
   phrase without a breath 12 s, 6 notes a second) are confirmed. A user
   sets their comfortable range on a simple page; anything the sheet
   changes or limits because of it is shown once, clearly but quietly.
-  The page's shape was proposed to the owner (summon topic `voice-range`).
+  Agreed shape (owner, 2026-12-11): a "Your voice" section on the
+  settings page with the lowest and highest comfortable note, each
+  picked from E2 to C6 with a button to hear it. With a range set, the
+  singability check reports notes outside it (instead of the 19-semitone
+  rule) and the harmony practice part stays inside it; the first time a
+  sheet is limited or changed by it, one quiet line under the sheet's
+  title says so ("Harmony kept within your range, G2 to D4 · change"),
+  once per kind of change, never again. With no range set nothing is
+  limited and no notice shows. Later: setting it by singing, and a "fit
+  to my range" key change that runs only when pressed.
 - **A song by name uses the recording of matching length (owner,
   2026-12-11).** Asked for a song by name and artist with no video
   playing, the service searches YouTube signed out and takes the upload
