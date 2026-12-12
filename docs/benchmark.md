@@ -808,7 +808,8 @@ Between its two separation passes the extractor checks for singing
 (`_has_singing`): 0.1 s frames (power over both channels, so a voice in
 opposite phase on the two is not cancelled) where the vocal stem is above
 -50 dBFS and within 20 dB of the instrumental over the second around the
-frame are sung; a recording needs 8 s of them, anywhere. Measured on the
+frame (at the recording's two ends, over the part of that second that
+exists) are sung; a recording needs 8 s of them, anywhere. Measured on the
 extractor's own pass-1 stems (HookTheory: the 50 recordings downloaded
 whole, each separated again in the backfill lane; songs and pieces told
 apart by their titles):

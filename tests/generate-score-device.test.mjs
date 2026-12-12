@@ -221,6 +221,14 @@ with tempfile.TemporaryDirectory() as tmp:
     except RuntimeError as exc:
         out["different lengths"] = str(exc)
     out["spans of 10 s in 5 min"] = gs._singing_spans(gs._sung_frames(*files(tone(300, 0.2, 440, 140, 150), band)))
+    # Shorter than a frame, one frame, five frames: no crash, each frame judged.
+    for seconds in (0.05, 0.1, 0.5):
+        sung = gs._sung_frames(*files(tone(seconds, 0.2, 440), tone(seconds, 0.3, 110)))
+        out[f"{seconds} s sung"] = [len(sung), bool(gs._has_singing(sung))]
+    # A steady band and a vocal just under, then just over, a tenth of it:
+    # the frames at the two ends are judged like the rest.
+    out["just under the band, frames sung"] = int(gs._sung_frames(*files(tone(30, 0.3 * 0.09, 440), tone(30, 0.3, 110))).sum())
+    out["just over the band, frames sung"] = int(gs._sung_frames(*files(tone(30, 0.3 * 0.11, 440), tone(30, 0.3, 110))).sum())
 out["spans bridge gaps under 0.5 s"] = gs._singing_spans(np.array([1, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1], dtype=bool))
 print(json.dumps(out))
 `;
@@ -240,6 +248,11 @@ print(json.dumps(out))
         'singing over a sparse band': true,
         'different lengths': 'vocal separation pass 1 wrote stems of different lengths (300.0 s and 200.0 s)',
         'spans of 10 s in 5 min': [[140, 150]],
+        '0.05 s sung': [0, false],
+        '0.1 s sung': [1, false],
+        '0.5 s sung': [5, false],
+        'just under the band, frames sung': 0,
+        'just over the band, frames sung': 300,
         'spans bridge gaps under 0.5 s': [[0, 0.6], [1.2, 1.3]],
     });
 });

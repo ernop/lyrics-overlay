@@ -530,10 +530,19 @@ def _sung_frames(vocals_wav: Path, instrumental_wav: Path):
     def power(samples):
         # Mean power over each frame and all channels: a voice in opposite
         # phase on the two channels counts, where their sum would cancel it.
-        return np.mean(np.square(samples[: frames * frame], dtype=np.float64).reshape(frames, frame, -1), axis=(1, 2))
+        return np.mean(
+            np.square(samples[: frames * frame], dtype=np.float64).reshape(frames, frame, samples.shape[1]), axis=(1, 2)
+        )
 
     voc_rms = np.sqrt(power(voc))
-    bed = np.convolve(power(inst), np.ones(_SINGING_BED_FRAMES) / _SINGING_BED_FRAMES, mode="same")
+    # The instrumental's mean power over the second around each frame, over
+    # the frames that exist: before the start and after the end is not
+    # silence, which would lower the bar for bleed there.
+    total = np.concatenate(([0.0], np.cumsum(power(inst))))
+    index = np.arange(frames)
+    lo = np.maximum(index - _SINGING_BED_FRAMES // 2, 0)
+    hi = np.minimum(index + _SINGING_BED_FRAMES - _SINGING_BED_FRAMES // 2, frames)
+    bed = (total[hi] - total[lo]) / (hi - lo)
     return (voc_rms >= _SINGING_FLOOR) & (voc_rms >= _SINGING_OVER_INSTRUMENTAL * np.sqrt(bed))
 
 
