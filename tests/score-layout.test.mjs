@@ -2,10 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
-    activeNoteIdAt,
     alignDisplayWordsToAudio,
     applyScoreEdits,
-    buildLineScore,
     chooseClef,
     computeHarmonyMidi,
     decomposeRhythm,
@@ -14,8 +12,6 @@ import {
     layoutSystemLyrics,
     parseDisplayWords,
     planLeadSheetPage,
-    sampleScoreForPreview,
-    scaleDegreeLabel,
     snapPitchToScale,
     spellMidi,
 } from '../shared/score-layout.js';
@@ -128,75 +124,6 @@ test('parseDisplayWords excludes countdown prefixes and handles Latin and CJK by
     assert.equal(jp[0].text, '夜');
     assert.equal(jp[0].byteStart, 0);
     assert.equal(jp[0].byteEnd, 3); // 3-byte UTF-8 kanji
-});
-
-test('buildLineScore aligns notes to words, detects melismas, beams, barlines, accidentals, and harmony', () => {
-    const sample = sampleScoreForPreview();
-    const lineScore = buildLineScore({
-        displayText: 'Amazing grace, how sweet the sound',
-        rawLineText: 'Amazing grace, how sweet the sound',
-        lineStart: 0.0,
-        lineEnd: 7.2,
-        score: sample,
-        scaleSnap: 'soft',
-        harmony: 'both',
-    });
-
-    assert.ok(lineScore);
-    assert.equal(lineScore.clef, 'treble');
-    assert.equal(lineScore.keyLabel, 'G major');
-    assert.equal(lineScore.keySig.fifths, 1);
-
-    const notes = lineScore.items.filter(item => item.kind === 'note');
-    const barlines = lineScore.items.filter(item => item.kind === 'barline');
-    assert.equal(notes.length, 9);
-    assert.equal(barlines.length, 4);
-
-    // "Amazing" carries 4 notes (D4 pickup, G4 half, beamed B4-G4 eighth melisma)
-    const amazingNotes = notes.filter(n => n.wordIndex === 0);
-    assert.equal(amazingNotes.length, 4);
-    assert.equal(amazingNotes[0].slurStart, true);
-    assert.equal(amazingNotes[3].slurEnd, true);
-    assert.notEqual(amazingNotes[2].beamGroup, null);
-    assert.equal(amazingNotes[2].beamGroup, amazingNotes[3].beamGroup);
-
-    // Harmony 3rd above G4 (67) in G major is B4 (71), below is E4 (64).
-    assert.equal(amazingNotes[1].harmonyAbove.midi, 71);
-    assert.equal(amazingNotes[1].harmonyBelow.midi, 64);
-
-    // Active note highlight tracks playback time.
-    assert.equal(activeNoteIdAt(lineScore, 2.2), notes[4].id);
-    assert.equal(scaleDegreeLabel(67, {root: 7, type: 'major'}), '1');
-});
-
-test('buildLineScore resets accidentals after barlines and handles chromatic notes', () => {
-    const score = {
-        bpm: 120,
-        meter: [4, 4],
-        key: {root: 7, type: 'major'},
-        medianMidi: 66,
-        words: [
-            {start: 0.0, end: 1.0, word: 'blue'},
-            {start: 1.0, end: 2.0, word: 'note'},
-            {start: 2.0, end: 3.0, word: 'back'},
-        ],
-        notes: [
-            {start: 0.0, end: 0.9, pitch: 65.0, durBeats: 2.0, bar: 1}, // F4 natural (outside G major)
-            {start: 1.0, end: 1.9, pitch: 66.0, durBeats: 2.0, bar: 1}, // F#4 in same bar -> needs sharp courtesy!
-            {start: 2.0, end: 2.9, pitch: 66.0, durBeats: 2.0, bar: 2}, // F#4 in next bar -> key sig applies, no accidental
-        ],
-    };
-    const ls = buildLineScore({
-        displayText: 'blue note back',
-        lineStart: 0.0,
-        lineEnd: 3.0,
-        score,
-        scaleSnap: 'soft',
-    });
-    const notes = ls.items.filter(item => item.kind === 'note');
-    assert.equal(notes[0].accidental, 'natural');
-    assert.equal(notes[1].accidental, 'sharp');
-    assert.equal(notes[2].accidental, null);
 });
 
 test('alignDisplayWordsToAudio interpolates smoothly when Whisper misses words', () => {

@@ -40,7 +40,6 @@ const ANCHORS = new Set(['top', 'center', 'bottom']);
 const BACKDROPS = new Set(['none', 'pill', 'box']);
 const RUBY_SIZE_RATIO = 0.44;
 const MIN_RUBY_FONT_SIZE = 12;
-const MIN_FIT_FONT_SIZE = 14;
 
 const utf8 = new TextEncoder();
 const fromUtf8 = new TextDecoder();
@@ -530,11 +529,7 @@ export function fitLyric(context, text, params) {
         ? buildRubyLayout(context, layout, text, spans, spec, effectiveParams, ring, left, pad, fontMetrics)
         : null;
 
-    const scoreBandHeight = Math.max(0, Math.round(Number(params.scoreBandHeight) || 0));
-    const scoreGap = 6;
-    const scoreInterlinePad = 8;
-
-    // Collect wrapped lines once so multi-line score bands and word anchors align accurately.
+    // Wrapped lines, for the plain layout's first and last baselines.
     const wrappedLines = [];
     {
         const wIter = layout.get_iter();
@@ -557,89 +552,7 @@ export function fitLyric(context, text, params) {
     const lineShifts = rubyLayout
         ? [...rubyLayout.lineShifts]
         : new Array(wrappedLines.length).fill(0);
-    let scoreLayout = null;
     const solidReach = ring.totalReach;
-
-    if (scoreBandHeight > 0 && wrappedLines.length > 0) {
-        for (let i = 1; i < wrappedLines.length; i++) {
-            const extra = i * (scoreBandHeight + scoreGap + scoreInterlinePad);
-            lineShifts[i] += extra;
-            if (rubyLayout) {
-                for (const run of rubyLayout.runs) {
-                    if (run.lineIdx === i)
-                        run.relY += extra;
-                }
-            }
-        }
-
-        const bytes = utf8.encode(text);
-        const wordAnchors = [];
-        for (const word of Array.isArray(params.scoreWords) ? params.scoreWords : []) {
-            const lineIdx = wrappedLines.findIndex(
-                entry => word.byteStart >= entry.startByte && word.byteStart < entry.endByte,
-            );
-            if (lineIdx < 0)
-                continue;
-            const entry = wrappedLines[lineIdx];
-            const endCharByte = word.byteEnd <= entry.endByte
-                ? word.lastCharByte
-                : lastCharByteInRange(bytes, word.byteStart, entry.endByte);
-            const startPos = layout.index_to_pos(word.byteStart);
-            const endPos = layout.index_to_pos(endCharByte);
-            const spanLeft = Math.min(startPos.x, endPos.x) / Pango.SCALE;
-            const spanRight = Math.max(startPos.x + startPos.width, endPos.x + endPos.width) / Pango.SCALE;
-            wordAnchors.push({
-                index: word.index,
-                lineIdx,
-                xLeft: left + spanLeft,
-                xRight: left + spanRight,
-                xCenter: left + (spanLeft + spanRight) / 2,
-                width: Math.max(1, spanRight - spanLeft),
-            });
-        }
-
-        const headerAllowance = Math.max(68, Math.round(scoreBandHeight * 0.95));
-        const bands = [];
-        let minX = rubyLayout ? rubyLayout.bounds.minX : Infinity;
-        let maxX = rubyLayout ? rubyLayout.bounds.maxX : -Infinity;
-        let minY = rubyLayout ? rubyLayout.bounds.minY : Infinity;
-        let maxY = rubyLayout ? rubyLayout.bounds.maxY : -Infinity;
-
-        for (let i = 0; i < wrappedLines.length; i++) {
-            const entry = wrappedLines[i];
-            const baseY = entry.baseline + lineShifts[i];
-            const lineLeft = entry.x + entry.ink.x - solidReach;
-            const lineRight = entry.x + entry.ink.x + entry.ink.width + solidReach;
-            const lineTop = baseY + entry.ink.y - solidReach;
-            const lineBottom = baseY + entry.ink.y + entry.ink.height + solidReach;
-            const bandRelY = Math.round(lineBottom + scoreGap);
-            const stripLeft = Math.max(EDGE_PIXELS, Math.floor(lineLeft - headerAllowance));
-            const stripRight = Math.min(params.width - EDGE_PIXELS, Math.ceil(Math.max(lineRight + 24, stripLeft + 220)));
-            const band = {
-                lineIdx: i,
-                startByte: entry.startByte,
-                endByte: entry.endByte,
-                x: stripLeft,
-                relY: bandRelY,
-                width: Math.max(80, stripRight - stripLeft),
-                height: scoreBandHeight,
-            };
-            bands.push(band);
-            minX = Math.min(minX, lineLeft, band.x);
-            maxX = Math.max(maxX, lineRight, band.x + band.width);
-            minY = Math.min(minY, lineTop);
-            maxY = Math.max(maxY, bandRelY + scoreBandHeight);
-        }
-        if (rubyLayout) {
-            for (const run of rubyLayout.runs) {
-                minX = Math.min(minX, run.x + run.ink.x - rubyLayout.ring.totalReach);
-                maxX = Math.max(maxX, run.x + run.ink.x + run.ink.width + rubyLayout.ring.totalReach);
-                minY = Math.min(minY, run.relY + run.ink.y - rubyLayout.ring.totalReach);
-                maxY = Math.max(maxY, run.relY + run.ink.y + run.ink.height + rubyLayout.ring.totalReach);
-            }
-        }
-        scoreLayout = {bands, wordAnchors, bounds: {minX, maxX, minY, maxY}};
-    }
 
     let requiredHeight;
     let surfaceHeight;
@@ -648,27 +561,7 @@ export function fitLyric(context, text, params) {
 
     const resolveSurfaceH = req => (contentFit ? Math.max(1, req) : Math.max(params.height, req));
 
-    if (scoreLayout) {
-        const bp = backdropMode === 'pill' ? backdropMetrics(spec.fontSize) : {padX: 0, padY: 0};
-        const outerY = Math.ceil(Math.max(ring.extraPad, rubyLayout?.ring.extraPad ?? 0)) + bp.padY + EDGE_PIXELS;
-        const contentH = scoreLayout.bounds.maxY - scoreLayout.bounds.minY;
-        requiredHeight = Math.max(Math.ceil(contentH + 2 * outerY), Math.ceil(logical.height + 2 * pad.y));
-        surfaceHeight = resolveSurfaceH(requiredHeight);
-        let boxTop;
-        if (anchor === 'top')
-            boxTop = outerY;
-        else if (anchor === 'bottom')
-            boxTop = Math.max(outerY, surfaceHeight - outerY - contentH);
-        else
-            boxTop = Math.max(outerY, (surfaceHeight - contentH) / 2);
-        top = boxTop - scoreLayout.bounds.minY;
-        textInkBox = {
-            x: scoreLayout.bounds.minX,
-            y: boxTop,
-            width: scoreLayout.bounds.maxX - scoreLayout.bounds.minX,
-            height: contentH,
-        };
-    } else if (rubyLayout) {
+    if (rubyLayout) {
         const bp = backdropMode === 'pill' ? backdropMetrics(spec.fontSize) : {padX: 0, padY: 0};
         const outerY = Math.ceil(Math.max(ring.extraPad, rubyLayout.ring.extraPad)) + bp.padY + EDGE_Y;
         const fBounds = rubyLayout.frameBounds ?? rubyLayout.bounds;
@@ -718,12 +611,6 @@ export function fitLyric(context, text, params) {
     }
 
     const origin = {x: left, y: top};
-    if (scoreLayout) {
-        scoreLayout = {
-            bands: scoreLayout.bands.map(b => ({...b, y: Math.round(top + b.relY)})),
-            wordAnchors: scoreLayout.wordAnchors,
-        };
-    }
     const baseColors = ringColors(fill);
     const ringPalette = resolveRingColors(fill, ring.rings.length, params.ringColors);
     const colors = {
@@ -774,7 +661,6 @@ export function fitLyric(context, text, params) {
         anchor,
         rubyLayout,
         lineShifts,
-        scoreLayout,
     };
 }
 
