@@ -531,6 +531,9 @@ export class LyricsCore {
         this._scoreAfterCancel = null; // {videoId, identity, options}: started once it has
         this._retimeCancelling = new Set(); // cancelled re-timing jobs until their process has exited
         this._stopping = false;
+        // Lookups and song-name searches under way: shutdown waits for them,
+        // so what LRCLIB answered is saved before the store closes.
+        this._lrclibUsers = new Set();
         this._retiming = null; // {videoId, lines, handle}
         this._retimeError = null; // {videoId, error}: the last failed re-timing, shown until the next try
         this._scoreFailures = new Map(); // videoId -> {error, at, busy}: the last failed re-extraction of a song that kept its sheet
@@ -567,6 +570,7 @@ export class LyricsCore {
         this._stopping = true;
         const running = [this._scoring, this._scoreCancelling, this._retiming, ...this._retimeCancelling]
             .filter(job => job?.handle?.promise).map(job => job.handle.promise);
+        running.push(...this._lrclibUsers);
         if (this._youtubeSearch) {
             running.push(this._youtubeSearch.promise);
             this._youtubeSearch.cancel();
@@ -1484,13 +1488,13 @@ export class LyricsCore {
 
     _pump() {
         const {clock, log} = this._deps;
-        if (this._running || !this._queue.length || this._waitingUntil > clock.now())
+        if (this._stopping || this._running || !this._queue.length || this._waitingUntil > clock.now())
             return;
         const job = this._queue.shift();
         this._running = job;
         this._refresh();
         const startedAt = clock.now();
-        this._runJob(job).then(({outcome, searched, cached}) => {
+        this._usingLrclib(this._runJob(job)).then(({outcome, searched, cached}) => {
             log(`lookup ${job.videoId}: ${outcome}; ${searched} searched, ${cached} cached, ` +
                 `${clock.now() - startedAt} ms after ${startedAt - job.queuedAt} ms queued`);
         }).catch(error => {
@@ -1526,10 +1530,13 @@ export class LyricsCore {
      * way this service asks LRCLIB anything).
      * @returns {Promise<{records: object[], cached: boolean, error?: undefined, wait?: undefined}
      *   | {wait: {retryAtMs: number, reason: string, outcome: string}}
-     *   | {error: Error, cached: false}>}
+     *   | {error: Error, cached: false}
+     *   | {stopped: true}>}
      */
     async _searchLrclib(candidate, {force}) {
         const {store, search, clock, log} = this._deps;
+        if (this._stopping)
+            return {stopped: true};
         const key = candidateKey(candidate);
         const cached = store.loadSearch(key);
         if (cached && !force && clock.now() - cached.at < SEARCH_CACHE_MS)
@@ -1573,6 +1580,9 @@ export class LyricsCore {
             if (!this._wantedVideos().has(job.videoId))
                 return {outcome: 'stopped, no longer playing', searched, cached: cachedCount};
             const searchedNow = await this._searchLrclib(candidate, {force: job.force});
+            // The record stays unlooked-up; the next start finishes the lookup.
+            if (searchedNow.stopped)
+                return {outcome: 'stopped, service stopping', searched, cached: cachedCount};
             if (searchedNow.wait) {
                 this._waitFor(searchedNow.wait.retryAtMs, job, searchedNow.wait.reason);
                 return {outcome: searchedNow.wait.outcome, searched, cached: cachedCount};
@@ -2218,7 +2228,7 @@ export class LyricsCore {
      * found but no upload has its length.
      */
     async findSongByName(request) {
-        const {answered: _answered, queries: _queries, ...answer} = await this._findSong(request);
+        const {answered: _answered, queries: _queries, ...answer} = await this._usingLrclib(this._findSong(request));
         if (answer.ok)
             this._deps.log(`song by name: ${answer.candidates.filter(c => c.fits).length} of ${answer.candidates.length} uploads fit, picked ${answer.picked}`);
         return answer;
@@ -2238,7 +2248,7 @@ export class LyricsCore {
         const videoId = request?.videoId;
         if (typeof videoId !== 'string' || !isValidVideoId(videoId))
             return {ok: false, status: 400, code: 'bad_video_id', error: 'name the upload by its YouTube video id'};
-        const found = await this._findSong(request);
+        const found = await this._usingLrclib(this._findSong(request));
         if (this._stopping)
             return STOPPING;
         if (!found.candidates)
@@ -2291,6 +2301,14 @@ export class LyricsCore {
         return {ok: true, videoId, song: found.song, recording};
     }
 
+    /** Keeps `work`, which may ask LRCLIB, for shutdown to wait for. */
+    _usingLrclib(work) {
+        this._lrclibUsers.add(work);
+        const done = () => this._lrclibUsers.delete(work);
+        work.then(done, done);
+        return work;
+    }
+
     /** findSongByName, with the LRCLIB searches' answers (`answered`) and queries for makeSheetByName. */
     async _findSong(request) {
         const artist = String(request?.artist ?? '').trim();
@@ -2302,11 +2320,13 @@ export class LyricsCore {
 
         const candidates = buildLookupCandidates({reliable: true, artist, title, videoTitle: '', channel: ''});
         if (!candidates.length)
-            return {ok: false, status: 400, code: 'bad_request', error: 'Name the song in words: the title and artist given have none to search for'};
+            return {ok: false, status: 400, code: 'bad_request', error: 'Name the song in words: the title given has none to search for'};
         const answered = [];
         let failure = null;
         for (const candidate of candidates) {
             const searched = await this._searchLrclib(candidate, {force: false});
+            if (searched.stopped)
+                return STOPPING;
             if (searched.wait) {
                 const seconds = Math.max(1, Math.ceil((searched.wait.retryAtMs - this._deps.clock.now()) / 1000));
                 return {ok: false, status: 503, code: 'lrclib_wait', retryAt: searched.wait.retryAtMs,

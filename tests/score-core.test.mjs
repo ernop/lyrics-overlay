@@ -1434,11 +1434,16 @@ test('a song by name fills in lyrics for a video it knew without any, and keeps 
 });
 
 test('a song by name refuses a title with no words, and every failed YouTube search pauses searching', async () => {
-    const h = makeHarness({searchYoutube: youtube([]).search});
-    for (const title of ['\'\'', '[Official]']) {
+    const asked = [];
+    const h = makeHarness({searchYoutube: youtube([{ok: true, results: UPLOADS}]).search, onSearch: candidate => asked.push(candidate)});
+    for (const title of ['\'\'', '[Official]', '!!!', '?!']) {
         assert.deepEqual(await h.core.findSongByName({artist: 'Singer', title}),
-            {ok: false, status: 400, code: 'bad_request', error: 'Name the song in words: the title and artist given have none to search for'});
+            {ok: false, status: 400, code: 'bad_request', error: 'Name the song in words: the title given has none to search for'});
     }
+    assert.equal(asked.length, 0, 'LRCLIB is not asked');
+    // An artist may be all punctuation: the band "!!!".
+    await h.core.findSongByName({artist: '!!!', title: 'Amazing Grace'});
+    assert.deepEqual(asked.map(c => [c.artist, c.title]), [['!!!', 'Amazing Grace']]);
 
     const failures = [
         () => Promise.reject(new Error('the extractor could not be started')),
@@ -1453,6 +1458,38 @@ test('a song by name refuses a title with no words, and every failed YouTube sea
         const paused = await failing.core.findSongByName({artist: 'Singer', title: 'Amazing Grace'});
         assert.deepEqual([paused.status, paused.code], [503, 'youtube_wait']);
         assert.match(paused.error, /try again in 600 s/u);
+    }
+});
+
+test('shutdown waits for an LRCLIB search under way, saves its answer, and asks LRCLIB nothing more', async () => {
+    const answers = [];
+    const asked = [];
+    // Each search waits for the test to answer it. The song by name has two
+    // queries (with and without "(Live)"); the lookup while playing has one.
+    const lrclib = () => new Promise(resolve => answers.push(() => resolve([])));
+    for (const via of ['song by name', 'lookup while playing']) {
+        answers.length = 0;
+        asked.length = 0;
+        const h = makeHarness({searchYoutube: youtube([]).search, lrclib, onSearch: candidate => asked.push(candidate)});
+        const request = via === 'song by name'
+            ? h.core.findSongByName({artist: 'Singer', title: 'Amazing Grace (Live)'})
+            : (h.report(10, true), null);
+        await h.flush();
+        assert.equal(asked.length, 1, via);
+        let stopped = false;
+        const stopping = h.core.shutdown().then(() => { stopped = true; });
+        await h.flush();
+        assert.equal(stopped, false, `${via}: shutdown waits for the search`);
+        const budget = structuredClone(h.saved.budget);
+        answers[0]();
+        await stopping;
+        assert.equal(h.saved.searches.size, 1, `${via}: the answer is saved before shutdown ends`);
+        assert.equal(asked.length, 1, `${via}: no further search`);
+        assert.deepEqual(h.saved.budget, budget, `${via}: no budget spent after shutdown began`);
+        if (request)
+            assert.deepEqual(await request, {ok: false, status: 503, code: 'stopping', error: 'The service is stopping; try again once it has started again'});
+        else
+            assert.equal(h.saved.videos.get('grace001').lookup.status, 'none', 'the finished lookup is saved before shutdown ends');
     }
 });
 

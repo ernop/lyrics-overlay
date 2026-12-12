@@ -131,9 +131,13 @@ export function candidateKey(candidate) {
     return `${normalizeComparisonText(candidate.artist)}|${normalizeComparisonText(candidate.title)}`;
 }
 
+// A title of only punctuation or symbols ("!!!") finds nothing on LRCLIB but
+// spends a request. An artist may be one: the band "!!!".
+const SEARCHABLE_TITLE = /[\p{L}\p{N}]/u;
+
 function addCandidate(candidates, artist, title) {
     const candidate = {artist: cleanArtistName(artist), title: cleanSongTitle(title)};
-    if (!candidate.title || candidates.length >= MAX_LOOKUP_CANDIDATES)
+    if (!SEARCHABLE_TITLE.test(candidate.title) || candidates.length >= MAX_LOOKUP_CANDIDATES)
         return;
     const key = candidateKey(candidate);
     if (!candidates.some(existing => candidateKey(existing) === key))

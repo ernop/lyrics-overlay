@@ -719,7 +719,9 @@ Active when `scoreGenerator` is configured in `settings.json` and either
      stop, and Cancel drops it). On shutdown the service refuses commands,
      waits for the extractor and re-timer (running or cancelled) to exit,
      so their lyrics files and partial vocals are cleaned up, and starts
-     nothing meanwhile.
+     nothing meanwhile. It also waits for a lyrics lookup or song-name
+     search with an LRCLIB request out, so the answer is saved before the
+     store closes; `_searchLrclib` sends nothing once shutdown has begun.
 - **Lyric words on the vocal** (`_align_lyric_words`): when the reference
   lyrics are synced, the record's `words` are those lyric words, timed by
   forced alignment against the isolated lead vocal (torchaudio `MMS_FA`, a
@@ -846,8 +848,10 @@ Active when `scoreGenerator` is configured in `settings.json` and either
      YouTube's order. Answer: `{ok: true, song: {artist, title, album,
      duration, lyrics: "timed"|"plain", lrclibId}, picked, candidates:
      [{videoId, title, channel, duration, offBy, fits, topic}]}`.
-     Refusals: 400 `bad_request` (also a title with no words to search
-     for, such as `[Official]`), 404 `song_not_found`, 422
+     Refusals: 400 `bad_request` (also a title with no letter or digit
+     left to search for, such as `[Official]` or `!!!`; the lyrics lookup
+     skips such a title too. An artist of punctuation is searched: the
+     band "!!!"), 404 `song_not_found`, 422
      `instrumental` / `no_length` / `no_recording_of_that_length` (with
      `song` and `candidates`), 502 `lrclib_failed` / `youtube_failed`,
      503 `lrclib_wait` / `youtube_wait` (with `retryAt`) /
