@@ -325,17 +325,20 @@ export function scoreSectionMelody(ref, estMelody) {
 
 const spanAt = (spans, time) => spans.find(span => time >= span.start && time < span.end) ?? null;
 
-/** Number of chords in [from, to), consecutive equal labels counted once. */
+/** Number of chords in [from, to), equal labels one after the other
+ * counted once; the same chord again after a gap (N.C.) counts again. */
 function chordCount(spans, from, to, label) {
     let count = 0;
     let last = null;
+    let lastEnd = -Infinity;
     for (const span of spans) {
         if (span.end <= from || span.start >= to)
             continue;
         const now = label(span);
-        if (now !== last)
+        if (now !== last || span.start > lastEnd + 1e-6)
             count++;
         last = now;
+        lastEnd = span.end;
     }
     return count;
 }

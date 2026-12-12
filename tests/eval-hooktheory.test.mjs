@@ -170,6 +170,11 @@ test('a seventh where the reference has a plain triad is counted, and a found se
     ]);
     assert.equal(wrongKind.time.triadHit, 4);
     assert.equal(wrongKind.time.exactHit, 0, 'a major seventh is not a minor seventh');
+    // The same chord again after N.C. (left out as a gap) is a second chord;
+    // one after the other it is one.
+    const C = (from, to) => ({start: at(from), end: at(to), root: 0, quality: 'major'});
+    assert.equal(scoreSectionChords(ref, [C(0, 1), C(2, 3)]).estChords, 2);
+    assert.equal(scoreSectionChords(ref, [C(0, 1), C(1, 2)]).estChords, 1);
     // A diminished seventh over the plain C bar is a seventh written there.
     const dim = scoreSectionChords(ref, [{start: at(0), end: at(4), root: 0, quality: 'diminished7'}]);
     assert.equal(dim.time.plainAsSeventh, 2);

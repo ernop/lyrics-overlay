@@ -80,17 +80,24 @@ test('a refused download that is not the video\'s fault carries no code', async 
 
 // A library that prints during analysis (lv-chordia, GAME) must not put a
 // line before the answer: the service reads stdout as one JSON answer.
-async function stdoutAround(modeArgs) {
+// The stand-in analysis writes to stdout as Python, as native code does
+// (straight to descriptor 1), and through a child process; then answers,
+// or fails when `fails` is set.
+async function stdoutAround(modeArgs, {fails = false} = {}) {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'score-stdout-test-'));
     try {
         const audio = path.join(tmp, 'silence.wav');
         fs.writeFileSync(audio, encodeWav(new Float32Array(22050)));
         const program = `
-import importlib.util, sys
+import importlib.util, os, subprocess, sys
 spec = importlib.util.spec_from_file_location("gs", sys.argv[1])
 gs = importlib.util.module_from_spec(spec); spec.loader.exec_module(gs)
 def noisy(audio_path, **kwargs):
     print("a library's progress line")
+    os.write(1, b"a native library's line\\n")
+    subprocess.run(["echo", "a child's line"], check=True)
+    if ${fails ? 'True' : 'False'}:
+        raise RuntimeError("the stand-in failed")
     return {"ok": True, "stand_in": True}
 gs._analyze_audio = noisy
 sys.argv = ["generate-score.py", *sys.argv[2:]]
@@ -112,6 +119,30 @@ test('the extractor prints only its answer, whichever way it runs the analysis',
         const stdout = await stdoutAround(modeArgs);
         assert.deepEqual(JSON.parse(stdout), {ok: true, stand_in: true}, `${modeArgs[0]}: ${stdout}`);
         assert.equal(stdout.trim().split('\n').length, 1, modeArgs[0]);
+        // After a failure stdout is back, and carries only the error.
+        const failed = await stdoutAround(modeArgs, {fails: true}).catch(err => err.stdout);
+        assert.deepEqual(JSON.parse(failed), {ok: false, error: 'the stand-in failed'}, `${modeArgs[0]}: ${failed}`);
+    }
+});
+
+test('a lyrics hand-off the extractor cannot read is answered as an error, whichever way it runs', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'score-lyricsfile-test-'));
+    try {
+        const audio = path.join(tmp, 'silence.wav');
+        fs.writeFileSync(audio, encodeWav(new Float32Array(22050)));
+        const broken = path.join(tmp, 'lyrics.json');
+        fs.writeFileSync(broken, '{"prompt": 3, "lines": []}');
+        const missing = path.join(tmp, 'missing.json');
+        for (const [file, reason] of [[broken, /prompt must be text/u], [missing, /No such file/u]]) {
+            for (const modeArgs of [['--audio-file', audio, '--device', 'cpu', '--max-duration', '0'], ['--analyze-audio', audio, '--device', 'cpu']]) {
+                const run = await execFileAsync('python3', [scriptPath, ...modeArgs, '--lyrics-file', file], {timeout: 20_000}).catch(err => err);
+                const answer = JSON.parse(run.stdout);
+                assert.equal(answer.ok, false, modeArgs[0]);
+                assert.match(answer.error, reason, modeArgs[0]);
+            }
+        }
+    } finally {
+        fs.rmSync(tmp, {recursive: true, force: true});
     }
 });
 

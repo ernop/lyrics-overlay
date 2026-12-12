@@ -2158,14 +2158,20 @@ def _weighted_median_midi(notes: list[dict]) -> float:
 
 def _analysis_answer(audio_path: Path, **kwargs) -> dict:
     """_analyze_audio with stdout sent to /dev/null: this program's answer is
-    the one JSON line it prints, and a library's print must not come first."""
-    real_stdout = sys.stdout
-    with open(os.devnull, "w", encoding="utf-8") as devnull:
-        sys.stdout = devnull
-        try:
-            return _analyze_audio(audio_path, **kwargs)
-        finally:
-            sys.stdout = real_stdout
+    the one JSON line it prints, and nothing a library prints may come first.
+    Descriptor 1 itself is redirected, so native code and child processes
+    are silenced too, not only Python's print."""
+    sys.stdout.flush()
+    real_stdout = os.dup(1)
+    devnull = os.open(os.devnull, os.O_WRONLY)
+    os.dup2(devnull, 1)
+    os.close(devnull)
+    try:
+        return _analyze_audio(audio_path, **kwargs)
+    finally:
+        sys.stdout.flush()
+        os.dup2(real_stdout, 1)
+        os.close(real_stdout)
 
 
 def _analyze_audio(
@@ -2482,11 +2488,14 @@ def main() -> int:
             return 1
 
     # The service writes this file just before starting the extractor: a file
-    # it cannot read is a fault to report, not a song without lyrics.
-    initial_prompt, lyric_lines = _read_lyrics_file(args.lyrics_file) if args.lyrics_file else ("", [])
+    # it cannot read is a fault to report (inside each path's error answer),
+    # not a song without lyrics.
+    def lyrics() -> tuple[str, list[dict]]:
+        return _read_lyrics_file(args.lyrics_file) if args.lyrics_file else ("", [])
 
     if args.analyze_audio:
         try:
+            initial_prompt, lyric_lines = lyrics()
             result = _analysis_answer(
                 Path(args.analyze_audio),
                 video_id=args.video_id,
@@ -2517,6 +2526,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="lyrics-score-dl-") as dl_str:
         dl_dir = Path(dl_str)
         try:
+            initial_prompt, lyric_lines = lyrics()
             if args.audio_file:
                 audio_path = Path(args.audio_file)
                 if not audio_path.is_file():
