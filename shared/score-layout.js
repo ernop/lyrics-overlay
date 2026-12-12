@@ -230,50 +230,6 @@ export function scaleDegreeLabel(midi, key) {
 }
 
 /**
- * Computes a diatonic 3rd harmony note above (`direction = +1`) or below (`direction = -1`)
- * `midi` within `key`. Returns null when no key is active.
- */
-export function computeHarmonyMidi(midi, key, direction) {
-    if (!key || !(key.type in SCALES))
-        return null;
-    const steps = SCALES[key.type].steps;
-    const baseOctave = Math.floor((midi - key.root) / 12);
-    const scaleMidis = [];
-    for (let oct = baseOctave - 2; oct <= baseOctave + 2; oct++) {
-        for (const step of steps)
-            scaleMidis.push(key.root + oct * 12 + step);
-    }
-    // Locate nearest scale pitch to `midi`.
-    let nearestIdx = 0;
-    let bestDist = Infinity;
-    for (let i = 0; i < scaleMidis.length; i++) {
-        const d = Math.abs(scaleMidis[i] - midi);
-        if (d < bestDist) {
-            bestDist = d;
-            nearestIdx = i;
-        }
-    }
-    if (steps.length >= 7) {
-        const targetIdx = nearestIdx + 2 * direction;
-        return scaleMidis[targetIdx] ?? null;
-    }
-    // Pentatonic / hexatonic scales: pick the scale tone closest to a 3rd (~3.5 semitones away).
-    const ideal = midi + 3.5 * direction;
-    let best = null;
-    let bestErr = Infinity;
-    for (const cand of scaleMidis) {
-        if ((direction > 0 && cand <= midi) || (direction < 0 && cand >= midi))
-            continue;
-        const err = Math.abs(cand - ideal);
-        if (err < bestErr) {
-            bestErr = err;
-            best = cand;
-        }
-    }
-    return best;
-}
-
-/**
  * Decomposes a beat duration into 1 or 2 standard notation figures (tied when split).
  * Keeps rough vocal sheet music clean and sight-readable.
  */
@@ -901,15 +857,15 @@ function measureDensityMultiplier(leadSheet, showLyrics) {
     return clampNum(1.0 + Math.max(weightBump, lyricBump), 1.0, 1.38);
 }
 
-function measureVerticalExcursion(leadSheet) {
+function measureVerticalExcursion(leadSheet, {minKey = 'minStep', maxKey = 'maxStep'} = {}) {
     const list = leadSheet?.measures?.length ? leadSheet.measures : (leadSheet?.systems ?? []);
     if (!list.length)
         return {extraHighSteps: 1.5, extraLowSteps: 1.5};
     const highs = [];
     const lows = [];
     for (const item of list) {
-        highs.push(Number.isFinite(item.maxStep) ? Math.max(0, Math.min(7, item.maxStep - STAFF_TOP_STEP)) : 0);
-        lows.push(Number.isFinite(item.minStep) ? Math.max(0, Math.min(7, STAFF_BOTTOM_STEP - item.minStep)) : 0);
+        highs.push(Number.isFinite(item[maxKey]) ? Math.max(0, Math.min(7, item[maxKey] - STAFF_TOP_STEP)) : 0);
+        lows.push(Number.isFinite(item[minKey]) ? Math.max(0, Math.min(7, STAFF_BOTTOM_STEP - item[minKey])) : 0);
     }
     highs.sort((a, b) => a - b);
     lows.sort((a, b) => a - b);
@@ -1017,7 +973,15 @@ export function planLeadSheetPage(leadSheet, {
         const barW = usableW / Math.max(1, cols);
         const tightBars = showLyrics && barW < 15.5 * sp;
         const lyricH = showLyrics ? Math.round(singleLyricH * (tightBars ? 1.55 : 1.15)) : 0;
-        const systemContentH = Math.round(aboveStaffH + staffH + belowExcursion + labelH + lyricH);
+        // The harmony practice staff under the lyrics: the band the painter draws it in.
+        let harmonyH = 0;
+        if (leadSheet?.harmonyStaff) {
+            const h = measureVerticalExcursion(leadSheet, {minKey: 'harmonyMinStep', maxKey: 'harmonyMaxStep'});
+            const tail = leadSheet.harmonyStaff.clef === 'treble-8vb' ? sp * 1.55 : sp * 0.95;
+            harmonyH = sp * 0.6 + Math.max(sp * 1.2, h.extraHighSteps * sp * 0.52 + sp * 0.9) + staffH
+                + Math.max(sp * 1.55 + tail * 0.65, h.extraLowSteps * sp * 0.52 + sp * 1.15) + labelH;
+        }
+        const systemContentH = Math.round(aboveStaffH + staffH + belowExcursion + labelH + lyricH + harmonyH);
 
         const minGap = Math.round(clampNum(1.65 * sp, 12, 32));
         const maxGap = Math.round(Math.min(systemContentH * 0.58, Math.max(minGap + 8, 5.5 * sp)));
@@ -1087,6 +1051,7 @@ export function planLeadSheetPage(leadSheet, {
             barNumH,
             labelH,
             lyricH,
+            harmonyH,
             minOneBarWidth,
             minOneRowHeight,
         };

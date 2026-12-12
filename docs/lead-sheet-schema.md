@@ -254,6 +254,20 @@ sheet editor through `service/settings-page/lead-sheet.js`. Nothing else
 writes notation: bar numbers, note lengths, chord positions and lyrics are
 the sheet's.
 
+The harmony practice part (docs/product.md, "Harmony is for practice")
+is engraved here too. With `harmony` `below` or `above`, `buildLeadSheet`
+asks `harmonize()` (below) for one part beside the melody, kept within an
+octave of the melody's range, and engraves it as a second staff:
+`layout.harmonyStaff` (`{direction, clef, octaveShift, noteCount}`, its
+clef chosen like the melody's), each measure's `harmonyItems` (notes,
+rests, ties and beams like `items`), the systems' and measures'
+`harmonyMinStep`/`harmonyMaxStep`, and each harmony note's `followsNoteId`
+(the melody note it sounds with, which lights it during playback). A
+`HarmonyError` leaves `harmonyStaff` null and its reason in
+`layout.harmonyError`; the sheet is drawn without the part. The page
+planner counts the staff's band (`harmonyH`), and every painter draws it
+under the lyrics, aligned beat for beat with the melody.
+
 - **Figures:** a note or rest whose start and length are on the eighth
   grid is written as plain or dotted figures, split at the bar's beat
   groups and tied across bar lines. The producer writes triplet songs in
@@ -335,6 +349,7 @@ Tests: `tests/harmony.test.mjs`.
 
 - Multi-part vocal harmony in the document (named parts with ranges) is
   the planned version 2 addition, alongside `melody`; until then the
-  generator returns parts beside the sheet (above).
+  generator returns parts beside the sheet (above), and the engraver
+  draws one as the harmony practice staff, made afresh at each drawing.
 - Repeats, endings and D.S./coda: a version 1 sheet is written out in full.
 - Dynamics, articulation and swing marks.

@@ -1400,7 +1400,7 @@ function buildScoreGrid() {
         }),
         segmentedCell('score-scale-snap', 'Scale snap', {soft: 'Soft', strict: 'Strict', off: 'Off'}),
         segmentedCell('score-voices', 'Vocal voices', {both: 'Both', top: 'Top', bottom: 'Bottom'}),
-        segmentedCell('score-harmony', 'Harmony 3rds', {off: 'Off', above: 'Above', below: 'Below', both: 'Both'}),
+        segmentedCell('score-harmony', 'Harmony', {off: 'Off', below: 'Below', above: 'Above'}),
         sliderCell('score-background-opacity', 'Paper opacity', {
             ticks: [0.75, 0.85, 0.95, 1], format: percent, stepBy: 0.05,
         }),

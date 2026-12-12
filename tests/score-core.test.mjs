@@ -525,7 +525,7 @@ test('Cairo paintLeadSheetPage renders crisp white-paper multi-system lead sheet
         import {sampleLeadSheetForPreview} from './shared/lead-sheet-engraver.js';
         import {paintLeadSheetPage} from './shared/score-painter.js';
 
-        const sheet = sampleLeadSheetForPreview({harmony: 'both', barsPerSystem: 4});
+        const sheet = sampleLeadSheetForPreview({harmony: 'below', barsPerSystem: 4});
         const surface = new Cairo.ImageSurface(Cairo.Format.ARGB32, 1080, 380);
         const cr = new Cairo.Context(surface);
         paintLeadSheetPage(cr, sheet, {

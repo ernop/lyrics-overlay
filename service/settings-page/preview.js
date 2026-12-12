@@ -51,6 +51,15 @@ function naturalScoreMonitorDims(values, area, leadSheet = null) {
     };
 }
 
+// The sample song as the score window would draw it with these settings.
+function previewSampleSheet(values, barsPerSystem) {
+    return sampleLeadSheetForPreview({
+        scaleSnap: values['score-scale-snap'] ?? 'soft',
+        harmony: values['score-harmony'] ?? 'off',
+        barsPerSystem,
+    });
+}
+
 function clamp(value, low, high) {
     return Math.min(high, Math.max(low, value));
 }
@@ -1063,7 +1072,7 @@ export class ScreenPlacementMap {
             ctx.textBaseline = 'top';
             ctx.fillText('Lead Sheet', sx0 + 5, sy0 + 4);
             // Draw miniature 5-line black staves matching auto-fitted rows.
-            const rows = clamp(naturalScoreMonitorDims(this._values, area).rows, 1, 8);
+            const rows = clamp(naturalScoreMonitorDims(this._values, area, previewSampleSheet(this._values, 4)).rows, 1, 8);
             ctx.strokeStyle = '#000000';
             ctx.lineWidth = 0.7;
             const headOff = this._values['score-show-header'] === false ? 5 : 16;
@@ -1442,15 +1451,11 @@ export class LeadSheetPreviewCanvas {
         ctx.fillRect(0, 0, w, h);
 
         const area = {x: 0, y: 0, width: monitor.width, height: monitor.height};
-        const dims = naturalScoreMonitorDims(values, area);
+        const dims = naturalScoreMonitorDims(values, area, previewSampleSheet(values, 4));
         this._onTelemetry?.(dims);
 
         const barsPerSystem = dims.cols;
-        const sheet = sampleLeadSheetForPreview({
-            scaleSnap: values['score-scale-snap'] ?? 'soft',
-            harmony: values['score-harmony'] ?? 'off',
-            barsPerSystem,
-        });
+        const sheet = previewSampleSheet(values, barsPerSystem);
 
         const margin = 10;
         const fitScale = Math.min((w - margin * 2) / dims.width, (h - margin * 2) / dims.height);
@@ -1567,26 +1572,104 @@ export class LeadSheetPreviewCanvas {
             });
             const usedRight = Math.min(staffRight, mxCur);
 
+            // The harmony practice staff sits at the bottom of the system's band, under the lyrics.
+            const harmonyTopY = sheet.harmonyStaff
+                ? Math.round(sy + sysH - dims.harmonyH + sp * 0.6
+                    + Math.max(sp * 1.2, Math.max(0, sys.harmonyMaxStep - STAFF_TOP_STEP) * sp * 0.52 + sp * 0.9))
+                : null;
+            const harmonyYFor = step => harmonyTopY + staffH - (step - STAFF_BOTTOM_STEP) * (sp * 0.5);
+            const inkBottomY = harmonyTopY === null ? staffBottomY : harmonyTopY + staffH;
+
             if (showActive && slot === 0 && mRects[1]) {
                 ctx.fillStyle = 'rgba(254, 240, 138, 0.55)';
-                ctx.fillRect(mRects[1].x0, staffTopY - sp * 1.2, mRects[1].w, staffH + sp * 2.4);
+                ctx.fillRect(mRects[1].x0, staffTopY - sp * 1.2, mRects[1].w, inkBottomY - staffTopY + sp * 2.4);
             }
 
-            // 5 black staff lines
-            ctx.strokeStyle = '#000000';
-            ctx.lineWidth = Math.max(1, sp * 0.11);
-            for (let li = 0; li < 5; li++) {
-                const ly = Math.round(staffTopY + li * sp) + 0.5;
+            // 5 black staff lines and the clef, per staff
+            const drawStaff = (top, clef) => {
+                ctx.strokeStyle = '#000000';
+                ctx.lineWidth = Math.max(1, sp * 0.11);
+                for (let li = 0; li < 5; li++) {
+                    const ly = Math.round(top + li * sp) + 0.5;
+                    ctx.beginPath();
+                    ctx.moveTo(staffLeft, ly);
+                    ctx.lineTo(usedRight, ly);
+                    ctx.stroke();
+                }
+                ctx.fillStyle = '#000000';
+                ctx.font = `700 ${Math.round(sp * 3.8)}px serif`;
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.fillText('\u{1D11E}', staffLeft + sp * 1.4, top + sp * 2.0);
+                if (clef === 'treble-8vb') {
+                    ctx.font = `700 ${Math.max(7, Math.round(sp * 0.95))}px system-ui, sans-serif`;
+                    ctx.fillText('8', staffLeft + sp * 1.4, top + staffH + sp * 1.9);
+                }
+            };
+            drawStaff(staffTopY, sheet.clef);
+            if (harmonyTopY !== null)
+                drawStaff(harmonyTopY, sheet.harmonyStaff.clef);
+
+            // Ledger lines, notehead and stem of one note.
+            const drawFigure = (it, nx, yFor) => {
+                const ny = yFor(it.writtenStep);
+                ctx.strokeStyle = '#000000';
+                ctx.lineWidth = 1.1;
+                for (let st = STAFF_BOTTOM_STEP - 2; st >= it.writtenStep; st -= 2) {
+                    const ly = yFor(st);
+                    ctx.beginPath();
+                    ctx.moveTo(nx - sp * 0.9, ly);
+                    ctx.lineTo(nx + sp * 0.9, ly);
+                    ctx.stroke();
+                }
+                for (let st = STAFF_TOP_STEP + 2; st <= it.writtenStep; st += 2) {
+                    const ly = yFor(st);
+                    ctx.beginPath();
+                    ctx.moveTo(nx - sp * 0.9, ly);
+                    ctx.lineTo(nx + sp * 0.9, ly);
+                    ctx.stroke();
+                }
+
+                ctx.save();
+                ctx.translate(nx, ny);
+                ctx.rotate(-0.32);
                 ctx.beginPath();
-                ctx.moveTo(staffLeft, ly);
-                ctx.lineTo(usedRight, ly);
-                ctx.stroke();
-            }
-            ctx.fillStyle = '#000000';
-            ctx.font = `700 ${Math.round(sp * 3.8)}px serif`;
-            ctx.textAlign = 'center';
-            ctx.textBaseline = 'middle';
-            ctx.fillText('\u{1D11E}', staffLeft + sp * 1.4, staffTopY + sp * 2.0);
+                ctx.ellipse(0, 0, sp * 0.6, sp * 0.44, 0, 0, Math.PI * 2);
+                if (it.hollow) {
+                    ctx.fillStyle = '#ffffff';
+                    ctx.fill();
+                    ctx.strokeStyle = '#000000';
+                    ctx.lineWidth = 1.8;
+                    ctx.stroke();
+                } else {
+                    ctx.fillStyle = '#000000';
+                    ctx.fill();
+                }
+                ctx.restore();
+
+                if (it.stem) {
+                    const sx = nx + (it.stemDir > 0 ? sp * 0.54 : -sp * 0.54);
+                    ctx.strokeStyle = '#000000';
+                    ctx.lineWidth = 1.25;
+                    ctx.beginPath();
+                    ctx.moveTo(sx, ny);
+                    ctx.lineTo(sx, ny - it.stemDir * sp * 3.0);
+                    ctx.stroke();
+                }
+            };
+            const drawHalo = (nx, ny) => {
+                ctx.fillStyle = '#fde047';
+                ctx.beginPath();
+                ctx.arc(nx, ny, sp * 1.0, 0, Math.PI * 2);
+                ctx.fill();
+            };
+            const drawLabel = (it, nx, y) => {
+                ctx.fillStyle = '#000000';
+                ctx.font = `700 ${Math.max(8, Math.round(sp * 0.95))}px system-ui, sans-serif`;
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'top';
+                ctx.fillText(noteNames === 'degrees' ? it.degree : it.noteName, nx, y);
+            };
 
             for (let mi = 0; mi < mCount; mi++) {
                 const m = sys.measures[mi];
@@ -1600,6 +1683,10 @@ export class LeadSheetPreviewCanvas {
                 ctx.beginPath();
                 ctx.moveTo(mx1, staffTopY);
                 ctx.lineTo(mx1, staffBottomY);
+                if (harmonyTopY !== null) {
+                    ctx.moveTo(mx1, harmonyTopY);
+                    ctx.lineTo(mx1, harmonyTopY + staffH);
+                }
                 ctx.stroke();
 
                 if (showBarNums) {
@@ -1633,12 +1720,8 @@ export class LeadSheetPreviewCanvas {
                     const nx = innerL + (it.beatInBar / Math.max(1, m.barBeats)) * innerW;
                     const ny = yForStep(it.writtenStep);
 
-                    if (showActive && slot === 0 && mi === 1 && ni === 0) {
-                        ctx.fillStyle = '#fde047';
-                        ctx.beginPath();
-                        ctx.arc(nx, ny, sp * 1.0, 0, Math.PI * 2);
-                        ctx.fill();
-                    }
+                    if (showActive && slot === 0 && mi === 1 && ni === 0)
+                        drawHalo(nx, ny);
 
                     // Scale-snap ghost marker + arrow
                     if (showSnapMoves && it.snapDelta && it.rawWrittenStep != null) {
@@ -1654,65 +1737,7 @@ export class LeadSheetPreviewCanvas {
                         ctx.stroke();
                     }
 
-                    // Harmony diamonds
-                    for (const hm of (it.harmonies ?? [])) {
-                        const hy = yForStep(hm.writtenStep);
-                        ctx.strokeStyle = hm.direction === 'above' ? '#1d4ed8' : '#15803d';
-                        ctx.lineWidth = 1.3;
-                        ctx.beginPath();
-                        ctx.moveTo(nx, hy - sp * 0.28);
-                        ctx.lineTo(nx + sp * 0.38, hy);
-                        ctx.lineTo(nx, hy + sp * 0.28);
-                        ctx.lineTo(nx - sp * 0.38, hy);
-                        ctx.closePath();
-                        ctx.stroke();
-                    }
-
-                    // Ledger line(s)
-                    ctx.strokeStyle = '#000000';
-                    ctx.lineWidth = 1.1;
-                    for (let st = STAFF_BOTTOM_STEP - 2; st >= it.writtenStep; st -= 2) {
-                        const ly = yForStep(st);
-                        ctx.beginPath();
-                        ctx.moveTo(nx - sp * 0.9, ly);
-                        ctx.lineTo(nx + sp * 0.9, ly);
-                        ctx.stroke();
-                    }
-                    for (let st = STAFF_TOP_STEP + 2; st <= it.writtenStep; st += 2) {
-                        const ly = yForStep(st);
-                        ctx.beginPath();
-                        ctx.moveTo(nx - sp * 0.9, ly);
-                        ctx.lineTo(nx + sp * 0.9, ly);
-                        ctx.stroke();
-                    }
-
-                    // Notehead
-                    ctx.save();
-                    ctx.translate(nx, ny);
-                    ctx.rotate(-0.32);
-                    ctx.beginPath();
-                    ctx.ellipse(0, 0, sp * 0.6, sp * 0.44, 0, 0, Math.PI * 2);
-                    if (it.hollow) {
-                        ctx.fillStyle = '#ffffff';
-                        ctx.fill();
-                        ctx.strokeStyle = '#000000';
-                        ctx.lineWidth = 1.8;
-                        ctx.stroke();
-                    } else {
-                        ctx.fillStyle = '#000000';
-                        ctx.fill();
-                    }
-                    ctx.restore();
-
-                    if (it.stem) {
-                        const sx = nx + (it.stemDir > 0 ? sp * 0.54 : -sp * 0.54);
-                        ctx.strokeStyle = '#000000';
-                        ctx.lineWidth = 1.25;
-                        ctx.beginPath();
-                        ctx.moveTo(sx, ny);
-                        ctx.lineTo(sx, ny - it.stemDir * sp * 3.0);
-                        ctx.stroke();
-                    }
+                    drawFigure(it, nx, yForStep);
 
                     if (showSnapMoves && it.snapDelta && it.rawNoteName) {
                         ctx.fillStyle = '#c2410c';
@@ -1721,14 +1746,26 @@ export class LeadSheetPreviewCanvas {
                         ctx.textBaseline = 'top';
                         ctx.fillText(`${it.rawNoteName}\u2192${it.noteName}`, nx, lblY);
                     } else if (noteNames !== 'off') {
-                        ctx.fillStyle = '#000000';
-                        ctx.font = `700 ${Math.max(8, Math.round(sp * 0.95))}px system-ui, sans-serif`;
-                        ctx.textAlign = 'center';
-                        ctx.textBaseline = 'top';
-                        ctx.fillText(noteNames === 'degrees' ? it.degree : it.noteName, nx, lblY);
+                        drawLabel(it, nx, lblY);
                     }
                     if (showLyrics && it.lyric)
                         sysLyricEvents.push({x: nx, text: it.lyric, lyricY: lyrY});
+                }
+
+                if (harmonyTopY !== null) {
+                    const activeNoteId = showActive && slot === 0 && mi === 1 ? notes[0]?.noteId : null;
+                    const harmonyNotes = (m.harmonyItems ?? []).filter(it => it.kind === 'note');
+                    let harmonyMaxY = harmonyTopY + staffH + sp * 1.1;
+                    for (const it of harmonyNotes)
+                        harmonyMaxY = Math.max(harmonyMaxY, harmonyYFor(it.writtenStep) + sp * 0.9);
+                    for (const it of harmonyNotes) {
+                        const nx = innerL + (it.beatInBar / Math.max(1, m.barBeats)) * innerW;
+                        if (activeNoteId && it.followsNoteId === activeNoteId)
+                            drawHalo(nx, harmonyYFor(it.writtenStep));
+                        drawFigure(it, nx, harmonyYFor);
+                        if (noteNames !== 'off')
+                            drawLabel(it, nx, Math.max(harmonyTopY + staffH + sp * 1.5, harmonyMaxY + sp * 0.5));
+                    }
                 }
 
                 if (showLyrics && sysLyricEvents.length > 0) {
@@ -1761,7 +1798,7 @@ export class LeadSheetPreviewCanvas {
                     ctx.lineWidth = 2;
                     ctx.beginPath();
                     ctx.moveTo(px, staffTopY - sp * 1.0);
-                    ctx.lineTo(px, staffBottomY + sp * 1.0);
+                    ctx.lineTo(px, inkBottomY + sp * 1.0);
                     ctx.stroke();
                 }
             }

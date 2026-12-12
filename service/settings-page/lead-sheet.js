@@ -198,10 +198,6 @@ function renderSystemSvg(leadSheet, sys, {
                 continue;
             sysMinStep = Math.min(sysMinStep, it.writtenStep);
             sysMaxStep = Math.max(sysMaxStep, it.writtenStep);
-            for (const h of (it.harmonies ?? [])) {
-                sysMinStep = Math.min(sysMinStep, h.writtenStep);
-                sysMaxStep = Math.max(sysMaxStep, h.writtenStep);
-            }
         }
     }
 
@@ -253,6 +249,43 @@ function renderSystemSvg(leadSheet, sys, {
     let highestInkY = Math.min(staffTopY - sp * 1.0, yForStep(39.8) - sp * 0.35);
     let lowestInkY = Math.max(staffBottomY + sp * 0.9, yForStep(27.6) + (leadSheet.clef === 'treble-8vb' ? sp * 1.35 : sp * 0.55));
 
+    // Beam lines for one staff's flagged notes, every stem at least 2.4 spaces long.
+    const beamGeometry = (entries, yFor) => {
+        const groups = new Map();
+        for (const p of entries) {
+            if (p.item.kind === 'note' && p.item.beamGroup !== null) {
+                const arr = groups.get(p.item.beamGroup) ?? [];
+                arr.push(p);
+                groups.set(p.item.beamGroup, arr);
+            }
+        }
+        const tips = new Map();
+        for (const [gid, group] of groups.entries()) {
+            const dir = group[0].item.stemDir;
+            const x0 = group[0].x + (dir > 0 ? rx - 0.6 : -rx + 0.6);
+            const x1 = group[group.length - 1].x + (dir > 0 ? rx - 0.6 : -rx + 0.6);
+            let y0 = yFor(group[0].item.writtenStep) - dir * stemLen;
+            let y1 = yFor(group[group.length - 1].item.writtenStep) - dir * stemLen;
+            if (Math.abs(y1 - y0) > sp * 1.1)
+                y1 = y0 + Math.sign(y1 - y0) * sp * 1.1;
+            const minStem = sp * 2.4;
+            for (const g of group) {
+                const gx = g.x + (dir > 0 ? rx - 0.6 : -rx + 0.6);
+                const t = x1 > x0 ? (gx - x0) / (x1 - x0) : 0;
+                const by = y0 + t * (y1 - y0);
+                const ny = yFor(g.item.writtenStep);
+                const actual = dir > 0 ? (ny - by) : (by - ny);
+                if (actual < minStem) {
+                    const shift = minStem - actual;
+                    y0 -= dir * shift;
+                    y1 -= dir * shift;
+                }
+            }
+            tips.set(gid, {x0, y0, x1, y1, dir, group});
+        }
+        return tips;
+    };
+
     for (let mi = 0; mi < mCount; mi++) {
         const m = sys.measures[mi];
         const mx0 = mStarts[mi];
@@ -264,8 +297,10 @@ function renderSystemSvg(leadSheet, sys, {
 
         const placed = [];
         if (m.multiRest <= 0) {
+            // Simultaneous notes on both staves share one x.
             const slotMap = new Map();
-            for (const it of m.items) {
+            const staffed = [...m.items.map(item => ({item, staff: 1})), ...(m.harmonyItems ?? []).map(item => ({item, staff: 2}))];
+            for (const {item: it, staff} of staffed) {
                 const slotKey = (it.kind === 'rest' && it.wholeBar) ? -1 : Math.round((Number(it.beatInBar) || 0) * 24);
                 let tx = innerL + (it.beatInBar / Math.max(1, m.barBeats)) * innerW;
                 if (it.kind === 'rest' && it.wholeBar)
@@ -288,7 +323,7 @@ function renderSystemSvg(leadSheet, sys, {
                     slot.leftExt = Math.max(slot.leftExt, leftExt);
                     slot.rightExt = Math.max(slot.rightExt, rightExt);
                 }
-                const entry = {item: it, x: slot.x, leftExt, rightExt};
+                const entry = {item: it, staff, x: slot.x, leftExt, rightExt};
                 slot.entries.push(entry);
                 placed.push(entry);
             }
@@ -318,42 +353,15 @@ function renderSystemSvg(leadSheet, sys, {
             }
         }
 
-        const beamGroups = new Map();
-        for (const p of placed) {
-            if (p.item.kind === 'note' && p.item.beamGroup !== null) {
-                const arr = beamGroups.get(p.item.beamGroup) ?? [];
-                arr.push(p);
-                beamGroups.set(p.item.beamGroup, arr);
-            }
-        }
-        const beamTipY = new Map();
-        for (const [gid, group] of beamGroups.entries()) {
-            const dir = group[0].item.stemDir;
-            const x0 = group[0].x + (dir > 0 ? rx - 0.6 : -rx + 0.6);
-            const x1 = group[group.length - 1].x + (dir > 0 ? rx - 0.6 : -rx + 0.6);
-            let y0 = yForStep(group[0].item.writtenStep) - dir * stemLen;
-            let y1 = yForStep(group[group.length - 1].item.writtenStep) - dir * stemLen;
-            if (Math.abs(y1 - y0) > sp * 1.1)
-                y1 = y0 + Math.sign(y1 - y0) * sp * 1.1;
-            const minStem = sp * 2.4;
-            for (const g of group) {
-                const gx = g.x + (dir > 0 ? rx - 0.6 : -rx + 0.6);
-                const t = x1 > x0 ? (gx - x0) / (x1 - x0) : 0;
-                const by = y0 + t * (y1 - y0);
-                const ny = yForStep(g.item.writtenStep);
-                const actual = dir > 0 ? (ny - by) : (by - ny);
-                if (actual < minStem) {
-                    const shift = minStem - actual;
-                    y0 -= dir * shift;
-                    y1 -= dir * shift;
-                }
-            }
-            beamTipY.set(gid, {x0, y0, x1, y1, dir, group});
-            highestInkY = Math.min(highestInkY, y0 - sp * 0.4, y1 - sp * 0.4);
-            lowestInkY = Math.max(lowestInkY, y0 + sp * 0.4, y1 + sp * 0.4);
+        const melodyPlaced = placed.filter(p => p.staff === 1);
+        const harmonyPlaced = placed.filter(p => p.staff === 2);
+        const beamTipY = beamGeometry(melodyPlaced, yForStep);
+        for (const bg of beamTipY.values()) {
+            highestInkY = Math.min(highestInkY, bg.y0 - sp * 0.4, bg.y1 - sp * 0.4);
+            lowestInkY = Math.max(lowestInkY, bg.y0 + sp * 0.4, bg.y1 + sp * 0.4);
         }
 
-        for (const p of placed) {
+        for (const p of melodyPlaced) {
             const it = p.item;
             if (it.kind !== 'note')
                 continue;
@@ -365,13 +373,8 @@ function renderSystemSvg(leadSheet, sys, {
                 highestInkY = Math.min(highestInkY, tipY - sp * 0.25);
                 lowestInkY = Math.max(lowestInkY, tipY + sp * 0.25);
             }
-            for (const h of (it.harmonies ?? [])) {
-                const hy = yForStep(h.writtenStep);
-                highestInkY = Math.min(highestInkY, hy - sp * 0.5);
-                lowestInkY = Math.max(lowestInkY, hy + sp * 0.5);
-            }
         }
-        measurePlans.push({m, mx0, mx1, mw, innerL, innerR, innerW, placed, beamTipY});
+        measurePlans.push({m, mx0, mx1, mw, innerL, innerR, innerW, placed: melodyPlaced, harmonyPlaced, beamTipY});
     }
 
     const showNoteLabels = noteNames !== 'off' || showSnapMoves;
@@ -409,7 +412,36 @@ function renderSystemSvg(leadSheet, sys, {
     const lyricBottom = showLyrics && lyricLayout.tierCount > 0
         ? lyricY + (lyricLayout.tierCount - 1) * lyricLineH + 12
         : (showNoteLabels ? noteLabelY + 12 : Math.max(staffBottomY + 18, lowestInkY + 10));
-    const height = Math.max(118, Math.round(lyricBottom));
+
+    // The harmony practice staff under the lyrics, with its own note labels.
+    const harmonyStaff = leadSheet.harmonyStaff;
+    let harmony = null;
+    if (harmonyStaff) {
+        const aboveH = Math.max(sp * 1.2, Math.max(0, sys.harmonyMaxStep - STAFF_TOP_STEP) * (sp * 0.5) + sp * 0.9);
+        const top = Math.round(lyricBottom + sp * 0.6 + aboveH);
+        const bottom = top + staffH;
+        const yFor = step => bottom - (step - STAFF_BOTTOM_STEP) * (sp * 0.5);
+        const tipsByMeasure = measurePlans.map(plan => beamGeometry(plan.harmonyPlaced, yFor));
+        let lowest = Math.max(bottom + sp * 0.9, yFor(27.6) + (harmonyStaff.clef === 'treble-8vb' ? sp * 1.35 : sp * 0.55));
+        for (const tips of tipsByMeasure) {
+            for (const bg of tips.values())
+                lowest = Math.max(lowest, bg.y0 + sp * 0.4, bg.y1 + sp * 0.4);
+        }
+        for (const plan of measurePlans) {
+            for (const {item: it} of plan.harmonyPlaced) {
+                if (it.kind !== 'note')
+                    continue;
+                const ny = yFor(it.writtenStep);
+                lowest = Math.max(lowest, ny + sp * 0.65);
+                if (it.stem && it.beamGroup === null)
+                    lowest = Math.max(lowest, ny - it.stemDir * stemLen + sp * 0.25);
+            }
+        }
+        const labelY = Math.round(Math.max(bottom + 18, lowest + 13));
+        harmony = {top, bottom, yFor, tipsByMeasure, labelY, end: showNoteLabels ? labelY + 12 : lowest + 10};
+    }
+    const systemInkBottom = harmony ? harmony.bottom : staffBottomY;
+    const height = Math.max(118, Math.round(harmony ? harmony.end : lyricBottom));
 
     const svg = svgEl('svg', {
         class: 'ls-system-svg',
@@ -431,7 +463,7 @@ function renderSystemSvg(leadSheet, sys, {
             x: mx0,
             y: staffTopY - sp * 1.4,
             width: mw,
-            height: staffH + sp * 2.8,
+            height: systemInkBottom - staffTopY + sp * 2.8,
             fill: isBarSelected ? 'rgba(37, 99, 235, 0.12)' : 'transparent',
         });
         if (editable) {
@@ -442,46 +474,260 @@ function renderSystemSvg(leadSheet, sys, {
     }
     svg.append(bgLayer);
 
-    // Layer 1: 5 black staff lines + left closing barline + clef/key/time.
+    // Layer 1: each staff's 5 black lines + left closing barline + clef/key/time.
     const staffLayer = svgEl('g');
-    for (let li = 0; li < 5; li++) {
-        const ly = Math.round(staffTopY + li * sp) + 0.5;
+    const drawStaffFrame = (top, yFor, clef) => {
+        for (let li = 0; li < 5; li++) {
+            const ly = Math.round(top + li * sp) + 0.5;
+            staffLayer.append(svgEl('line', {
+                x1: staffLeft, y1: ly, x2: usedStaffRight, y2: ly, stroke: '#000000', 'stroke-width': 1.1,
+            }));
+        }
         staffLayer.append(svgEl('line', {
-            x1: staffLeft, y1: ly, x2: usedStaffRight, y2: ly, stroke: '#000000', 'stroke-width': 1.1,
+            x1: staffLeft + 0.5, y1: top, x2: staffLeft + 0.5, y2: top + staffH, stroke: '#000000', 'stroke-width': 1.6,
         }));
-    }
-    staffLayer.append(svgEl('line', {
-        x1: staffLeft + 0.5, y1: staffTopY, x2: staffLeft + 0.5, y2: staffBottomY, stroke: '#000000', 'stroke-width': 1.6,
-    }));
-    drawSvgClef(staffLayer, clefX, yForStep, sp, leadSheet.clef === 'treble-8vb');
-    for (let i = 0; i < leadSheet.keySig.accidentals.length; i++) {
-        const acc = leadSheet.keySig.accidentals[i];
-        drawSvgAccidental(staffLayer, acc.kind, keySigStartX + i * sp * 0.92, yForStep(acc.step), sp);
-    }
-    if (isFirst && timeSigX !== null) {
-        staffLayer.append(svgEl('text', {
-            x: timeSigX, y: staffTopY + sp * 1.75, fill: '#000000', class: 'ls-time-sig',
-            'font-size': Math.round(sp * 2.2), 'font-weight': '800', 'text-anchor': 'middle',
-        }, String(leadSheet.meter?.[0] ?? 4)));
-        staffLayer.append(svgEl('text', {
-            x: timeSigX, y: staffTopY + sp * 3.75, fill: '#000000', class: 'ls-time-sig',
-            'font-size': Math.round(sp * 2.2), 'font-weight': '800', 'text-anchor': 'middle',
-        }, String(leadSheet.meter?.[1] ?? 4)));
-    }
+        drawSvgClef(staffLayer, clefX, yFor, sp, clef === 'treble-8vb');
+        for (let i = 0; i < leadSheet.keySig.accidentals.length; i++) {
+            const acc = leadSheet.keySig.accidentals[i];
+            drawSvgAccidental(staffLayer, acc.kind, keySigStartX + i * sp * 0.92, yFor(acc.step), sp);
+        }
+        if (isFirst && timeSigX !== null) {
+            staffLayer.append(svgEl('text', {
+                x: timeSigX, y: top + sp * 1.75, fill: '#000000', class: 'ls-time-sig',
+                'font-size': Math.round(sp * 2.2), 'font-weight': '800', 'text-anchor': 'middle',
+            }, String(leadSheet.meter?.[0] ?? 4)));
+            staffLayer.append(svgEl('text', {
+                x: timeSigX, y: top + sp * 3.75, fill: '#000000', class: 'ls-time-sig',
+                'font-size': Math.round(sp * 2.2), 'font-weight': '800', 'text-anchor': 'middle',
+            }, String(leadSheet.meter?.[1] ?? 4)));
+        }
+    };
+    drawStaffFrame(staffTopY, yForStep, leadSheet.clef);
+    if (harmony)
+        drawStaffFrame(harmony.top, harmony.yFor, harmonyStaff.clef);
     svg.append(staffLayer);
 
     // Layer 2: Measures (barlines, chords, rests, notes, beams, ties, labels, lyrics).
     const notesLayer = svgEl('g');
     const playheadLine = svgEl('line', {
         class: 'ls-playhead',
-        x1: 0, y1: staffTopY - sp * 1.2, x2: 0, y2: staffBottomY + sp * 1.2,
+        x1: 0, y1: staffTopY - sp * 1.2, x2: 0, y2: systemInkBottom + sp * 1.2,
         stroke: '#b91c1c', 'stroke-width': 2.2, visibility: 'hidden',
     });
 
+    const drawBarline = (mx1, isSongEnd, top, bottom) => {
+        if (isSongEnd) {
+            notesLayer.append(svgEl('line', {x1: mx1 - 5.5, y1: top, x2: mx1 - 5.5, y2: bottom, stroke: '#000000', 'stroke-width': 1.2}));
+            notesLayer.append(svgEl('line', {x1: mx1 - 1, y1: top, x2: mx1 - 1, y2: bottom, stroke: '#000000', 'stroke-width': 3}));
+        } else {
+            notesLayer.append(svgEl('line', {x1: mx1, y1: top, x2: mx1, y2: bottom, stroke: '#000000', 'stroke-width': 1.3}));
+        }
+    };
+
+    const drawMultiRest = (m, mx0, mx1, yFor) => {
+        const midY = yFor(34);
+        const bl = mx0 + Math.min((mx1 - mx0) * 0.22, 22);
+        const br = mx1 - Math.min((mx1 - mx0) * 0.22, 22);
+        notesLayer.append(svgEl('rect', {x: bl, y: midY - sp * 0.42, width: Math.max(14, br - bl), height: sp * 0.84, fill: '#000000'}));
+        notesLayer.append(svgEl('line', {x1: bl, y1: yFor(36), x2: bl, y2: yFor(32), stroke: '#000000', 'stroke-width': 1.8}));
+        notesLayer.append(svgEl('line', {x1: br, y1: yFor(36), x2: br, y2: yFor(32), stroke: '#000000', 'stroke-width': 1.8}));
+        notesLayer.append(svgEl('text', {
+            x: (mx0 + mx1) / 2, y: yFor(40.2), fill: '#000000',
+            'font-size': 14, 'font-weight': '800', 'text-anchor': 'middle',
+        }, String(m.multiRest)));
+    };
+
+    // One staff's notes and rests in a measure. Harmony notes are not editable;
+    // they light up with the melody note they follow during playback.
+    const drawNotes = (entries, m, {yFor, tips, labelY, out, onHarmonyStaff}) => {
+        let lastNoteLabelRightX = -Infinity;
+        for (const p of entries) {
+            const it = p.item;
+            if (it.kind === 'rest') {
+                drawSvgRest(notesLayer, it, p.x, yFor, sp);
+                continue;
+            }
+            if (it.kind !== 'note')
+                continue;
+
+            const ny = yFor(it.writtenStep);
+            const isSelected = !onHarmonyStaff && selectedNoteId !== null && it.noteId === selectedNoteId;
+            const ng = onHarmonyStaff
+                ? svgEl('g', {class: 'ls-harmony-note', 'data-follows-note-id': it.followsNoteId})
+                : svgEl('g', {
+                    class: `ls-note${isSelected ? ' ls-note-selected' : ''}${it.edited ? ' ls-note-edited' : ''}`,
+                    'data-note-id': it.noteId,
+                    'data-item-id': it.id,
+                });
+
+            ng.append(svgEl('circle', {
+                class: 'ls-note-active-halo',
+                cx: p.x, cy: ny, r: sp * 1.08,
+                fill: '#fde047', visibility: 'hidden',
+            }));
+
+            if (isSelected) {
+                ng.append(svgEl('circle', {
+                    cx: p.x, cy: ny, r: sp * 1.25,
+                    fill: 'rgba(253, 224, 71, 0.72)', stroke: '#1d4ed8', 'stroke-width': 2.5,
+                }));
+            }
+
+            const halfW = rx + sp * 0.38;
+            if (it.writtenStep <= STAFF_BOTTOM_STEP - 2) {
+                for (let step = STAFF_BOTTOM_STEP - 2; step >= it.writtenStep; step -= 2) {
+                    const ly = yFor(step);
+                    ng.append(svgEl('line', {x1: p.x - halfW, y1: ly, x2: p.x + halfW, y2: ly, stroke: '#000000', 'stroke-width': 1.2}));
+                }
+            }
+            if (it.writtenStep >= STAFF_TOP_STEP + 2) {
+                for (let step = STAFF_TOP_STEP + 2; step <= it.writtenStep; step += 2) {
+                    const ly = yFor(step);
+                    ng.append(svgEl('line', {x1: p.x - halfW, y1: ly, x2: p.x + halfW, y2: ly, stroke: '#000000', 'stroke-width': 1.2}));
+                }
+            }
+
+            if (showSnapMoves && !it.tieFromPrev && it.snapDelta) {
+                const ghostX = p.x - sp * 1.08;
+                let ghostY = yFor(it.rawWrittenStep ?? it.writtenStep);
+                if (Math.abs(ghostY - ny) < sp * 0.35)
+                    ghostY = ny + (it.snapDelta > 0 ? sp * 0.65 : -sp * 0.65);
+                const dirSign = ny < ghostY ? -1 : 1;
+                const aStart = ghostY + dirSign * Math.max(2.6, sp * 0.34);
+                const head = Math.max(3.2, sp * 0.38);
+                ng.append(svgEl('circle', {
+                    cx: ghostX, cy: ghostY, r: Math.max(2.3, sp * 0.3),
+                    fill: '#ffffff', stroke: '#c2410c', 'stroke-width': 1.7,
+                }));
+                ng.append(svgEl('path', {
+                    d: `M ${ghostX} ${aStart} L ${ghostX} ${ny} M ${ghostX - head * 0.65} ${ny - dirSign * head} L ${ghostX} ${ny} L ${ghostX + head * 0.65} ${ny - dirSign * head}`,
+                    fill: 'none', stroke: '#c2410c', 'stroke-width': 1.7, 'stroke-linecap': 'round', 'stroke-linejoin': 'round',
+                }));
+            }
+
+            const noteX = p.x + (it.headShiftX ? it.headShiftX * sp * 1.15 : 0);
+            const noteInk = (leadSheet.hasMultipleVoices && it.voice === 2) ? '#1e3a8a' : '#000000';
+            if (it.accidental)
+                drawSvgAccidental(ng, it.accidental, noteX - sp * 1.15, ny, sp);
+
+            const isWhole = it.figure === 'whole';
+            const nrx = sp * (isWhole ? 0.72 : 0.62);
+            const nry = sp * 0.45;
+            ng.append(svgEl('ellipse', {
+                cx: noteX, cy: ny, rx: nrx, ry: nry,
+                transform: isWhole ? null : `rotate(-20 ${noteX} ${ny})`,
+                fill: it.hollow ? '#ffffff' : noteInk,
+                stroke: noteInk,
+                'stroke-width': it.hollow ? 2.0 : 0,
+            }));
+
+            if (it.dots > 0) {
+                const dotY = (it.writtenStep % 2 === 0) ? ny - sp * 0.42 : ny;
+                ng.append(svgEl('circle', {cx: noteX + rx + sp * 0.36, cy: dotY, r: 1.6, fill: noteInk}));
+            }
+
+            if (it.stem) {
+                const dir = it.stemDir;
+                const stemX = noteX + (dir > 0 ? rx - 0.6 : -rx + 0.6);
+                let tipY = ny - dir * stemLen;
+                if (it.beamGroup !== null && tips.has(it.beamGroup)) {
+                    const bg = tips.get(it.beamGroup);
+                    const t = bg.x1 > bg.x0 ? (stemX - bg.x0) / (bg.x1 - bg.x0) : 0;
+                    tipY = bg.y0 + t * (bg.y1 - bg.y0);
+                }
+                ng.append(svgEl('line', {x1: stemX, y1: ny, x2: stemX, y2: tipY, stroke: noteInk, 'stroke-width': 1.35}));
+                if (it.beamGroup === null && it.flags > 0) {
+                    for (let f = 0; f < it.flags; f++) {
+                        const y0 = tipY + (dir > 0 ? f * sp * 0.62 : -f * sp * 0.62);
+                        const dy = dir > 0 ? sp * 1.35 : -sp * 1.35;
+                        ng.append(svgEl('path', {
+                            d: `M ${stemX} ${y0} C ${stemX + sp * 0.85} ${y0 + dy * 0.35}, ${stemX + sp * 0.92} ${y0 + dy * 0.78}, ${stemX + sp * 0.35} ${y0 + dy}`,
+                            fill: 'none', stroke: noteInk, 'stroke-width': 2.0, 'stroke-linecap': 'round',
+                        }));
+                    }
+                }
+            }
+
+            if (showNoteLabels && !it.tieFromPrev && !(leadSheet.hasMultipleVoices && it.voice === 2)) {
+                let lbl = '';
+                let lblFill = noteInk;
+                let lblWeight = isSelected ? '800' : '600';
+                if (showSnapMoves && it.snapDelta) {
+                    const fromName = String(it.rawNoteName ?? '').replace(/\d+$/u, '');
+                    const toName = String(it.noteName ?? '').replace(/\d+$/u, '');
+                    lbl = `${fromName}\u2192${toName}`;
+                    lblFill = '#c2410c';
+                    lblWeight = '800';
+                } else if (noteNames === 'degrees') {
+                    lbl = it.degree;
+                } else if (noteNames === 'letters') {
+                    lbl = it.noteName;
+                }
+                if (lbl) {
+                    const approxW = lbl.length * 6;
+                    if (noteX - approxW / 2 >= lastNoteLabelRightX + 2 || (showSnapMoves && it.snapDelta)) {
+                        ng.append(svgEl('text', {
+                            x: noteX, y: labelY, fill: lblFill,
+                            'font-size': 10, 'font-weight': lblWeight, 'text-anchor': 'middle',
+                        }, lbl));
+                        lastNoteLabelRightX = Math.max(lastNoteLabelRightX, noteX + approxW / 2);
+                    }
+                }
+            }
+
+            if (editable && !onHarmonyStaff) {
+                const hit = svgEl('circle', {cx: noteX, cy: ny, r: 13, fill: 'transparent', style: 'cursor:pointer'});
+                ng.append(hit);
+                ng.addEventListener('click', ev => {
+                    ev.stopPropagation();
+                    onSelectNote(it, m);
+                });
+            }
+
+            notesLayer.append(ng);
+            out.push({x: noteX, ny, item: it});
+        }
+    };
+
+    const drawBeams = tips => {
+        for (const bg of tips.values()) {
+            const thick = 3.3;
+            const beamFill = (leadSheet.hasMultipleVoices && bg.group?.[0]?.item?.voice === 2) ? '#1e3a8a' : '#000000';
+            const pts = `${bg.x0},${bg.y0} ${bg.x1},${bg.y1} ${bg.x1},${bg.y1 + bg.dir * thick} ${bg.x0},${bg.y0 + bg.dir * thick}`;
+            notesLayer.append(svgEl('polygon', {points: pts, fill: beamFill}));
+            for (let i = 0; i < bg.group.length; i++) {
+                const g = bg.group[i];
+                if (g.item.flags < 2)
+                    continue;
+                const gx = g.x + (bg.dir > 0 ? rx - 0.6 : -rx + 0.6);
+                const nextHas2 = i + 1 < bg.group.length && bg.group[i + 1].item.flags >= 2;
+                const prevHas2 = i > 0 && bg.group[i - 1].item.flags >= 2;
+                let bx0 = gx;
+                let bx1 = gx;
+                if (nextHas2)
+                    bx1 = bg.group[i + 1].x + (bg.dir > 0 ? rx - 0.6 : -rx + 0.6);
+                else if (!prevHas2)
+                    if (i + 1 < bg.group.length) bx1 = gx + sp * 0.9; else bx0 = gx - sp * 0.9;
+                else
+                    continue;
+                const t0 = bg.x1 > bg.x0 ? (bx0 - bg.x0) / (bg.x1 - bg.x0) : 0;
+                const t1 = bg.x1 > bg.x0 ? (bx1 - bg.x0) / (bg.x1 - bg.x0) : 0;
+                const off = bg.dir * (thick + 2.2);
+                const by0 = bg.y0 + t0 * (bg.y1 - bg.y0) + off;
+                const by1 = bg.y0 + t1 * (bg.y1 - bg.y0) + off;
+                notesLayer.append(svgEl('polygon', {
+                    points: `${bx0},${by0} ${bx1},${by1} ${bx1},${by1 + bg.dir * 2.7} ${bx0},${by0 + bg.dir * 2.7}`,
+                    fill: '#000000',
+                }));
+            }
+        }
+    };
+
     const allPlacedNotes = [];
+    const harmonyPlacedNotes = [];
     const measureMeta = [];
     for (let mi = 0; mi < mCount; mi++) {
-        const {m, mx0, mx1, innerL, innerW, placed, beamTipY} = measurePlans[mi];
+        const {m, mx0, mx1, innerL, innerW, placed, harmonyPlaced, beamTipY} = measurePlans[mi];
         measureMeta.push({barNumber: m.barNumber, innerL, innerW});
 
         // Measure number (pure black; click to audition MIDI from this bar).
@@ -502,12 +748,10 @@ function renderSystemSvg(leadSheet, sys, {
         }
 
         // Right barline.
-        if (m.barEnd >= leadSheet.totalBars) {
-            notesLayer.append(svgEl('line', {x1: mx1 - 5.5, y1: staffTopY, x2: mx1 - 5.5, y2: staffBottomY, stroke: '#000000', 'stroke-width': 1.2}));
-            notesLayer.append(svgEl('line', {x1: mx1 - 1, y1: staffTopY, x2: mx1 - 1, y2: staffBottomY, stroke: '#000000', 'stroke-width': 3}));
-        } else {
-            notesLayer.append(svgEl('line', {x1: mx1, y1: staffTopY, x2: mx1, y2: staffBottomY, stroke: '#000000', 'stroke-width': 1.3}));
-        }
+        const isSongEnd = m.barEnd >= leadSheet.totalBars;
+        drawBarline(mx1, isSongEnd, staffTopY, staffBottomY);
+        if (harmony)
+            drawBarline(mx1, isSongEnd, harmony.top, harmony.bottom);
 
         // Clickable chord symbols above the staff (plus clickable "+Ch" slot on beat 0 when chords shown).
         if (showChords) {
@@ -551,210 +795,18 @@ function renderSystemSvg(leadSheet, sys, {
         }
 
         if (m.multiRest > 0) {
-            const midY = yForStep(34);
-            const bl = mx0 + Math.min((mx1 - mx0) * 0.22, 22);
-            const br = mx1 - Math.min((mx1 - mx0) * 0.22, 22);
-            notesLayer.append(svgEl('rect', {x: bl, y: midY - sp * 0.42, width: Math.max(14, br - bl), height: sp * 0.84, fill: '#000000'}));
-            notesLayer.append(svgEl('line', {x1: bl, y1: yForStep(36), x2: bl, y2: yForStep(32), stroke: '#000000', 'stroke-width': 1.8}));
-            notesLayer.append(svgEl('line', {x1: br, y1: yForStep(36), x2: br, y2: yForStep(32), stroke: '#000000', 'stroke-width': 1.8}));
-            notesLayer.append(svgEl('text', {
-                x: (mx0 + mx1) / 2, y: yForStep(40.2), fill: '#000000',
-                'font-size': 14, 'font-weight': '800', 'text-anchor': 'middle',
-            }, String(m.multiRest)));
+            drawMultiRest(m, mx0, mx1, yForStep);
+            if (harmony)
+                drawMultiRest(m, mx0, mx1, harmony.yFor);
             continue;
         }
 
-        let lastNoteLabelRightX = -Infinity;
-        for (let pi = 0; pi < placed.length; pi++) {
-            const p = placed[pi];
-            const it = p.item;
-            if (it.kind === 'rest') {
-                drawSvgRest(notesLayer, it, p.x, yForStep, sp);
-                continue;
-            }
-            if (it.kind !== 'note')
-                continue;
-
-            const ny = yForStep(it.writtenStep);
-            const isSelected = selectedNoteId !== null && it.noteId === selectedNoteId;
-            const ng = svgEl('g', {
-                class: `ls-note${isSelected ? ' ls-note-selected' : ''}${it.edited ? ' ls-note-edited' : ''}`,
-                'data-note-id': it.noteId,
-                'data-item-id': it.id,
-            });
-
-            ng.append(svgEl('circle', {
-                class: 'ls-note-active-halo',
-                cx: p.x, cy: ny, r: sp * 1.08,
-                fill: '#fde047', visibility: 'hidden',
-            }));
-
-            if (isSelected) {
-                ng.append(svgEl('circle', {
-                    cx: p.x, cy: ny, r: sp * 1.25,
-                    fill: 'rgba(253, 224, 71, 0.72)', stroke: '#1d4ed8', 'stroke-width': 2.5,
-                }));
-            }
-
-            for (const h of (it.harmonies ?? [])) {
-                const hy = yForStep(h.writtenStep);
-                const col = h.direction === 'above' ? '#1d4ed8' : '#15803d';
-                const drx = sp * 0.36;
-                const dry = sp * 0.24;
-                ng.append(svgEl('polygon', {
-                    points: `${p.x},${hy - dry} ${p.x + drx},${hy} ${p.x},${hy + dry} ${p.x - drx},${hy}`,
-                    fill: '#ffffff', stroke: col, 'stroke-width': 1.4,
-                }));
-            }
-
-            const halfW = rx + sp * 0.38;
-            if (it.writtenStep <= STAFF_BOTTOM_STEP - 2) {
-                for (let step = STAFF_BOTTOM_STEP - 2; step >= it.writtenStep; step -= 2) {
-                    const ly = yForStep(step);
-                    ng.append(svgEl('line', {x1: p.x - halfW, y1: ly, x2: p.x + halfW, y2: ly, stroke: '#000000', 'stroke-width': 1.2}));
-                }
-            }
-            if (it.writtenStep >= STAFF_TOP_STEP + 2) {
-                for (let step = STAFF_TOP_STEP + 2; step <= it.writtenStep; step += 2) {
-                    const ly = yForStep(step);
-                    ng.append(svgEl('line', {x1: p.x - halfW, y1: ly, x2: p.x + halfW, y2: ly, stroke: '#000000', 'stroke-width': 1.2}));
-                }
-            }
-
-            if (showSnapMoves && !it.tieFromPrev && it.snapDelta) {
-                const ghostX = p.x - sp * 1.08;
-                let ghostY = yForStep(it.rawWrittenStep ?? it.writtenStep);
-                if (Math.abs(ghostY - ny) < sp * 0.35)
-                    ghostY = ny + (it.snapDelta > 0 ? sp * 0.65 : -sp * 0.65);
-                const dirSign = ny < ghostY ? -1 : 1;
-                const aStart = ghostY + dirSign * Math.max(2.6, sp * 0.34);
-                const head = Math.max(3.2, sp * 0.38);
-                ng.append(svgEl('circle', {
-                    cx: ghostX, cy: ghostY, r: Math.max(2.3, sp * 0.3),
-                    fill: '#ffffff', stroke: '#c2410c', 'stroke-width': 1.7,
-                }));
-                ng.append(svgEl('path', {
-                    d: `M ${ghostX} ${aStart} L ${ghostX} ${ny} M ${ghostX - head * 0.65} ${ny - dirSign * head} L ${ghostX} ${ny} L ${ghostX + head * 0.65} ${ny - dirSign * head}`,
-                    fill: 'none', stroke: '#c2410c', 'stroke-width': 1.7, 'stroke-linecap': 'round', 'stroke-linejoin': 'round',
-                }));
-            }
-
-            const noteX = p.x + (it.headShiftX ? it.headShiftX * sp * 1.15 : 0);
-            const noteInk = (leadSheet.hasMultipleVoices && it.voice === 2) ? '#1e3a8a' : '#000000';
-            if (it.accidental)
-                drawSvgAccidental(ng, it.accidental, noteX - sp * 1.15, ny, sp);
-
-            const isWhole = it.figure === 'whole';
-            const nrx = sp * (isWhole ? 0.72 : 0.62);
-            const nry = sp * 0.45;
-            ng.append(svgEl('ellipse', {
-                cx: noteX, cy: ny, rx: nrx, ry: nry,
-                transform: isWhole ? null : `rotate(-20 ${noteX} ${ny})`,
-                fill: it.hollow ? '#ffffff' : noteInk,
-                stroke: noteInk,
-                'stroke-width': it.hollow ? 2.0 : 0,
-            }));
-
-            if (it.dots > 0) {
-                const dotY = (it.writtenStep % 2 === 0) ? ny - sp * 0.42 : ny;
-                ng.append(svgEl('circle', {cx: noteX + rx + sp * 0.36, cy: dotY, r: 1.6, fill: noteInk}));
-            }
-
-            if (it.stem) {
-                const dir = it.stemDir;
-                const stemX = noteX + (dir > 0 ? rx - 0.6 : -rx + 0.6);
-                let tipY = ny - dir * stemLen;
-                if (it.beamGroup !== null && beamTipY.has(it.beamGroup)) {
-                    const bg = beamTipY.get(it.beamGroup);
-                    const t = bg.x1 > bg.x0 ? (stemX - bg.x0) / (bg.x1 - bg.x0) : 0;
-                    tipY = bg.y0 + t * (bg.y1 - bg.y0);
-                }
-                ng.append(svgEl('line', {x1: stemX, y1: ny, x2: stemX, y2: tipY, stroke: noteInk, 'stroke-width': 1.35}));
-                if (it.beamGroup === null && it.flags > 0) {
-                    for (let f = 0; f < it.flags; f++) {
-                        const y0 = tipY + (dir > 0 ? f * sp * 0.62 : -f * sp * 0.62);
-                        const dy = dir > 0 ? sp * 1.35 : -sp * 1.35;
-                        ng.append(svgEl('path', {
-                            d: `M ${stemX} ${y0} C ${stemX + sp * 0.85} ${y0 + dy * 0.35}, ${stemX + sp * 0.92} ${y0 + dy * 0.78}, ${stemX + sp * 0.35} ${y0 + dy}`,
-                            fill: 'none', stroke: noteInk, 'stroke-width': 2.0, 'stroke-linecap': 'round',
-                        }));
-                    }
-                }
-            }
-
-            if (showNoteLabels && !it.tieFromPrev && !(leadSheet.hasMultipleVoices && it.voice === 2)) {
-                let lbl = '';
-                let lblFill = noteInk;
-                let lblWeight = isSelected ? '800' : '600';
-                if (showSnapMoves && it.snapDelta) {
-                    const fromName = String(it.rawNoteName ?? '').replace(/\d+$/u, '');
-                    const toName = String(it.noteName ?? '').replace(/\d+$/u, '');
-                    lbl = `${fromName}\u2192${toName}`;
-                    lblFill = '#c2410c';
-                    lblWeight = '800';
-                } else if (noteNames === 'degrees') {
-                    lbl = it.degree;
-                } else if (noteNames === 'letters') {
-                    lbl = it.noteName;
-                }
-                if (lbl) {
-                    const approxW = lbl.length * 6;
-                    if (noteX - approxW / 2 >= lastNoteLabelRightX + 2 || (showSnapMoves && it.snapDelta)) {
-                        ng.append(svgEl('text', {
-                            x: noteX, y: noteLabelY, fill: lblFill,
-                            'font-size': 10, 'font-weight': lblWeight, 'text-anchor': 'middle',
-                        }, lbl));
-                        lastNoteLabelRightX = Math.max(lastNoteLabelRightX, noteX + approxW / 2);
-                    }
-                }
-            }
-
-            if (editable) {
-                const hit = svgEl('circle', {cx: noteX, cy: ny, r: 13, fill: 'transparent', style: 'cursor:pointer'});
-                ng.append(hit);
-                ng.addEventListener('click', ev => {
-                    ev.stopPropagation();
-                    onSelectNote(it, m);
-                });
-            }
-
-            notesLayer.append(ng);
-            allPlacedNotes.push({x: noteX, ny, item: it});
+        drawNotes(placed, m, {yFor: yForStep, tips: beamTipY, labelY: noteLabelY, out: allPlacedNotes, onHarmonyStaff: false});
+        drawBeams(beamTipY);
+        if (harmony) {
+            drawNotes(harmonyPlaced, m, {yFor: harmony.yFor, tips: harmony.tipsByMeasure[mi], labelY: harmony.labelY, out: harmonyPlacedNotes, onHarmonyStaff: true});
+            drawBeams(harmony.tipsByMeasure[mi]);
         }
-
-        // Beams.
-        for (const bg of beamTipY.values()) {
-            const thick = 3.3;
-            const beamFill = (leadSheet.hasMultipleVoices && bg.group?.[0]?.item?.voice === 2) ? '#1e3a8a' : '#000000';
-            const pts = `${bg.x0},${bg.y0} ${bg.x1},${bg.y1} ${bg.x1},${bg.y1 + bg.dir * thick} ${bg.x0},${bg.y0 + bg.dir * thick}`;
-            notesLayer.append(svgEl('polygon', {points: pts, fill: beamFill}));
-            for (let i = 0; i < bg.group.length; i++) {
-                const g = bg.group[i];
-                if (g.item.flags < 2)
-                    continue;
-                const gx = g.x + (bg.dir > 0 ? rx - 0.6 : -rx + 0.6);
-                const nextHas2 = i + 1 < bg.group.length && bg.group[i + 1].item.flags >= 2;
-                const prevHas2 = i > 0 && bg.group[i - 1].item.flags >= 2;
-                let bx0 = gx;
-                let bx1 = gx;
-                if (nextHas2)
-                    bx1 = bg.group[i + 1].x + (bg.dir > 0 ? rx - 0.6 : -rx + 0.6);
-                else if (!prevHas2)
-                    if (i + 1 < bg.group.length) bx1 = gx + sp * 0.9; else bx0 = gx - sp * 0.9;
-                else
-                    continue;
-                const t0 = bg.x1 > bg.x0 ? (bx0 - bg.x0) / (bg.x1 - bg.x0) : 0;
-                const t1 = bg.x1 > bg.x0 ? (bx1 - bg.x0) / (bg.x1 - bg.x0) : 0;
-                const off = bg.dir * (thick + 2.2);
-                const by0 = bg.y0 + t0 * (bg.y1 - bg.y0) + off;
-                const by1 = bg.y0 + t1 * (bg.y1 - bg.y0) + off;
-                notesLayer.append(svgEl('polygon', {
-                    points: `${bx0},${by0} ${bx1},${by1} ${bx1},${by1 + bg.dir * 2.7} ${bx0},${by0 + bg.dir * 2.7}`,
-                    fill: '#000000',
-                }));
-            }
-        }
-
     }
 
     // Multi-tier / shrink-to-fit system lyrics (ZERO truncation, ZERO overlap!).
@@ -777,27 +829,31 @@ function renderSystemSvg(leadSheet, sys, {
         }
     }
 
-    // Ties across adjacent notes / barlines.
-    for (let i = 0; i < allPlacedNotes.length; i++) {
-        const cur = allPlacedNotes[i];
-        if (!cur.item.tieToNext)
-            continue;
-        const bulge = cur.item.stemDir > 0 ? sp * 0.85 : -sp * 0.85;
-        const yOff = bulge > 0 ? sp * 0.36 : -sp * 0.36;
-        const x1 = cur.x + sp * 0.42;
-        const y1 = cur.ny + yOff;
-        let x2 = Math.min(usedStaffRight, cur.x + sp * 1.8);
-        let y2 = y1;
-        if (i + 1 < allPlacedNotes.length && allPlacedNotes[i + 1].item.noteId === cur.item.noteId) {
-            x2 = allPlacedNotes[i + 1].x - sp * 0.42;
-            y2 = allPlacedNotes[i + 1].ny + yOff;
+    // Ties across adjacent notes / barlines, per staff.
+    const drawTies = notes => {
+        for (let i = 0; i < notes.length; i++) {
+            const cur = notes[i];
+            if (!cur.item.tieToNext)
+                continue;
+            const bulge = cur.item.stemDir > 0 ? sp * 0.85 : -sp * 0.85;
+            const yOff = bulge > 0 ? sp * 0.36 : -sp * 0.36;
+            const x1 = cur.x + sp * 0.42;
+            const y1 = cur.ny + yOff;
+            let x2 = Math.min(usedStaffRight, cur.x + sp * 1.8);
+            let y2 = y1;
+            if (i + 1 < notes.length && notes[i + 1].item.noteId === cur.item.noteId) {
+                x2 = notes[i + 1].x - sp * 0.42;
+                y2 = notes[i + 1].ny + yOff;
+            }
+            const midY = (y1 + y2) / 2 + bulge;
+            notesLayer.append(svgEl('path', {
+                d: `M ${x1} ${y1} C ${x1 + (x2 - x1) * 0.28} ${midY}, ${x1 + (x2 - x1) * 0.72} ${midY}, ${x2} ${y2}`,
+                fill: 'none', stroke: '#000000', 'stroke-width': 1.4, 'stroke-linecap': 'round',
+            }));
         }
-        const midY = (y1 + y2) / 2 + bulge;
-        notesLayer.append(svgEl('path', {
-            d: `M ${x1} ${y1} C ${x1 + (x2 - x1) * 0.28} ${midY}, ${x1 + (x2 - x1) * 0.72} ${midY}, ${x2} ${y2}`,
-            fill: 'none', stroke: '#000000', 'stroke-width': 1.4, 'stroke-linecap': 'round',
-        }));
-    }
+    };
+    drawTies(allPlacedNotes);
+    drawTies(harmonyPlacedNotes);
 
     svg.append(notesLayer);
     svg.append(playheadLine);
@@ -920,7 +976,7 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
             cfgChoice('Page turns', 'score-paging', [['page', 'Flip page'], ['scroll', 'Scroll 1 row']]),
             cfgChoice('Note labels', 'score-note-names', [['off', 'Off'], ['letters', 'Letters'], ['degrees', 'Degrees']]),
             cfgChoice('Vocal voices', 'score-voices', [['both', 'Both'], ['top', 'Top'], ['bottom', 'Bottom']]),
-            cfgChoice('Harmony 3rds', 'score-harmony', [['off', 'Off'], ['above', 'Above'], ['below', 'Below'], ['both', 'Both']]),
+            cfgChoice('Harmony', 'score-harmony', [['off', 'Off'], ['below', 'Below'], ['above', 'Above']]),
             cfgChoice('Scale snap', 'score-scale-snap', [['off', 'Off'], ['soft', 'Soft'], ['strict', 'Strict']]),
         ),
         el('div', {class: 'ls-cfg-row'},
@@ -1061,10 +1117,12 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
     // Off at first: Play MIDI sounds only the main line until asked for more.
     let midiPlaySecondVoice = false;
     let midiPlayChords = true;
+    let midiPlayHarmony = true;
     let midiPlayClick = false;
     let midiSchedId = 0;
     let midiMelIdx = 0;
     let midiChordIdx = 0;
+    let midiHarmonyIdx = 0;
     let midiBeatIdx = 0;
     let midiActiveNodes = [];
 
@@ -1184,6 +1242,8 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
         if (midiMelIdx < 0) midiMelIdx = midiPlan.melody.length;
         midiChordIdx = midiPlan.chords.findIndex(c => c.end > startSec + 0.01);
         if (midiChordIdx < 0) midiChordIdx = midiPlan.chords.length;
+        midiHarmonyIdx = midiPlan.harmony.findIndex(n => n.end > startSec + 0.01);
+        if (midiHarmonyIdx < 0) midiHarmonyIdx = midiPlan.harmony.length;
         midiBeatIdx = midiPlan.beats.findIndex(b => b.time >= startSec - 0.01);
         if (midiBeatIdx < 0) midiBeatIdx = midiPlan.beats.length;
 
@@ -1217,6 +1277,20 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
                 if (!span)
                     continue;
                 schedulePianoVoice(audioCtx, n.midi, span.when, span.duration, 0.22, true);
+            }
+            while (midiHarmonyIdx < midiPlan.harmony.length && midiPlan.harmony[midiHarmonyIdx].start <= horizon) {
+                const n = midiPlan.harmony[midiHarmonyIdx++];
+                if (!midiPlayHarmony)
+                    continue;
+                const span = schedulePlaybackSpan(n.start, n.end, {
+                    startSongTime: midiStartSongTime,
+                    startCtxTime: midiStartCtxTime,
+                    speed: midiSpeed,
+                    minDuration: 0.05,
+                });
+                if (!span)
+                    continue;
+                schedulePianoVoice(audioCtx, n.midi, span.when, span.duration, 0.18, true);
             }
             while (midiChordIdx < midiPlan.chords.length && midiPlan.chords[midiChordIdx].start <= horizon) {
                 const ch = midiPlan.chords[midiChordIdx++];
@@ -1311,7 +1385,19 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
         onClick: () => set?.('score-voices', model.values?.['score-voices'] === 'top' ? 'both' : 'top'),
     }, 'Show 2nd voice');
     cfgUpdaters.push(vals => sheetVoice2Btn.setAttribute('aria-pressed', String(vals['score-voices'] !== 'top')));
+    // Sounds the harmony practice part drawn on the lower staff.
+    const midiHarmonyBtn = el('button', {
+        type: 'button', class: 'check-chip compact', 'aria-pressed': 'true', hidden: 'hidden',
+        title: 'Sound the harmony part in Play MIDI',
+        onClick: () => {
+            midiPlayHarmony = !midiPlayHarmony;
+            midiHarmonyBtn.setAttribute('aria-pressed', String(midiPlayHarmony));
+            if (midiPlaying)
+                startMidiPlayback(midiCurrentSongTime(), {track: false});
+        },
+    }, 'Harmony');
     function syncVoiceButtons() {
+        midiHarmonyBtn.hidden = !leadSheet?.harmonyStaff;
         const hasSecond = !isSample && (payload?.score?.voiceCount ?? 1) >= 2;
         const drawn = (model.values?.['score-voices'] ?? 'both') !== 'top';
         sheetVoice2Btn.hidden = !hasSecond;
@@ -1362,7 +1448,7 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
     const songToolbar = el('div', {class: 'ls-toolbar'},
         el('div', {class: 'ls-tool-group'},
             el('span', {class: 'ls-tool-lbl'}, 'Audition'),
-            midiPlayBtn, midiMelBtn, midiVoice2Btn, midiChordsBtn, midiClickBtn, sheetVoice2Btn,
+            midiPlayBtn, midiMelBtn, midiVoice2Btn, midiHarmonyBtn, midiChordsBtn, midiClickBtn, sheetVoice2Btn,
             el('div', {class: 'seg compact'}, ...midiSpeedBtns.map(([, b]) => b)),
             midiDownloadBtn,
         ),
@@ -1941,6 +2027,16 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
             ));
         }
 
+        if (leadSheet?.harmonyError) {
+            const other = harmony === 'below' ? 'above' : 'below';
+            systemsWrap.append(el('div', {class: 'ls-paper-banner', role: 'alert'},
+                el('span', {}, `No harmony part ${harmony} this melody: ${leadSheet.harmonyError}.`),
+                el('button', {type: 'button', class: 'compact primary', onClick: () => set?.('score-harmony', other)}, `Try ${other}`),
+                el('button', {type: 'button', class: 'compact', onClick: () => set?.('score-harmony', 'off')}, 'Turn harmony off'),
+            ));
+            trackEvent?.('lead_sheet.harmony_error', {target: payload?.videoId ?? undefined, meta: {error: leadSheet.harmonyError.slice(0, 200)}});
+        }
+
         const ignoredChords = editable ? (leadSheet?.ignoredChordOverrides ?? []) : [];
         if (ignoredChords.length) {
             const removeThem = el('button', {
@@ -2063,6 +2159,8 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
                 if (pos.activeItemId) {
                     const noteG = systemsWrap.querySelector(`.ls-note[data-item-id="${CSS.escape(pos.activeItemId)}"] .ls-note-active-halo`);
                     noteG?.setAttribute('visibility', 'visible');
+                    for (const h of systemsWrap.querySelectorAll(`.ls-harmony-note[data-follows-note-id="${CSS.escape(pos.activeNoteId)}"] .ls-note-active-halo`))
+                        h.setAttribute('visibility', 'visible');
                 }
                 lastActiveItemId = pos.activeItemId;
             }

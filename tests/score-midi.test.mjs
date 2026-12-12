@@ -325,3 +325,23 @@ test('scorePayloadSignature and midiPlaybackPlanSignature detect duration-only a
 
     assert.equal(midiPlaybackPlanSignature(null), 'null');
 });
+
+test('the harmony practice part plays from its staff and is its own MIDI track', () => {
+    const sheet = sampleLeadSheetForPreview({harmony: 'below'});
+    const plan = buildMidiPlaybackPlan(sheet);
+    const staffNotes = sheet.measures.flatMap(m => m.harmonyItems).filter(it => it.kind === 'note' && !it.tieFromPrev);
+    assert.equal(plan.harmony.length, staffNotes.length);
+    for (const n of plan.harmony) {
+        const melody = plan.melody.find(m => m.noteId === n.followsNoteId && Math.abs(m.start - n.start) < 1e-9);
+        assert.ok(melody && n.midi < melody.midi, 'each harmony note sounds below the melody note it follows');
+    }
+    const offPlan = buildMidiPlaybackPlan(sampleLeadSheetForPreview({harmony: 'off'}));
+    assert.deepEqual(offPlan.harmony, []);
+    assert.notEqual(midiPlaybackPlanSignature(plan), midiPlaybackPlanSignature(offPlan), 'the harmony part changes what plays');
+
+    const text = bytes => new TextDecoder('latin1').decode(bytes);
+    const withPart = text(encodeLeadSheetMidi(sheet, {title: 'Sample'}));
+    const without = text(encodeLeadSheetMidi(sampleLeadSheetForPreview({harmony: 'off'}), {title: 'Sample'}));
+    assert.equal(withPart.match(/MTrk/gu).length, without.match(/MTrk/gu).length + 1);
+    assert.ok(withPart.includes('Harmony') && !without.includes('Harmony'));
+});

@@ -17,8 +17,6 @@ export {computeAutoBarsPerSystem, planLeadSheetPage};
 const FONT_FAMILY = 'Sans';
 const COLOR_WHITE = [1, 1, 1];
 const COLOR_BLACK = [0, 0, 0];
-const COLOR_PAPER_HARMONY_ABOVE = [0.11, 0.31, 0.85]; // #1d4ed8 deep blue (white paper)
-const COLOR_PAPER_HARMONY_BELOW = [0.08, 0.50, 0.24]; // #15803d forest green (white paper)
 const COLOR_PAPER_PLAYHEAD = [0.73, 0.11, 0.11]; // #b91c1c deep crimson playhead
 const COLOR_PAPER_ACTIVE_BG = [0.99, 0.88, 0.28]; // #fde047 gold highlight
 const COLOR_PAPER_SNAP = [0.76, 0.25, 0.05]; // #c2410c vivid burnt-orange (high contrast on white paper)
@@ -225,22 +223,6 @@ function drawNotehead(cr, x, y, sp, hollow, isWhole, rgb) {
         cr.arc(0, 0, 1, 0, Math.PI * 2);
         cr.fill();
     }
-    cr.restore();
-}
-
-function drawHarmonyDiamond(cr, x, y, sp, rgb) {
-    const rx = sp * 0.36;
-    const ry = sp * 0.24;
-    cr.save();
-    cr.setSourceRGB(rgb[0], rgb[1], rgb[2]);
-    cr.setLineWidth(Math.max(1.3, sp * 0.15));
-    cr.newPath();
-    cr.moveTo(x, y - ry);
-    cr.lineTo(x + rx, y);
-    cr.lineTo(x, y + ry);
-    cr.lineTo(x - rx, y);
-    cr.closePath();
-    cr.stroke();
     cr.restore();
 }
 
@@ -465,10 +447,6 @@ function paintLeadSheetSystem(cr, leadSheet, sys, {
                 continue;
             sysMinStep = Math.min(sysMinStep, it.writtenStep);
             sysMaxStep = Math.max(sysMaxStep, it.writtenStep);
-            for (const h of (it.harmonies ?? [])) {
-                sysMinStep = Math.min(sysMinStep, h.writtenStep);
-                sysMaxStep = Math.max(sysMaxStep, h.writtenStep);
-            }
         }
     }
 
@@ -476,7 +454,16 @@ function paintLeadSheetSystem(cr, leadSheet, sys, {
     const extraBelow = Math.max(0, STAFF_BOTTOM_STEP - sysMinStep) * (sp * 0.52);
     const clefTailExtra = leadSheet.clef === 'treble-8vb' ? sp * 1.55 : sp * 0.95;
     const topNeeded = chordH + barNumH + Math.max(sp * 1.85, extraAbove + sp * 1.45);
-    const bottomNeeded = Math.max(sp * 1.55 + clefTailExtra * 0.65, extraBelow + sp * 1.15) + noteLabelH + lyricBandH;
+    // The harmony practice staff sits under the lyrics, with room for its own
+    // ledger lines, stems and note labels (planLeadSheetPage counts the same band).
+    const harmonyStaff = leadSheet.harmonyStaff;
+    const harmonyAboveH = harmonyStaff ? Math.max(sp * 1.2, Math.max(0, sys.harmonyMaxStep - STAFF_TOP_STEP) * (sp * 0.52) + sp * 0.9) : 0;
+    const harmonyBandH = harmonyStaff
+        ? Math.round(sp * 0.6 + harmonyAboveH + staffH
+            + Math.max(sp * 1.55 + (harmonyStaff.clef === 'treble-8vb' ? sp * 1.55 : sp * 0.95) * 0.65, Math.max(0, STAFF_BOTTOM_STEP - sys.harmonyMinStep) * (sp * 0.52) + sp * 1.15)
+            + noteLabelH)
+        : 0;
+    const bottomNeeded = Math.max(sp * 1.55 + clefTailExtra * 0.65, extraBelow + sp * 1.15) + noteLabelH + lyricBandH + harmonyBandH;
     const slack = Math.max(0, height - (topNeeded + staffH + bottomNeeded));
     const staffTopY = Math.round(y + topNeeded + slack * 0.25);
     const staffBottomY = staffTopY + staffH;
@@ -538,6 +525,45 @@ function paintLeadSheetSystem(cr, leadSheet, sys, {
     let highestInkY = Math.min(staffTopY - sp * 1.0, yForStep(39.8) - sp * 0.35);
     let lowestInkY = Math.max(staffBottomY + sp * 0.9, yForStep(27.6) + (leadSheet.clef === 'treble-8vb' ? sp * 1.35 : sp * 0.55));
 
+    // Beam lines for one staff's flagged notes, every stem at least 2.4 spaces long.
+    const beamGeometry = (entries, yFor) => {
+        const groups = new Map();
+        for (const p of entries) {
+            if (p.item.kind === 'note' && p.item.beamGroup !== null) {
+                const arr = groups.get(p.item.beamGroup) ?? [];
+                arr.push(p);
+                groups.set(p.item.beamGroup, arr);
+            }
+        }
+        const tips = new Map();
+        for (const [gid, group] of groups.entries()) {
+            const dir = group[0].item.stemDir;
+            const x0 = group[0].x + (dir > 0 ? rx - 0.6 : -rx + 0.6);
+            const x1 = group[group.length - 1].x + (dir > 0 ? rx - 0.6 : -rx + 0.6);
+            let y0 = yFor(group[0].item.writtenStep) - dir * stemLen;
+            let y1 = yFor(group[group.length - 1].item.writtenStep) - dir * stemLen;
+            const maxSlope = sp * 1.1;
+            if (Math.abs(y1 - y0) > maxSlope)
+                y1 = y0 + Math.sign(y1 - y0) * maxSlope;
+            const minStem = sp * 2.4;
+            for (const g of group) {
+                const gx = g.x + (dir > 0 ? rx - 0.6 : -rx + 0.6);
+                const t = x1 > x0 ? (gx - x0) / (x1 - x0) : 0;
+                const by = y0 + t * (y1 - y0);
+                const ny = yFor(g.item.writtenStep);
+                const actual = dir > 0 ? (ny - by) : (by - ny);
+                if (actual < minStem) {
+                    const shift = minStem - actual;
+                    y0 -= dir * shift;
+                    y1 -= dir * shift;
+                }
+            }
+            const voice = group[0].item.voice === 2 ? 2 : 1;
+            tips.set(gid, {x0, y0, x1, y1, dir, voice, group});
+        }
+        return tips;
+    };
+
     for (let mi = 0; mi < mCount; mi++) {
         const m = sys.measures[mi];
         const mx0 = mStarts[mi];
@@ -549,9 +575,11 @@ function paintLeadSheetSystem(cr, leadSheet, sys, {
 
         const placed = [];
         if (m.multiRest <= 0) {
-            // Group items by rhythmic beat slot so simultaneous Voice 1 + Voice 2 align vertically at the exact same x.
+            // Group items by rhythmic beat slot so simultaneous notes (both voices,
+            // and the harmony staff's) align vertically at the exact same x.
             const slotMap = new Map();
-            for (const it of m.items) {
+            const staffed = [...m.items.map(item => ({item, staff: 1})), ...(m.harmonyItems ?? []).map(item => ({item, staff: 2}))];
+            for (const {item: it, staff} of staffed) {
                 const slotKey = (it.kind === 'rest' && it.wholeBar) ? -1 : Math.round((Number(it.beatInBar) || 0) * 24);
                 let tx = innerL + (it.beatInBar / Math.max(1, m.barBeats)) * innerW;
                 if (it.kind === 'rest' && it.wholeBar)
@@ -574,7 +602,7 @@ function paintLeadSheetSystem(cr, leadSheet, sys, {
                     slot.leftExt = Math.max(slot.leftExt, leftExt);
                     slot.rightExt = Math.max(slot.rightExt, rightExt);
                 }
-                const entry = {item: it, x: slot.x, leftExt, rightExt};
+                const entry = {item: it, staff, x: slot.x, leftExt, rightExt};
                 slot.entries.push(entry);
                 placed.push(entry);
             }
@@ -604,44 +632,15 @@ function paintLeadSheetSystem(cr, leadSheet, sys, {
             }
         }
 
-        const beamGroups = new Map();
-        for (const p of placed) {
-            if (p.item.kind === 'note' && p.item.beamGroup !== null) {
-                const arr = beamGroups.get(p.item.beamGroup) ?? [];
-                arr.push(p);
-                beamGroups.set(p.item.beamGroup, arr);
-            }
-        }
-        const beamTipY = new Map();
-        for (const [gid, group] of beamGroups.entries()) {
-            const dir = group[0].item.stemDir;
-            const x0 = group[0].x + (dir > 0 ? rx - 0.6 : -rx + 0.6);
-            const x1 = group[group.length - 1].x + (dir > 0 ? rx - 0.6 : -rx + 0.6);
-            let y0 = yForStep(group[0].item.writtenStep) - dir * stemLen;
-            let y1 = yForStep(group[group.length - 1].item.writtenStep) - dir * stemLen;
-            const maxSlope = sp * 1.1;
-            if (Math.abs(y1 - y0) > maxSlope)
-                y1 = y0 + Math.sign(y1 - y0) * maxSlope;
-            const minStem = sp * 2.4;
-            for (const g of group) {
-                const gx = g.x + (dir > 0 ? rx - 0.6 : -rx + 0.6);
-                const t = x1 > x0 ? (gx - x0) / (x1 - x0) : 0;
-                const by = y0 + t * (y1 - y0);
-                const ny = yForStep(g.item.writtenStep);
-                const actual = dir > 0 ? (ny - by) : (by - ny);
-                if (actual < minStem) {
-                    const shift = minStem - actual;
-                    y0 -= dir * shift;
-                    y1 -= dir * shift;
-                }
-            }
-            const voice = group[0].item.voice === 2 ? 2 : 1;
-            beamTipY.set(gid, {x0, y0, x1, y1, dir, voice, group});
-            highestInkY = Math.min(highestInkY, y0 - sp * 0.4, y1 - sp * 0.4);
-            lowestInkY = Math.max(lowestInkY, y0 + sp * 0.4, y1 + sp * 0.4);
+        const melodyPlaced = placed.filter(p => p.staff === 1);
+        const harmonyPlaced = placed.filter(p => p.staff === 2);
+        const beamTipY = beamGeometry(melodyPlaced, yForStep);
+        for (const bg of beamTipY.values()) {
+            highestInkY = Math.min(highestInkY, bg.y0 - sp * 0.4, bg.y1 - sp * 0.4);
+            lowestInkY = Math.max(lowestInkY, bg.y0 + sp * 0.4, bg.y1 + sp * 0.4);
         }
 
-        for (const p of placed) {
+        for (const p of melodyPlaced) {
             const it = p.item;
             if (it.kind !== 'note')
                 continue;
@@ -653,13 +652,8 @@ function paintLeadSheetSystem(cr, leadSheet, sys, {
                 highestInkY = Math.min(highestInkY, tipY - sp * 0.25);
                 lowestInkY = Math.max(lowestInkY, tipY + sp * 0.25);
             }
-            for (const h of (it.harmonies ?? [])) {
-                const hy = yForStep(h.writtenStep);
-                highestInkY = Math.min(highestInkY, hy - sp * 0.5);
-                lowestInkY = Math.max(lowestInkY, hy + sp * 0.5);
-            }
         }
-        measurePlans.push({m, mx0, mx1, mw, innerL, innerR, innerW, placed, beamTipY});
+        measurePlans.push({m, mx0, mx1, mw, innerL, innerR, innerW, placed: melodyPlaced, harmonyPlaced, beamTipY});
     }
 
     // Dynamic, collision-free vertical bands anchored outside actual system ink!
@@ -710,7 +704,9 @@ function paintLeadSheetSystem(cr, leadSheet, sys, {
     ));
     // Keep note labels & lyrics snugly anchored below actual ink; never pull them up into the staff.
     const belowStaffFloor = Math.max(staffBottomY + sp * 1.15, lowestInkY + sp * 0.42);
-    const maxBottomY = y + height + Math.round(Math.max(0, systemGap) * 0.65);
+    const maxBottomY = harmonyBandH
+        ? y + height - harmonyBandH
+        : y + height + Math.round(Math.max(0, systemGap) * 0.65);
     const noteLabelY = Math.round(belowStaffFloor);
     const idealLyricY = showNoteLabels
         ? (noteLabelY + noteLabelH + Math.max(2, Math.round(2 * uiScale)))
@@ -720,107 +716,119 @@ function paintLeadSheetSystem(cr, leadSheet, sys, {
         idealLyricY,
     ));
 
+    // 1b. The harmony staff under the lyrics: its position, beams and note labels.
+    let harmony = null;
+    if (harmonyStaff) {
+        const melodyBandEnd = showLyrics && lyricLayout.tierCount > 0
+            ? lyricY + effectiveLyricBandH
+            : (showNoteLabels ? noteLabelY + noteLabelH : belowStaffFloor);
+        const top = Math.round(melodyBandEnd + sp * 0.6 + harmonyAboveH);
+        const bottom = top + staffH;
+        const yFor = step => bottom - (step - STAFF_BOTTOM_STEP) * (sp * 0.5);
+        const tipsByMeasure = measurePlans.map(plan => beamGeometry(plan.harmonyPlaced, yFor));
+        let lowest = Math.max(bottom + sp * 0.9, yFor(27.6) + (harmonyStaff.clef === 'treble-8vb' ? sp * 1.35 : sp * 0.55));
+        for (const tips of tipsByMeasure) {
+            for (const bg of tips.values())
+                lowest = Math.max(lowest, bg.y0 + sp * 0.4, bg.y1 + sp * 0.4);
+        }
+        for (const plan of measurePlans) {
+            for (const {item: it} of plan.harmonyPlaced) {
+                if (it.kind !== 'note')
+                    continue;
+                const ny = yFor(it.writtenStep);
+                lowest = Math.max(lowest, ny + sp * 0.65);
+                if (it.stem && it.beamGroup === null)
+                    lowest = Math.max(lowest, ny - it.stemDir * stemLen + sp * 0.25);
+            }
+        }
+        harmony = {top, bottom, yFor, tipsByMeasure, labelY: Math.round(Math.max(bottom + sp * 1.15, lowest + sp * 0.42))};
+    }
+    const systemInkBottom = harmony ? harmony.bottom : staffBottomY;
+
     // 2. Optional active-measure soft yellow paper highlight BEFORE drawing black staff lines.
     if (showActiveMeasure && isCurrentSystem && activeMeasureIndex >= 0 && activeMeasureIndex < mCount) {
         const plan = measurePlans[activeMeasureIndex];
         cr.save();
         cr.setSourceRGBA(0.99, 0.94, 0.54, 0.42);
-        cr.rectangle(plan.mx0, staffTopY - sp * 1.2, plan.mw, staffH + sp * 2.4);
+        cr.rectangle(plan.mx0, staffTopY - sp * 1.2, plan.mw, systemInkBottom - staffTopY + sp * 2.4);
         cr.fill();
         cr.restore();
     }
 
-    // 3. 5 crisp black staff lines + left closing barline.
-    cr.save();
-    cr.setSourceRGB(0, 0, 0);
-    cr.setLineWidth(Math.max(1.0, sp * 0.11));
-    for (let li = 0; li < 5; li++) {
-        const ly = Math.round(staffTopY + li * sp) + 0.5;
-        cr.moveTo(staffLeft, ly);
-        cr.lineTo(usedStaffRight, ly);
-    }
-    cr.stroke();
-    cr.setLineWidth(Math.max(1.4, sp * 0.16));
-    cr.moveTo(Math.round(staffLeft) + 0.5, staffTopY);
-    cr.lineTo(Math.round(staffLeft) + 0.5, staffBottomY);
-    cr.stroke();
-    cr.restore();
-
-    // 4. Draw Clef, Key Signature, and Time Signature in pure black ink.
-    drawTrebleClef(cr, clefX, yForStep, sp, leadSheet.clef === 'treble-8vb', COLOR_BLACK);
-    for (let i = 0; i < leadSheet.keySig.accidentals.length; i++) {
-        const acc = leadSheet.keySig.accidentals[i];
-        drawAccidental(cr, acc.kind, keySigStartX + i * sp * 0.92, yForStep(acc.step), sp, COLOR_BLACK);
-    }
-    if (isFirstSystem && timeSigX !== null) {
-        const num = String(leadSheet.meter?.[0] ?? 4);
-        const den = String(leadSheet.meter?.[1] ?? 4);
-        const tsSize = Math.max(11, sp * 2.15);
-        drawText(cr, num, timeSigX, staffTopY - sp * 0.35, tsSize, COLOR_BLACK, {bold: true, align: 'center'});
-        drawText(cr, den, timeSigX, staffTopY + sp * 1.65, tsSize, COLOR_BLACK, {bold: true, align: 'center'});
-    }
-
-    // 5. Measure-by-measure engraving: barlines, measure numbers, chord symbols, notes, rests, ties, lyrics.
-    const allPlacedNotes = [];
-    for (let mi = 0; mi < mCount; mi++) {
-        const {m, mx0, mx1, innerL, innerW, placed, beamTipY} = measurePlans[mi];
-
-        if (showMeasureNumbers) {
-            const barTag = m.multiRest > 0 ? `${m.barNumber}\u2013${m.barEnd}` : String(m.barNumber);
-            drawText(cr, barTag, mx0 + 3, barNumY, Math.max(8.5, sp * 0.96), COLOR_BLACK, {bold: false, align: 'left'});
+    // 3-4. One staff's 5 crisp black lines, left closing barline, clef, key
+    // signature and (on the first system) time signature, in pure black ink.
+    const drawStaffFrame = (top, yFor, clef) => {
+        cr.save();
+        cr.setSourceRGB(0, 0, 0);
+        cr.setLineWidth(Math.max(1.0, sp * 0.11));
+        for (let li = 0; li < 5; li++) {
+            const ly = Math.round(top + li * sp) + 0.5;
+            cr.moveTo(staffLeft, ly);
+            cr.lineTo(usedStaffRight, ly);
         }
+        cr.stroke();
+        cr.setLineWidth(Math.max(1.4, sp * 0.16));
+        cr.moveTo(Math.round(staffLeft) + 0.5, top);
+        cr.lineTo(Math.round(staffLeft) + 0.5, top + staffH);
+        cr.stroke();
+        cr.restore();
 
-        if (showChords) {
-            for (const ch of m.chords) {
-                const cx = innerL + (ch.beatInBar / Math.max(1, m.barBeats)) * innerW;
-                drawText(cr, ch.symbol, clamp(cx, mx0 + 6, mx1 - 14), chordY, chordFontPx, COLOR_BLACK, {
-                    bold: true,
-                    align: 'left',
-                });
-            }
+        drawTrebleClef(cr, clefX, yFor, sp, clef === 'treble-8vb', COLOR_BLACK);
+        for (let i = 0; i < leadSheet.keySig.accidentals.length; i++) {
+            const acc = leadSheet.keySig.accidentals[i];
+            drawAccidental(cr, acc.kind, keySigStartX + i * sp * 0.92, yFor(acc.step), sp, COLOR_BLACK);
         }
+        if (isFirstSystem && timeSigX !== null) {
+            const num = String(leadSheet.meter?.[0] ?? 4);
+            const den = String(leadSheet.meter?.[1] ?? 4);
+            const tsSize = Math.max(11, sp * 2.15);
+            drawText(cr, num, timeSigX, top - sp * 0.35, tsSize, COLOR_BLACK, {bold: true, align: 'center'});
+            drawText(cr, den, timeSigX, top + sp * 1.65, tsSize, COLOR_BLACK, {bold: true, align: 'center'});
+        }
+    };
+    drawStaffFrame(staffTopY, yForStep, leadSheet.clef);
+    if (harmony)
+        drawStaffFrame(harmony.top, harmony.yFor, harmonyStaff.clef);
 
-        const isSongEnd = m.barEnd >= leadSheet.totalBars;
+    const drawBarline = (mx1, isSongEnd, top, bottom) => {
         cr.save();
         cr.setSourceRGB(0, 0, 0);
         if (isSongEnd) {
             cr.setLineWidth(Math.max(1.1, sp * 0.13));
-            cr.moveTo(Math.round(mx1 - sp * 0.55) + 0.5, staffTopY);
-            cr.lineTo(Math.round(mx1 - sp * 0.55) + 0.5, staffBottomY);
+            cr.moveTo(Math.round(mx1 - sp * 0.55) + 0.5, top);
+            cr.lineTo(Math.round(mx1 - sp * 0.55) + 0.5, bottom);
             cr.stroke();
             cr.setLineWidth(Math.max(2.6, sp * 0.34));
-            cr.moveTo(Math.round(mx1 - 1) + 0.5, staffTopY);
-            cr.lineTo(Math.round(mx1 - 1) + 0.5, staffBottomY);
+            cr.moveTo(Math.round(mx1 - 1) + 0.5, top);
+            cr.lineTo(Math.round(mx1 - 1) + 0.5, bottom);
             cr.stroke();
         } else {
             cr.setLineWidth(Math.max(1.2, sp * 0.14));
-            cr.moveTo(Math.round(mx1) + 0.5, staffTopY);
-            cr.lineTo(Math.round(mx1) + 0.5, staffBottomY);
+            cr.moveTo(Math.round(mx1) + 0.5, top);
+            cr.lineTo(Math.round(mx1) + 0.5, bottom);
             cr.stroke();
         }
         cr.restore();
+    };
 
-        if (m.multiRest > 0) {
-            drawMultiBarRest(cr, m.multiRest, mx0, mx1, yForStep, sp);
-            continue;
-        }
-
+    // One staff's notes and rests in a measure; placed notes go to `out` for ties.
+    // A harmony note lights up with the melody note it follows.
+    const drawNotes = (entries, {yFor, tips, labelY, out, mx0, mx1, onHarmonyStaff}) => {
         let lastNoteLabelRightX = -Infinity;
-        for (let pi = 0; pi < placed.length; pi++) {
-            const p = placed[pi];
+        for (const p of entries) {
             const it = p.item;
             if (it.kind === 'rest') {
-                drawRest(cr, it, p.x, yForStep, sp, COLOR_BLACK);
+                drawRest(cr, it, p.x, yFor, sp, COLOR_BLACK);
                 continue;
             }
             if (it.kind !== 'note')
                 continue;
 
-            const ny = yForStep(it.writtenStep);
-            const isActive = showActiveMeasure && (
-                (activeItemId !== null && it.id === activeItemId)
-                || (activeItemId === null && activeNoteId !== null && it.noteId === activeNoteId)
-            );
+            const ny = yFor(it.writtenStep);
+            const isActive = showActiveMeasure && (onHarmonyStaff
+                ? activeNoteId !== null && it.followsNoteId === activeNoteId
+                : (activeItemId !== null && it.id === activeItemId)
+                    || (activeItemId === null && activeNoteId !== null && it.noteId === activeNoteId));
 
             if (isActive) {
                 cr.save();
@@ -830,16 +838,9 @@ function paintLeadSheetSystem(cr, leadSheet, sys, {
                 cr.restore();
             }
 
-            for (const h of (it.harmonies ?? [])) {
-                const hy = yForStep(h.writtenStep);
-                const hRgb = h.direction === 'above' ? COLOR_PAPER_HARMONY_ABOVE : COLOR_PAPER_HARMONY_BELOW;
-                drawLedgerLines(cr, p.x, h.writtenStep, yForStep, sp, rx * 0.8, hRgb);
-                drawHarmonyDiamond(cr, p.x, hy, sp, hRgb);
-            }
-
             if (showSnapMoves && !it.tieFromPrev && it.snapDelta) {
                 const ghostX = p.x - sp * 1.05;
-                let ghostY = yForStep(it.rawWrittenStep ?? it.writtenStep);
+                let ghostY = yFor(it.rawWrittenStep ?? it.writtenStep);
                 if (Math.abs(ghostY - ny) < sp * 0.35)
                     ghostY = ny + (it.snapDelta > 0 ? sp * 0.65 : -sp * 0.65);
                 const dirSign = ny < ghostY ? -1 : 1; // -1 = arrow points UP, +1 = arrow points DOWN
@@ -866,7 +867,7 @@ function paintLeadSheetSystem(cr, leadSheet, sys, {
 
             const noteX = p.x + (it.headShiftX ? it.headShiftX * sp * 1.15 : 0);
             const noteInk = (leadSheet.hasMultipleVoices && it.voice === 2) ? COLOR_PAPER_VOICE2 : COLOR_BLACK;
-            drawLedgerLines(cr, noteX, it.writtenStep, yForStep, sp, rx, noteInk);
+            drawLedgerLines(cr, noteX, it.writtenStep, yFor, sp, rx, noteInk);
             if (it.accidental)
                 drawAccidental(cr, it.accidental, noteX - sp * 1.18, ny, sp, noteInk);
             drawNotehead(cr, noteX, ny, sp, it.hollow, it.figure === 'whole', noteInk);
@@ -884,8 +885,8 @@ function paintLeadSheetSystem(cr, leadSheet, sys, {
                 const dir = it.stemDir;
                 const stemX = noteX + (dir > 0 ? rx - 0.6 : -rx + 0.6);
                 let tipY = ny - dir * stemLen;
-                if (it.beamGroup !== null && beamTipY.has(it.beamGroup)) {
-                    const bg = beamTipY.get(it.beamGroup);
+                if (it.beamGroup !== null && tips.has(it.beamGroup)) {
+                    const bg = tips.get(it.beamGroup);
                     const t = bg.x1 > bg.x0 ? (stemX - bg.x0) / (bg.x1 - bg.x0) : 0;
                     tipY = bg.y0 + t * (bg.y1 - bg.y0);
                 }
@@ -908,7 +909,7 @@ function paintLeadSheetSystem(cr, leadSheet, sys, {
                 if (showSnapMoves && it.snapDelta) {
                     const fromName = String(it.rawNoteName ?? '').replace(/\d+$/u, '');
                     const toName = String(it.noteName ?? '').replace(/\d+$/u, '');
-                    lbl = `${fromName}\u2192${toName}`;
+                    lbl = `${fromName}→${toName}`;
                     lblRgb = COLOR_PAPER_SNAP;
                     lblBold = true;
                 } else if (noteNames === 'degrees') {
@@ -920,17 +921,19 @@ function paintLeadSheetSystem(cr, leadSheet, sys, {
                     const approxW = measureTextWidth(cr, lbl, noteLabelFontPx, lblBold);
                     const leftEdge = noteX - approxW / 2;
                     if (leftEdge >= lastNoteLabelRightX + 2 || (showSnapMoves && it.snapDelta)) {
-                        drawText(cr, lbl, noteX, noteLabelY, noteLabelFontPx, lblRgb, {bold: lblBold, align: 'center'});
+                        drawText(cr, lbl, noteX, labelY, noteLabelFontPx, lblRgb, {bold: lblBold, align: 'center'});
                         lastNoteLabelRightX = Math.max(lastNoteLabelRightX, noteX + approxW / 2);
                     }
                 }
             }
 
-            allPlacedNotes.push({x: noteX, ny, item: it, mx0, mx1});
+            out.push({x: noteX, ny, item: it, mx0, mx1});
         }
+    };
 
-        // Draw primary & secondary beams in matching voice ink (black for Voice 1, indigo for Voice 2).
-        for (const bg of beamTipY.values()) {
+    // Primary & secondary beams in matching voice ink (black for Voice 1, indigo for Voice 2).
+    const drawBeams = tips => {
+        for (const bg of tips.values()) {
             const thick = Math.max(2.6, sp * 0.36);
             const beamInk = (leadSheet.hasMultipleVoices && bg.voice === 2) ? COLOR_PAPER_VOICE2 : COLOR_BLACK;
             cr.save();
@@ -978,6 +981,47 @@ function paintLeadSheetSystem(cr, leadSheet, sys, {
             }
             cr.restore();
         }
+    };
+
+    // 5. Measure-by-measure engraving: barlines, measure numbers, chord symbols, notes, rests, ties, lyrics.
+    const allPlacedNotes = [];
+    const harmonyPlacedNotes = [];
+    for (let mi = 0; mi < mCount; mi++) {
+        const {m, mx0, mx1, innerL, innerW, placed, harmonyPlaced, beamTipY} = measurePlans[mi];
+
+        if (showMeasureNumbers) {
+            const barTag = m.multiRest > 0 ? `${m.barNumber}–${m.barEnd}` : String(m.barNumber);
+            drawText(cr, barTag, mx0 + 3, barNumY, Math.max(8.5, sp * 0.96), COLOR_BLACK, {bold: false, align: 'left'});
+        }
+
+        if (showChords) {
+            for (const ch of m.chords) {
+                const cx = innerL + (ch.beatInBar / Math.max(1, m.barBeats)) * innerW;
+                drawText(cr, ch.symbol, clamp(cx, mx0 + 6, mx1 - 14), chordY, chordFontPx, COLOR_BLACK, {
+                    bold: true,
+                    align: 'left',
+                });
+            }
+        }
+
+        const isSongEnd = m.barEnd >= leadSheet.totalBars;
+        drawBarline(mx1, isSongEnd, staffTopY, staffBottomY);
+        if (harmony)
+            drawBarline(mx1, isSongEnd, harmony.top, harmony.bottom);
+
+        if (m.multiRest > 0) {
+            drawMultiBarRest(cr, m.multiRest, mx0, mx1, yForStep, sp);
+            if (harmony)
+                drawMultiBarRest(cr, m.multiRest, mx0, mx1, harmony.yFor, sp);
+            continue;
+        }
+
+        drawNotes(placed, {yFor: yForStep, tips: beamTipY, labelY: noteLabelY, out: allPlacedNotes, mx0, mx1, onHarmonyStaff: false});
+        drawBeams(beamTipY);
+        if (harmony) {
+            drawNotes(harmonyPlaced, {yFor: harmony.yFor, tips: harmony.tipsByMeasure[mi], labelY: harmony.labelY, out: harmonyPlacedNotes, mx0, mx1, onHarmonyStaff: true});
+            drawBeams(harmony.tipsByMeasure[mi]);
+        }
 
         // Optional moving red playhead hairline inside the active measure.
         if (showPlayhead && isCurrentSystem && mi === activeMeasureIndex && Number.isFinite(measureProgress)) {
@@ -986,7 +1030,7 @@ function paintLeadSheetSystem(cr, leadSheet, sys, {
             cr.setSourceRGB(...COLOR_PAPER_PLAYHEAD);
             cr.setLineWidth(2);
             cr.moveTo(Math.round(px) + 0.5, staffTopY - sp * 1.1);
-            cr.lineTo(Math.round(px) + 0.5, staffBottomY + sp * 1.1);
+            cr.lineTo(Math.round(px) + 0.5, systemInkBottom + sp * 1.1);
             cr.stroke();
             cr.restore();
         }
@@ -1013,26 +1057,30 @@ function paintLeadSheetSystem(cr, leadSheet, sys, {
         }
     }
 
-    // 7. Ties across adjacent notes (including across barlines within the system!).
-    for (let i = 0; i < allPlacedNotes.length; i++) {
-        const cur = allPlacedNotes[i];
-        if (!cur.item.tieToNext)
-            continue;
-        const bulge = cur.item.stemDir > 0 ? sp * 0.82 : -sp * 0.82;
-        const yOff = bulge > 0 ? sp * 0.36 : -sp * 0.36;
-        if (i + 1 < allPlacedNotes.length && allPlacedNotes[i + 1].item.noteId === cur.item.noteId) {
-            const nxt = allPlacedNotes[i + 1];
-            drawArcCurve(cr, cur.x + sp * 0.42, cur.ny + yOff, nxt.x - sp * 0.42, nxt.ny + yOff, bulge, COLOR_BLACK, Math.max(1.3, sp * 0.15));
-        } else {
-            drawArcCurve(cr, cur.x + sp * 0.42, cur.ny + yOff, Math.min(usedStaffRight, cur.x + sp * 1.8), cur.ny + yOff, bulge * 0.7, COLOR_BLACK, Math.max(1.3, sp * 0.15));
+    // 7. Ties across adjacent notes (including across barlines within the system!), per staff.
+    const drawTies = notes => {
+        for (let i = 0; i < notes.length; i++) {
+            const cur = notes[i];
+            if (!cur.item.tieToNext)
+                continue;
+            const bulge = cur.item.stemDir > 0 ? sp * 0.82 : -sp * 0.82;
+            const yOff = bulge > 0 ? sp * 0.36 : -sp * 0.36;
+            if (i + 1 < notes.length && notes[i + 1].item.noteId === cur.item.noteId) {
+                const nxt = notes[i + 1];
+                drawArcCurve(cr, cur.x + sp * 0.42, cur.ny + yOff, nxt.x - sp * 0.42, nxt.ny + yOff, bulge, COLOR_BLACK, Math.max(1.3, sp * 0.15));
+            } else {
+                drawArcCurve(cr, cur.x + sp * 0.42, cur.ny + yOff, Math.min(usedStaffRight, cur.x + sp * 1.8), cur.ny + yOff, bulge * 0.7, COLOR_BLACK, Math.max(1.3, sp * 0.15));
+            }
         }
-    }
-    if (allPlacedNotes.length && allPlacedNotes[0].item.tieFromPrev) {
-        const first = allPlacedNotes[0];
-        const bulge = first.item.stemDir > 0 ? sp * 0.82 : -sp * 0.82;
-        const yOff = bulge > 0 ? sp * 0.36 : -sp * 0.36;
-        drawArcCurve(cr, Math.max(measuresLeft, first.x - sp * 1.6), first.ny + yOff, first.x - sp * 0.42, first.ny + yOff, bulge * 0.7, COLOR_BLACK, Math.max(1.3, sp * 0.15));
-    }
+        if (notes.length && notes[0].item.tieFromPrev) {
+            const first = notes[0];
+            const bulge = first.item.stemDir > 0 ? sp * 0.82 : -sp * 0.82;
+            const yOff = bulge > 0 ? sp * 0.36 : -sp * 0.36;
+            drawArcCurve(cr, Math.max(measuresLeft, first.x - sp * 1.6), first.ny + yOff, first.x - sp * 0.42, first.ny + yOff, bulge * 0.7, COLOR_BLACK, Math.max(1.3, sp * 0.15));
+        }
+    };
+    drawTies(allPlacedNotes);
+    drawTies(harmonyPlacedNotes);
 }
 
 /**

@@ -1,23 +1,25 @@
 // Engraves the overlay's lead-sheet page from the canonical lead sheet that
 // shared/lead-sheet-producer.js makes of an analysis record: measures of
-// notes, rests, ties, beams, accidentals, harmony thirds,
-// chord symbols and lyrics, grouped into systems. The Cairo painter
+// notes, rests, ties, beams, accidentals, chord symbols and lyrics, and the
+// harmony part's own staff, grouped into systems. The Cairo painter
 // (shared/score-painter.js) and the settings page draw this layout. Every
 // analysis-to-notation decision (bars, quantization, pitch, lyric placement)
 // is the producer's; this file only decides how the notation is written.
 // Free of GNOME, Cairo and Node dependencies, like shared/score-layout.js.
 
+import {harmonize, isHarmonyError} from './harmony.js';
 import {TICKS_PER_QUARTER, barTimeline, chordSymbol, secondsAtTick, ticksPerBar} from './lead-sheet.js';
 import {produceLeadSheet, sheetBeatMap} from './lead-sheet-producer.js';
 import {keyName, pitchClassNames} from './scales.js';
 import {
-    MIDDLE_STAFF_STEP, STAFF_BOTTOM_STEP, STAFF_TOP_STEP, applyScoreEdits, chooseClef, computeHarmonyMidi,
+    MIDDLE_STAFF_STEP, STAFF_BOTTOM_STEP, STAFF_TOP_STEP, applyScoreEdits, chooseClef,
     decomposeRhythm, keySignatureFor, scaleDegreeLabel, spellMidi,
 } from './score-layout.js';
 
 const Q = TICKS_PER_QUARTER;
 export const VOICE_MODES = Object.freeze(['both', 'top', 'bottom']);
-export const HARMONY_MODES = Object.freeze(['off', 'above', 'below', 'both']);
+/** The harmony practice part: none, or one part below or above the melody on its own staff. */
+export const HARMONY_MODES = Object.freeze(['off', 'below', 'above']);
 /** In "bottom" mode a lead note is hidden where the second voice overlaps it by this much (an eighth of a beat). */
 const VOICE_OVERLAP_TICKS = 3;
 
@@ -206,7 +208,7 @@ function recordSource(record) {
  * @param {{
  *   lyricLines: {time: number, text: string}[],
  *   scaleSnap: 'soft'|'strict'|'off',
- *   harmony?: 'off'|'above'|'below'|'both',
+ *   harmony?: 'off'|'below'|'above',
  *   voiceMode?: 'both'|'top'|'bottom',
  *   barsPerSystem?: number,
  *   showChords?: boolean,
@@ -234,18 +236,47 @@ export function buildLeadSheet(record, {
     if (!produced.sheet.melody.length && !produced.secondVoice.length)
         return null;
     const score = applyScoreEdits(record);
+    const {part, error} = harmonyPart(produced.sheet, harmony);
     return engrave(produced, {
         displayKey: score.key,
         clefOverride: score.clefOverride,
         edited: score.edited,
         harmony,
+        harmonyNotes: part?.notes ?? [],
+        harmonyError: error,
         voiceMode,
         barsPerSystem,
         showChords,
     });
 }
 
-function engrave({sheet, secondVoice, sources, report}, {displayKey, clefOverride, edited, harmony, voiceMode, barsPerSystem, showChords}) {
+/**
+ * The practice part for `mode` from shared/harmony.js, which writes it by the
+ * rules of part writing. It stays within an octave of the melody on its side
+ * (docs/product.md, "Harmony is for practice"). A part the generator cannot
+ * write comes back as `error`, shown beside the sheet, which is still drawn.
+ */
+function harmonyPart(sheet, mode) {
+    if (mode === 'off')
+        return {part: null, error: null};
+    if (!sheet.melody.length)
+        return {part: null, error: 'the sheet has no melody to harmonize'};
+    const pitches = sheet.melody.map(n => n.midi);
+    const low = Math.min(...pitches);
+    const high = Math.max(...pitches);
+    const voices = mode === 'below'
+        ? [{name: 'Melody', melody: true}, {name: 'Harmony', low: Math.max(21, low - 12), high: high - 1}]
+        : [{name: 'Harmony', low: low + 1, high: Math.min(108, high + 12)}, {name: 'Melody', melody: true}];
+    try {
+        return {part: harmonize(sheet, {voices}).parts[0], error: null};
+    } catch (error) {
+        if (!isHarmonyError(error))
+            throw error;
+        return {part: null, error: error.message};
+    }
+}
+
+function engrave({sheet, secondVoice, sources, report}, {displayKey, clefOverride, edited, harmony, harmonyNotes, harmonyError, voiceMode, barsPerSystem, showChords}) {
     const meter = sheet.meters[0];
     const barTicks = ticksPerBar(meter);
     const barBeats = barTicks / Q;
@@ -274,9 +305,35 @@ function engrave({sheet, secondVoice, sources, report}, {displayKey, clefOverrid
         recordNoteTicks[n.source.recordId] = (recordNoteTicks[n.source.recordId] ?? 0) + n.end - n.start;
     const hasMultipleVoices = drawn.some(n => n.voice === 1) && drawn.some(n => n.voice === 2);
 
-    const autoClef = chooseClef(null, drawn.map(n => ({pitch: n.midi, durBeats: (n.end - n.start) / Q})));
-    const clef = clefOverride === 'treble' || clefOverride === 'treble-8vb' ? clefOverride : autoClef.clef;
+    const clefFor = notes => chooseClef(null, notes.map(n => ({pitch: n.midi, durBeats: (n.end - n.start) / Q}))).clef;
+    const clef = clefOverride === 'treble' || clefOverride === 'treble-8vb' ? clefOverride : clefFor(drawn);
     const octaveShift = clef === 'treble-8vb' ? 1 : 0;
+
+    // The harmony part sings the melody's rhythm; each note follows the
+    // melody note it harmonizes (for highlighting while it plays) and is not
+    // a record note, so nothing edits it.
+    const harmonyDrawn = harmonyNotes.map(n => {
+        const melodySource = sources[n.melodyId];
+        return {
+            id: n.id,
+            voice: 1,
+            start: absOf(n),
+            end: absOf(n) + n.durationTicks,
+            midi: n.midi,
+            lyric: '',
+            followsNoteId: melodySource.recordId,
+            source: {
+                recordId: `harmony:${melodySource.recordId}`,
+                pitch: n.midi,
+                startSeconds: melodySource.startSeconds,
+                endSeconds: melodySource.endSeconds,
+                edited: false,
+                added: false,
+            },
+        };
+    });
+    const harmonyClef = harmonyDrawn.length ? clefFor(harmonyDrawn) : null;
+    const harmonyShift = harmonyClef === 'treble-8vb' ? 1 : 0;
 
     // Lyrics sit on the drawn note starting where the producer put them
     // (the lead's, or in "bottom" mode the second voice's nearest start).
@@ -294,26 +351,31 @@ function engrave({sheet, secondVoice, sources, report}, {displayKey, clefOverrid
     }
 
     // Note pieces per bar, tied across bar lines.
-    const barPieces = timeline.map(() => []);
-    for (const n of drawn) {
-        let cursor = n.start;
-        let pieceIdx = 0;
-        while (cursor < n.end) {
-            const barIdx = Math.floor(cursor / barTicks);
-            const barStart = timeline[barIdx].startTick;
-            const take = Math.min(n.end, barStart + barTicks) - cursor;
-            barPieces[barIdx].push({
-                note: n,
-                pieceIdx,
-                tick: cursor - barStart,
-                ticks: take,
-                tieFromPrev: pieceIdx > 0,
-                tieToNext: cursor + take < n.end,
-            });
-            cursor += take;
-            pieceIdx++;
+    const piecesPerBar = notes => {
+        const perBar = timeline.map(() => []);
+        for (const n of notes) {
+            let cursor = n.start;
+            let pieceIdx = 0;
+            while (cursor < n.end) {
+                const barIdx = Math.floor(cursor / barTicks);
+                const barStart = timeline[barIdx].startTick;
+                const take = Math.min(n.end, barStart + barTicks) - cursor;
+                perBar[barIdx].push({
+                    note: n,
+                    pieceIdx,
+                    tick: cursor - barStart,
+                    ticks: take,
+                    tieFromPrev: pieceIdx > 0,
+                    tieToNext: cursor + take < n.end,
+                });
+                cursor += take;
+                pieceIdx++;
+            }
         }
-    }
+        return perBar;
+    };
+    const barPieces = piecesPerBar(drawn);
+    const harmonyBarPieces = piecesPerBar(harmonyDrawn);
 
     const rawMeasures = timeline.map((bar, barIdx) => {
         const barNumber = bar.number;
@@ -324,11 +386,13 @@ function engrave({sheet, secondVoice, sources, report}, {displayKey, clefOverrid
         const primaryPieces = polyMeasure ? pieces.filter(p => p.note.voice === 1) : pieces;
         const secondaryPieces = polyMeasure ? pieces.filter(p => p.note.voice === 2) : [];
 
-        const emitPieces = (list, {emitRests, forcedStemDir}) => {
+        // One staff's notes and rests: the melody staff by default, or the
+        // harmony staff with its own list, accidentals and clef shift.
+        const emitPieces = (list, {emitRests, forcedStemDir, out = items, accidentals = barAccidental, shift = octaveShift}) => {
             let cursor = 0;
             const rests = (from, to) => {
                 for (const rest of restItems(from, to - from, barBeats, compound))
-                    items.push(rest);
+                    out.push(rest);
             };
             for (const p of list) {
                 const {note} = p;
@@ -337,30 +401,19 @@ function engrave({sheet, secondVoice, sources, report}, {displayKey, clefOverrid
                 const rawMidi = Math.round(note.source.pitch);
                 const midi = note.midi;
                 const snapDelta = midi - rawMidi;
-                const spelled = spellMidi(midi, keySig, octaveShift);
-                const rawSpelled = snapDelta !== 0 ? spellMidi(rawMidi, keySig, octaveShift) : spelled;
+                const spelled = spellMidi(midi, keySig, shift);
+                const rawSpelled = snapDelta !== 0 ? spellMidi(rawMidi, keySig, shift) : spelled;
                 const accKey = `${spelled.octave}:${spelled.letter}`;
-                const curAlter = barAccidental.has(accKey) ? barAccidental.get(accKey) : keySig.defaultAlter[spelled.letter];
+                const curAlter = accidentals.has(accKey) ? accidentals.get(accKey) : keySig.defaultAlter[spelled.letter];
                 let accidental = null;
                 if (!p.tieFromPrev && spelled.alter !== curAlter) {
                     accidental = spelled.alter === 1 ? 'sharp' : spelled.alter === -1 ? 'flat' : 'natural';
-                    barAccidental.set(accKey, spelled.alter);
-                }
-                const harmonies = [];
-                if (note.voice === 1 && (harmony === 'above' || harmony === 'both')) {
-                    const hMidi = computeHarmonyMidi(midi, displayKey, +1);
-                    if (hMidi !== null)
-                        harmonies.push({direction: 'above', ...spellMidi(hMidi, keySig, octaveShift)});
-                }
-                if (note.voice === 1 && (harmony === 'below' || harmony === 'both')) {
-                    const hMidi = computeHarmonyMidi(midi, displayKey, -1);
-                    if (hMidi !== null)
-                        harmonies.push({direction: 'below', ...spellMidi(hMidi, keySig, octaveShift)});
+                    accidentals.set(accKey, spelled.alter);
                 }
                 const figs = noteFigures(p.tick, p.ticks, barBeats, compound);
                 figs.forEach((f, fi) => {
                     const absStart = bar.startTick + f.tick;
-                    items.push({
+                    out.push({
                         kind: 'note',
                         // The note's own id: two sheet notes split from one record note share its recordId.
                         id: `${note.id}:${p.pieceIdx}:${fi}`,
@@ -395,7 +448,7 @@ function engrave({sheet, secondVoice, sources, report}, {displayKey, clefOverrid
                         tieFromPrev: (fi === 0 && p.tieFromPrev) || fi > 0,
                         tieToNext: fi + 1 < figs.length || p.tieToNext,
                         lyric: fi === 0 && p.pieceIdx === 0 ? note.lyric : '',
-                        harmonies,
+                        followsNoteId: note.followsNoteId ?? null,
                         edited: note.source.edited,
                         added: note.source.added,
                     });
@@ -422,14 +475,14 @@ function engrave({sheet, secondVoice, sources, report}, {displayKey, clefOverrid
         // Beams join flagged notes of one voice inside a beat group.
         const beatGroupSize = meter.denominator === 8 ? 1.5 : (barBeats === 4 ? 2 : 1);
         let nextBeamId = 1;
-        const beamVoice = (voiceFilter, forcedDir) => {
+        const beamVoice = (voiceFilter, forcedDir, list = items, prefix = '') => {
             let run = [];
             let runGroup = null;
             const flushBeam = () => {
                 if (run.length >= 2) {
                     const avgStep = run.reduce((s, it) => s + it.writtenStep, 0) / run.length;
                     const dir = forcedDir ?? (avgStep >= MIDDLE_STAFF_STEP ? -1 : 1);
-                    const gid = `${barNumber}:${nextBeamId++}`;
+                    const gid = `${prefix}${barNumber}:${nextBeamId++}`;
                     for (const it of run) {
                         it.beamGroup = gid;
                         it.stemDir = dir;
@@ -438,7 +491,7 @@ function engrave({sheet, secondVoice, sources, report}, {displayKey, clefOverrid
                 run = [];
                 runGroup = null;
             };
-            for (const it of items) {
+            for (const it of list) {
                 if (it.kind === 'note' && (voiceFilter === null || it.voice === voiceFilter)) {
                     if (it.flags >= 1) {
                         const group = Math.floor((it.beatInBar + 0.001) / beatGroupSize);
@@ -462,6 +515,14 @@ function engrave({sheet, secondVoice, sources, report}, {displayKey, clefOverrid
             beamVoice(null, null);
         }
 
+        // The harmony staff: its own accidentals and beams, rests where the part rests.
+        const harmonyItems = [];
+        if (harmonyDrawn.length) {
+            emitPieces(harmonyBarPieces[barIdx], {emitRests: true, forcedStemDir: null, out: harmonyItems, accidentals: new Map(), shift: harmonyShift});
+            beamVoice(null, null, harmonyItems, 'h');
+        }
+        const harmonySteps = harmonyItems.filter(it => it.kind === 'note').map(it => it.writtenStep);
+
         const chords = sheet.chords.filter(c => c.bar === barNumber).map(c => ({
             beatInBar: c.tick / Q,
             symbol: chordSymbol(c, pc => names[pc]),
@@ -478,10 +539,6 @@ function engrave({sheet, secondVoice, sources, report}, {displayKey, clefOverrid
                 visualWeight += 0.28 + (it.accidental ? 0.14 : 0) + ((it.lyric?.length ?? 0) > 6 ? 0.12 : 0);
                 minStep = Math.min(minStep, it.writtenStep);
                 maxStep = Math.max(maxStep, it.writtenStep);
-                for (const h of it.harmonies) {
-                    minStep = Math.min(minStep, h.writtenStep);
-                    maxStep = Math.max(maxStep, h.writtenStep);
-                }
             } else if (!it.wholeBar) {
                 visualWeight += 0.14;
             }
@@ -499,12 +556,15 @@ function engrave({sheet, secondVoice, sources, report}, {displayKey, clefOverrid
             maxStep,
             chords,
             items,
+            harmonyItems,
+            harmonyMinStep: Math.min(STAFF_BOTTOM_STEP, ...harmonySteps),
+            harmonyMaxStep: Math.max(STAFF_TOP_STEP, ...harmonySteps),
         };
     });
 
     // Four or more empty bars in a row become one multi-bar rest; a chord
     // change breaks the run only when chords are shown.
-    const isEmptyForRest = m => !m.hasNotes && (!showChords || m.chords.length === 0);
+    const isEmptyForRest = m => !m.hasNotes && !m.harmonyItems.some(it => it.kind === 'note') && (!showChords || m.chords.length === 0);
     const measures = [];
     for (let i = 0; i < rawMeasures.length;) {
         if (isEmptyForRest(rawMeasures[i])) {
@@ -526,6 +586,9 @@ function engrave({sheet, secondVoice, sources, report}, {displayKey, clefOverrid
                     maxStep: STAFF_TOP_STEP,
                     chords: [],
                     items: [{kind: 'multirest', count: runLen, beatInBar: 0, beats: barBeats}],
+                    harmonyItems: harmonyDrawn.length ? [{kind: 'multirest', count: runLen, beatInBar: 0, beats: barBeats}] : [],
+                    harmonyMinStep: STAFF_BOTTOM_STEP,
+                    harmonyMaxStep: STAFF_TOP_STEP,
                 });
                 i = j;
                 continue;
@@ -547,6 +610,8 @@ function engrave({sheet, secondVoice, sources, report}, {displayKey, clefOverrid
             endTime: slice[slice.length - 1].endTime,
             minStep: Math.min(STAFF_BOTTOM_STEP, ...slice.map(m => m.minStep)),
             maxStep: Math.max(STAFF_TOP_STEP, ...slice.map(m => m.maxStep)),
+            harmonyMinStep: Math.min(STAFF_BOTTOM_STEP, ...slice.map(m => m.harmonyMinStep)),
+            harmonyMaxStep: Math.max(STAFF_TOP_STEP, ...slice.map(m => m.harmonyMaxStep)),
             measures: slice,
         });
     }
@@ -573,6 +638,12 @@ function engrave({sheet, secondVoice, sources, report}, {displayKey, clefOverrid
         voiceCount: lead.length && backing.length ? 2 : 1,
         hasMultipleVoices,
         voiceMode,
+        // The practice part's staff under the melody's, or null (off, or the
+        // generator could not write it: then `harmonyError` says why).
+        harmonyStaff: harmonyDrawn.length
+            ? {direction: harmony, clef: harmonyClef, octaveShift: harmonyShift, noteCount: harmonyDrawn.length}
+            : null,
+        harmonyError,
         edited,
         ignoredChordOverrides: report.ignoredChordOverrides,
         // Ticks per tracker beat and per grid step: an edit that moves a

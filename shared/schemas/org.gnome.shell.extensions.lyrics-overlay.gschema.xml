@@ -46,12 +46,11 @@
     <key name="score-harmony" type="s">
       <choices>
         <choice value="off"/>
-        <choice value="above"/>
         <choice value="below"/>
-        <choice value="both"/>
+        <choice value="above"/>
       </choices>
-      <default>'off'</default>
-      <summary>Optional diatonic 3rd harmony guide notes (blue above, green below on white paper) for practicing harmonies</summary>
+      <default>'below'</default>
+      <summary>Harmony practice part on its own staff under the melody: none, a part below the melody, or a part above it, written by part-writing rules</summary>
     </key>
     <key name="score-voices" type="s">
       <choices>

@@ -423,14 +423,16 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
                 timeSignature: [...document.querySelectorAll('.ls-system-svg .ls-time-sig')].map(t => t.textContent).join('/'),
                 meta: document.querySelector('.ls-meta')?.textContent ?? '',
                 chords: document.querySelectorAll('.ls-system-svg .ls-chord-chip').length,
+                harmonyNotes: document.querySelectorAll('.ls-system-svg .ls-harmony-note').length,
                 status: document.querySelector('.ls-status:not([hidden])')?.textContent ?? '',
                 topbar: document.getElementById('topbar')?.textContent.slice(0, 120) ?? null,
             });
         })()`,
     });
     const drawn = JSON.parse(sheet.value);
-    // 90 tracker beats a minute in eighth triplets: 12/8 at 90 dotted quarters.
-    if (!drawn.systems || drawn.timeSignature !== '12/8' || !drawn.meta.includes('90 BPM') || !drawn.chords) {
+    // 90 tracker beats a minute in eighth triplets: 12/8 at 90 dotted quarters,
+    // on the melody staff and the harmony staff (harmony 'below' by default).
+    if (!drawn.systems || drawn.timeSignature !== '12/8/12/8' || !drawn.meta.includes('90 BPM') || !drawn.chords || !drawn.harmonyNotes) {
         const {state} = await api('GET', '/api/state');
         throw new Error(`the lead-sheet editor did not draw the seeded score: ${sheet.value}; service video ${state.videoId}, score ${JSON.stringify(state.score ?? null)?.slice(0, 200)}`);
     }
@@ -546,13 +548,17 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
             const midiMelBtn = button('Main voice');
             const midiVoice = button('2nd voice');
             const chordsBtn = button('Chords');
+            const harmonyBtn = button('Harmony');
             const playBtn = [...document.querySelectorAll('.ls-toolbar button')].find(b => b.textContent.includes('Play MIDI') || b.textContent.includes('Stop MIDI'));
             const until = async test => {
                 for (let i = 0; i < 80 && !test(); i++)
                     await new Promise(r => setTimeout(r, 50));
                 return test();
             };
-            const seen = {shown: Boolean(sheetToggle && midiVoice && !sheetToggle.hidden && !midiVoice.hidden)};
+            const seen = {
+                shown: Boolean(sheetToggle && midiVoice && !sheetToggle.hidden && !midiVoice.hidden),
+                harmonyShown: Boolean(harmonyBtn && !harmonyBtn.hidden),
+            };
             if (!seen.shown)
                 return JSON.stringify(seen);
 
@@ -634,9 +640,21 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
                 .find(t => t.textContent?.trim().startsWith(num + 'Click to play MIDI from bar ' + num));
             const realFetch = window.fetch;
             try {
-                // Mute chords so triangle oscillators represent vocal voices only.
+                // Mute chords so triangle oscillators are sung parts only.
                 if (chordsBtn?.getAttribute('aria-pressed') === 'true')
                     chordsBtn.click();
+                // The harmony practice part sounds while its switch is on, and
+                // stops with it; it then stays off so triangle oscillators
+                // below are the song's own voices.
+                const triangles = () => scheduled.filter(r => r.type === 'triangle').length;
+                scheduled.length = 0;
+                barButton(2)?.dispatchEvent(new MouseEvent('click', {bubbles: true}));
+                await until(() => hasHz(523.25));
+                const withHarmony = triangles();
+                scheduled.length = 0;
+                harmonyBtn.click();
+                await until(() => hasHz(523.25));
+                seen.harmonySounds = harmonyBtn.getAttribute('aria-pressed') === 'false' && withHarmony > triangles();
                 // Turn on 2nd voice and start MIDI from bar 2 (voice 1 = C5 ~523 Hz, voice 2 = G4 ~392 Hz, 1.33 s sustained).
                 if (midiVoice.getAttribute('aria-pressed') !== 'true')
                     midiVoice.click();
@@ -905,7 +923,8 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
         })()`,
     });
     const voiceSteps = JSON.parse(voices.value);
-    if (!voiceSteps.shown || !voiceSteps.initialVoice2Audio || !voiceSteps.hidden
+    if (!voiceSteps.shown || !voiceSteps.harmonyShown || !voiceSteps.harmonySounds
+        || !voiceSteps.initialVoice2Audio || !voiceSteps.hidden
         || !voiceSteps.usableWhileHidden || !voiceSteps.oldOscsStoppedOnMute
         || !voiceSteps.resumedDurationShortened || !voiceSteps.liveMuteDroppedVoice2
         || !voiceSteps.drawnAgain || !voiceSteps.sounding || !voiceSteps.oldOscsStoppedOnUnmute

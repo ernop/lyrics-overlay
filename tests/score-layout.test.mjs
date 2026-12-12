@@ -5,7 +5,6 @@ import {
     alignDisplayWordsToAudio,
     applyScoreEdits,
     chooseClef,
-    computeHarmonyMidi,
     decomposeRhythm,
     findActiveLeadSheetPosition,
     keySignatureFor,
@@ -78,21 +77,6 @@ test('spellMidi and per-bar accidentals obey key signatures', () => {
     const c3 = spellMidi(48, keySignatureFor({root: 0, type: 'major'}), 1);
     assert.equal(c3.noteName, 'C3');
     assert.equal(c3.writtenStep, 28); // Written on middle C ledger line
-});
-
-test('computeHarmonyMidi builds diatonic 3rds above and below in major and minor keys', () => {
-    const cMaj = {root: 0, type: 'major'};
-    // C4 (60) -> E4 (64) above, A3 (57) below
-    assert.equal(computeHarmonyMidi(60, cMaj, +1), 64);
-    assert.equal(computeHarmonyMidi(60, cMaj, -1), 57);
-    // D4 (62) -> F4 (65, minor 3rd in C major!) above, B3 (59) below
-    assert.equal(computeHarmonyMidi(62, cMaj, +1), 65);
-    assert.equal(computeHarmonyMidi(62, cMaj, -1), 59);
-
-    const aMin = {root: 9, type: 'minor'};
-    // A4 (69) -> C5 (72, minor 3rd) above, F4 (65) below
-    assert.equal(computeHarmonyMidi(69, aMin, +1), 72);
-    assert.equal(computeHarmonyMidi(69, aMin, -1), 65);
 });
 
 test('decomposeRhythm maps standard beats and splits odd durations cleanly', () => {
@@ -191,7 +175,9 @@ test('buildLeadSheet produces numbered measures, opening chord, ties across barl
     const tiedOut = sheet.measures.flatMap(m => m.items).find(it => it.kind === 'note' && it.noteId === '1' && it.tieToNext);
     const tiedIn = sheet.measures.flatMap(m => m.items).find(it => it.kind === 'note' && it.noteId === '1' && it.tieFromPrev);
     assert.ok(tiedOut && tiedIn, 'note crossing barline splits cleanly with ties');
-    assert.equal(tiedOut.harmonies.length, 1, 'harmony 3rd above attached');
+    assert.equal(sheet.harmonyStaff.direction, 'above');
+    const harmonyOut = sheet.measures.flatMap(m => m.harmonyItems).find(it => it.kind === 'note' && it.followsNoteId === '1' && it.tieToNext);
+    assert.ok(harmonyOut && harmonyOut.midi > tiedOut.midi, 'the part above follows the tied melody note, tied across the same bar line');
     assert.equal(tiedOut.lyric, 'Held');
 
     const pos = findActiveLeadSheetPosition(sheet, 4.5);
@@ -515,4 +501,60 @@ test('buildLeadSheet merges consecutive empty bars across hidden chords when sho
     assert.equal(multiWith[0].multiRest, 6, 'visible chord at bar 8 splits the rest into 6 + 3 bars');
     assert.equal(multiWithout.length, 1);
     assert.equal(multiWithout[0].multiRest, 9, 'hidden chords must not fragment a 9-bar rest into 6 + 3 single bars');
+});
+
+test('the harmony part is engraved on its own staff, in step with the melody', () => {
+    const melodyNotes = sheet => sheet.measures.flatMap(m => m.items).filter(it => it.kind === 'note');
+    for (const direction of ['below', 'above']) {
+        const sheet = sampleLeadSheetForPreview({harmony: direction});
+        assert.equal(sheet.harmonyStaff.direction, direction);
+        assert.equal(sheet.harmonyError, null);
+        assert.ok(['treble', 'treble-8vb'].includes(sheet.harmonyStaff.clef));
+        const melody = melodyNotes(sheet);
+        for (const m of sheet.measures) {
+            assert.ok(m.harmonyItems.length > 0, `bar ${m.barNumber} has a harmony staff`);
+            if (m.multiRest === 0) {
+                const filled = m.harmonyItems.reduce((sum, it) => sum + it.beats, 0);
+                assert.ok(Math.abs(filled - m.barBeats) < 1e-9, `bar ${m.barNumber}: the harmony staff fills the bar (${filled})`);
+            }
+            assert.ok(!m.items.some(it => String(it.noteId).startsWith('harmony:')), 'harmony notes stay off the melody staff');
+        }
+        for (const h of sheet.measures.flatMap(m => m.harmonyItems).filter(it => it.kind === 'note')) {
+            const partner = melody.find(n => n.noteId === h.followsNoteId && n.barNumber === h.barNumber && n.beatInBar === h.beatInBar);
+            assert.ok(partner, `harmony note ${h.id} sounds with a melody note`);
+            assert.equal(h.beats, partner.beats);
+            assert.ok(direction === 'below' ? h.midi < partner.midi : h.midi > partner.midi, `${direction}: ${h.midi} against ${partner.midi}`);
+            assert.ok(Math.abs(h.midi - partner.midi) <= 12, 'within an octave of the melody');
+            assert.equal(h.lyric, '');
+        }
+    }
+    const off = sampleLeadSheetForPreview({harmony: 'off'});
+    assert.equal(off.harmonyStaff, null);
+    assert.ok(off.measures.every(m => m.harmonyItems.length === 0));
+    assert.throws(() => sampleLeadSheetForPreview({harmony: 'both'}), /harmony "both" is not one of off, below, above/u);
+});
+
+test('a harmony part the generator cannot write is reported, and the sheet still drawn', () => {
+    // One sung note at the bottom of MIDI: no part below it fits in a singable range.
+    const sheet = buildLeadSheet({
+        bpm: 120,
+        meter: [4, 4],
+        key: {root: 0, type: 'major', margin: 0.3},
+        beats: Array.from({length: 16}, (_, i) => i * 0.5),
+        downbeats: [0, 2, 4, 6],
+        notes: [{id: 1, start: 0, end: 1.9, pitch: 24}],
+    }, {harmony: 'below'});
+    assert.ok(sheet, 'the melody is still engraved');
+    assert.equal(sheet.harmonyStaff, null);
+    assert.match(sheet.harmonyError, /\S/u);
+});
+
+test('the page planner gives each system room for the harmony staff under the lyrics', () => {
+    const options = {width: 1080, height: 640, scale: 1, barsPerSystem: 4, spacing: 'normal'};
+    const plain = planLeadSheetPage(sampleLeadSheetForPreview({harmony: 'off', barsPerSystem: 4}), options);
+    const withHarmony = planLeadSheetPage(sampleLeadSheetForPreview({harmony: 'below', barsPerSystem: 4}), options);
+    assert.equal(plain.harmonyH, 0);
+    assert.ok(withHarmony.harmonyH > withHarmony.sp * 4, 'the band holds at least a staff');
+    assert.ok(withHarmony.systemH >= plain.systemH + withHarmony.harmonyH - 1);
+    assert.ok(withHarmony.rows < plain.rows, 'fewer systems fit a page');
 });

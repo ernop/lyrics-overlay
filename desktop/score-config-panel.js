@@ -290,11 +290,10 @@ export class ScoreConfigPanel {
             ['bottom', 'Bottom'],
         ]), false, false, 0);
 
-        root.pack_start(this._makeChoiceRow('Harmony 3rd', 'score-harmony', [
+        root.pack_start(this._makeChoiceRow('Harmony', 'score-harmony', [
             ['off', 'Off'],
-            ['above', 'Above'],
             ['below', 'Below'],
-            ['both', 'Both'],
+            ['above', 'Above'],
         ]), false, false, 0);
 
         // ----- What's Shown on the Sheet

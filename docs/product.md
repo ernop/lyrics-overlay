@@ -238,8 +238,8 @@ from scratch when they are not.
     `chooseClef(medianMidi, notes)` automatically picks `treble-8vb` for wide
     low-register vocal contours while keeping regular `treble` for mid/high
     voices. Each system computes exact `highestInkY` and `lowestInkY` across
-    all notes, ledger lines, stems, beams, and harmony diamonds so chords,
-    bar numbers, note names, and lyrics never collide with staff ink.
+    all notes, ledger lines, stems and beams so chords, bar numbers, note
+    names, and lyrics never collide with staff ink.
   - **Scale-snap transparency (`score-show-snap-moves`, default `false`)**:
     When enabled, every note shifted by scale snapping renders a vivid
     burnt-orange (`#c2410c`) hollow ghost dot at the raw detected pitch, a
@@ -259,10 +259,10 @@ from scratch when they are not.
   - **MIDI export & built-in WebAudio audition (`shared/score-midi.js`,
     `GET /api/score/midi`, `service/settings-page/lead-sheet.js`)**: Pure-JS
     Standard Type-1 MIDI exporter (Conductor + Voice 1 melody/lyrics + optional
-    Voice 2 harmony + Chords) and zero-dependency WebAudio audition player
-    inside the Lead Sheet modal (`▶ Play MIDI` / `⏹ Stop`, `Melody` / `Chords`
-    / `Click` toggles, `50%–125%` speed, click any bar number to play from
-    that bar, `⬇ .mid` download).
+    Voice 2 + the harmony practice part + Chords) and zero-dependency WebAudio
+    audition player inside the Lead Sheet modal (`▶ Play MIDI` / `⏹ Stop`,
+    `Main voice` / `Harmony` / `Chords` / `Click` toggles, `50%–125%` speed,
+    click any bar number to play from that bar, `⬇ .mid` download).
   - **Polyphonic multi-voice duet extraction (`service/generate-score.py`,
     `score-voices`)**: Pass-1 full vocal stem (`BS-RoFormer`) + Pass-2 backing
     residual (`mel_band_roformer_karaoke`) + 36-bin/octave CQT harmonic
@@ -317,11 +317,11 @@ from scratch when they are not.
     `openvpi/GAME-1.0-large` vocal transcription, `faster-whisper large-v3` word
     timestamps, and optional `Refine (HQ)` (`overlap=4`) re-extraction that
     preserves song-level edits.
-  - **Key, harmony 3rds & display options**: Krumhansl-Kessler key detection
+  - **Key, harmony part & display options**: Krumhansl-Kessler key detection
     fills the pitch panel's detected scale whenever live detection has not
     settled (and honors user `keyOverride` edits). `score-scale-snap`
-    (`soft` / `strict` / `off`), `score-harmony` (deep blue 3rd above /
-    forest green 3rd below hollow diamonds on white paper), `score-note-names`
+    (`soft` / `strict` / `off`), `score-harmony` (`off` / `below` / `above`,
+    default `below`: the harmony practice staff, below), `score-note-names`
     (`letters` / `degrees` / `off`), and `score-background-opacity`
     (`75%–100%`, default `96%`).
 - **Automatic local lyric timing with quiet in-overlay status (owner,
@@ -842,7 +842,9 @@ from scratch when they are not.
   Harmony and Chords separately so one part can be sung while the other
   plays; the MIDI file has the harmony as its own track. The part is made
   from the stored sheet when drawn, so it is not hand-edited until the
-  version 2 document.
+  version 2 document. When the generator cannot write a part for a
+  melody, the sheet still draws without it and the sheet window says why,
+  with one tap to try the other direction or turn harmony off.
 - **Singability limits and the singer's range (owner, 2026-12-11).** The
   usability limits in `eval/metrics.js` (`SINGABILITY_LIMITS`: range 19
   semitones, octave leaps 2 %, leaps over a sixth 8 %, out of key 10 %,

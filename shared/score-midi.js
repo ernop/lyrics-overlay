@@ -159,6 +159,22 @@ export function buildMidiPlaybackPlan(leadSheet) {
     melody.sort((a, b) => a.start - b.start || a.voice - b.voice);
     const hasMultipleVoices = melody.some(n => n.voice === 2);
 
+    // The harmony practice part, from its own staff, tied pieces joined.
+    const harmony = [];
+    for (const m of leadSheet.measures) {
+        if (m.multiRest > 0)
+            continue;
+        for (const it of (m.harmonyItems ?? [])) {
+            if (it.kind !== 'note')
+                continue;
+            const last = harmony.at(-1);
+            if (it.tieFromPrev && last && last.noteId === it.noteId)
+                last.end = Math.max(last.end, it.end);
+            else
+                harmony.push({noteId: it.noteId, followsNoteId: it.followsNoteId, barNumber: m.barNumber, start: it.start, end: it.end, midi: it.midi});
+        }
+    }
+
     // 2. Collect chord change events across measures with clean sustained spans.
     const rawChords = [];
     for (const m of leadSheet.measures) {
@@ -214,6 +230,7 @@ export function buildMidiPlaybackPlan(leadSheet) {
         duration: songEnd,
         hasMultipleVoices,
         melody,
+        harmony,
         chords,
         beats,
     };
@@ -232,6 +249,7 @@ export function midiPlaybackPlanSignature(plan) {
         plan.bpm,
         plan.duration,
         plan.melody.map(n => [n.voice, n.midi, n.start, n.end]),
+        plan.harmony.map(n => [n.midi, n.start, n.end]),
         plan.chords.map(c => [c.midis, c.start, c.end]),
         plan.beats.map(b => [b.time, b.downbeat ? 1 : 0]),
     ]);
@@ -396,23 +414,40 @@ export function encodeLeadSheetMidi(leadSheet, {
 
     const tracks = [buildTrackChunk(conductorEvents), buildTrackChunk(melodyEvents)];
 
-    // Optional Track 2: Voice 2 Harmony (Channel 1, Electric Piano 1, vel 88)
+    // Optional Track 2: the song's second sung voice (Channel 1, Electric Piano 1, vel 88)
     if (voice2Notes.length) {
-        const harmonyEvents = [
-            {tick: 0, order: 0, bytes: metaEvent(0x03, [...utf8.encode('Voice 2 (Harmony)')])},
+        const voice2Events = [
+            {tick: 0, order: 0, bytes: metaEvent(0x03, [...utf8.encode('Voice 2')])},
             {tick: 0, order: 0, bytes: [0xc1, 0x04]}, // Program Change ch 1 -> Electric Piano 1
         ];
         for (const n of voice2Notes) {
             const t0 = secToTick(n.start);
             const t1 = Math.max(t0 + 20, secToTick(n.end));
-            harmonyEvents.push({tick: t0, order: 2, bytes: [0x91, n.midi & 0x7f, 88]});
-            harmonyEvents.push({tick: t1, order: 0, bytes: [0x81, n.midi & 0x7f, 0]});
+            voice2Events.push({tick: t0, order: 2, bytes: [0x91, n.midi & 0x7f, 88]});
+            voice2Events.push({tick: t1, order: 0, bytes: [0x81, n.midi & 0x7f, 0]});
         }
-        tracks.push(buildTrackChunk(harmonyEvents));
+        tracks.push(buildTrackChunk(voice2Events));
     }
 
-    // Chords Track (Channel 1 on solo, Channel 2 on multi-voice, Acoustic Grand Piano, vel 66)
-    const chordChannel = voice2Notes.length ? 2 : 1;
+    // The harmony practice part on the next free channel (Choir Aahs, vel 88).
+    let nextChannel = voice2Notes.length ? 2 : 1;
+    if (plan.harmony.length) {
+        const channel = nextChannel++;
+        const harmonyPartEvents = [
+            {tick: 0, order: 0, bytes: metaEvent(0x03, [...utf8.encode('Harmony')])},
+            {tick: 0, order: 0, bytes: [0xc0 | channel, 52]},
+        ];
+        for (const n of plan.harmony) {
+            const t0 = secToTick(n.start);
+            const t1 = Math.max(t0 + 20, secToTick(n.end));
+            harmonyPartEvents.push({tick: t0, order: 2, bytes: [0x90 | channel, n.midi & 0x7f, 88]});
+            harmonyPartEvents.push({tick: t1, order: 0, bytes: [0x80 | channel, n.midi & 0x7f, 0]});
+        }
+        tracks.push(buildTrackChunk(harmonyPartEvents));
+    }
+
+    // Chords Track (the channel after the voices, Acoustic Grand Piano, vel 66)
+    const chordChannel = nextChannel;
     if (includeChords && plan.chords.length) {
         const chordEvents = [
             {tick: 0, order: 0, bytes: metaEvent(0x03, [...utf8.encode('Chords')])},
