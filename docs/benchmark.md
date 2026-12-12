@@ -912,21 +912,28 @@ could swap two right notes 80 ms apart into two wrong ones: hits were
   the raw notes at 50 ms and drops short notes, a few points lower at
   wider tolerances.
 - **Most wrong pitches are the reference's.** The singer's pitch class
-  is the reference's on 67 % of voiced notes (2,211), best at the
+  is the reference's on 70 % of voiced notes (2,087 of the 2,308 notes
+  are voiced; the misaligned recording left out), best at the
   reference's own timing (48 % 0.1 s later); the rest are mostly one or
   two semitones away. HookTheory's melody is a user's simplified
   transcription, so this caps every transcriber. Where the singer and
-  the reference agree (1,486 notes, the pitch is not in doubt), the
-  extractor's note is right 76 %, starts at the note with another pitch
-  14 % (about half of these 3 to 5 semitones off, a harmony part's
-  intervals), ran on from an earlier note 6 %, starts late 1 % and is
-  missing 3 %. Giving each of GAME's notes pYIN's pitch instead changes
+  the reference agree (1,453 notes, the pitch is not in doubt), GAME
+  starts a note within 100 ms of the onset with that pitch class for
+  58 %, and with another for 16 % (nearly half of these 3 to 5
+  semitones off, a harmony part's intervals). For the rest it starts no
+  note there: an earlier note of the same pitch class still sounds
+  (two sung notes written as one) for 17 %, one of another for 7 %, and
+  nothing for 2 %. (A first count looked at the note sounding at each
+  note's middle before its onset, so a long note over repeated ones
+  counted them all as right: "76 % right"; it also pooled the misaligned
+  recording.) Giving each of GAME's notes pYIN's pitch instead changes
   29 % of them but raises F1 only 0.6 points at 50 ms and 1.7 at 200 ms:
   GAME's pitch is as good as a separate pitch tracker's on the same
   stem.
-- **Segmentation is the transcriber's largest loss.** A quarter of the
-  reference notes are held over by an earlier note and 16 % of GAME's
-  notes split one. Cutting GAME's notes where Whisper heard a word start
+- **Segmentation is the transcriber's largest loss.** On the certain
+  notes it misses 24 % for want of an onset, against 16 % for another
+  pitch. Over all reference notes, a quarter are held over by an earlier
+  note, and 16 % of GAME's notes split one. Cutting GAME's notes where Whisper heard a word start
   makes it worse (F1 34 % to 38 % at 50 ms for margins of 50 to 150 ms,
   against 40 %): heard words are timed too loosely to cut on.
 
