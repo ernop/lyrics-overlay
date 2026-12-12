@@ -3,10 +3,15 @@
 // has audio.wav, or source.json naming a YouTube video ({"videoId": ...},
 // downloaded signed out as the service does), and no analysis.json yet,
 // writing analysis.json. --keep-stems keeps the mix and every stem in the
-// case folder (for eval/chord-source.mjs).
+// case folder (for eval/chord-source.mjs); --keep-stems=mix,instrumental
+// keeps only those (a stem is about 70 MB for 3 minutes).
 // --device cuda goes through the GPU gate in the backfill lane; cpu needs no
 // gate. Checks `overseer pause-check` before each case and stops when paused.
-// usage: node eval/extract-corpus.mjs <corpus-dir> [--device cpu|cuda] [--whisper-model NAME] [--keep-stems]
+// Downloads start at least 20 s apart. --keep-going records a case's
+// failure in its extract-error.json and goes on (a removed video must not
+// stop a long run); such a case is not tried again until the file is
+// deleted, and the run exits 1 when any case failed.
+// usage: node eval/extract-corpus.mjs <corpus-dir> [--device cpu|cuda] [--whisper-model NAME] [--keep-stems[=STEM,...]] [--keep-going]
 
 import {spawnSync} from 'node:child_process';
 import fs from 'node:fs';
@@ -16,6 +21,11 @@ import {fileURLToPath} from 'node:url';
 import {isValidVideoId} from '../service/report-schema.js';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+/** The stems generate-score.py --keep-stems writes, as <name>-<stem>.wav. */
+export const STEMS = Object.freeze(['mix', 'instrumental', 'lead', 'vocals', 'backing']);
+const DOWNLOAD_GAP_MS = 20_000;
+const ERROR_FILE = 'extract-error.json';
 
 const GPU_GATE = Object.freeze({
     command: 'gpu',
@@ -43,6 +53,34 @@ function paused() {
     return check.status !== 0;
 }
 
+/**
+ * The stems to keep: null for none, every stem for a bare --keep-stems, or
+ * the listed ones for --keep-stems=a,b.
+ * @param {string[]} args
+ * @returns {string[]|null}
+ */
+export function keepStemsOption(args) {
+    const arg = args.find(a => a === '--keep-stems' || a.startsWith('--keep-stems='));
+    if (!arg)
+        return null;
+    if (arg === '--keep-stems')
+        return [...STEMS];
+    const names = arg.slice('--keep-stems='.length).split(',').filter(Boolean);
+    const unknown = names.filter(name => !STEMS.includes(name));
+    if (!names.length || unknown.length)
+        throw new Error(`--keep-stems= takes stems from ${STEMS.join(', ')}; got "${arg.slice('--keep-stems='.length)}"`);
+    return names;
+}
+
+/** Deletes the kept stems not named in keep. */
+export function pruneStems(caseDir, keep) {
+    for (const file of fs.readdirSync(caseDir)) {
+        const stem = STEMS.find(name => file.endsWith(`-${name}.wav`));
+        if (stem && !keep.includes(stem))
+            fs.unlinkSync(path.join(caseDir, file));
+    }
+}
+
 function caseInput(caseDir) {
     if (fs.existsSync(path.join(caseDir, 'audio.wav')))
         return ['--audio-file', path.join(caseDir, 'audio.wav')];
@@ -52,7 +90,7 @@ function caseInput(caseDir) {
     return ['--video-id', videoId];
 }
 
-export function extractCase(caseDir, {device, whisperModel, keepStems = false}) {
+export function extractCase(caseDir, {device, whisperModel, keepStems = null}) {
     const argv = [
         'service/generate-score.py',
         ...caseInput(caseDir),
@@ -82,7 +120,54 @@ export function extractCase(caseDir, {device, whisperModel, keepStems = false}) 
     if (!payload.ok)
         throw new Error(`${caseDir}: extractor failed: ${payload.error}`);
     fs.writeFileSync(path.join(caseDir, 'analysis.json'), `${JSON.stringify(payload)}\n`);
+    if (keepStems)
+        pruneStems(caseDir, keepStems);
     return (Date.now() - started) / 1000;
+}
+
+function sleepMs(ms) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/**
+ * Extracts every case folder with an input and neither analysis.json nor
+ * extract-error.json, in name order.
+ * @returns {{done: string[], failed: {caseDir: string, error: string}[], pausedBefore: string|null}}
+ */
+export function extractAll(dir, {keepGoing = false, extract, isPaused = paused, wait = sleepMs, now = Date.now, log = console.log}) {
+    const hasInput = caseDir => ['audio.wav', 'source.json'].some(name => fs.existsSync(path.join(caseDir, name)));
+    const settled = caseDir => ['analysis.json', ERROR_FILE].some(name => fs.existsSync(path.join(caseDir, name)));
+    const cases = fs.readdirSync(dir, {withFileTypes: true})
+        .filter(entry => entry.isDirectory())
+        .map(entry => path.join(dir, entry.name))
+        .filter(caseDir => hasInput(caseDir) && !settled(caseDir))
+        .sort();
+    const result = {done: [], failed: [], pausedBefore: null};
+    let lastDownload = -Infinity;
+    for (const caseDir of cases) {
+        if (isPaused()) {
+            result.pausedBefore = caseDir;
+            break;
+        }
+        if (!fs.existsSync(path.join(caseDir, 'audio.wav'))) {
+            const gap = lastDownload + DOWNLOAD_GAP_MS - now();
+            if (gap > 0)
+                wait(gap);
+            lastDownload = now();
+        }
+        try {
+            const seconds = extract(caseDir);
+            result.done.push(caseDir);
+            log(`${caseDir}: ${seconds.toFixed(0)} s`);
+        } catch (err) {
+            if (!keepGoing)
+                throw err;
+            fs.writeFileSync(path.join(caseDir, ERROR_FILE), `${JSON.stringify({error: err.message})}\n`);
+            result.failed.push({caseDir, error: err.message});
+            log(`${caseDir}: FAILED ${err.message}`);
+        }
+    }
+    return result;
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
@@ -94,19 +179,16 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     }
     const device = option(args, '--device', 'cpu', ['cpu', 'cuda']);
     const whisperModel = option(args, '--whisper-model', 'small');
-    const keepStems = args.includes('--keep-stems');
-    const hasInput = caseDir => ['audio.wav', 'source.json'].some(name => fs.existsSync(path.join(caseDir, name)));
-    const cases = fs.readdirSync(dir, {withFileTypes: true})
-        .filter(entry => entry.isDirectory())
-        .map(entry => path.join(dir, entry.name))
-        .filter(caseDir => hasInput(caseDir) && !fs.existsSync(path.join(caseDir, 'analysis.json')))
-        .sort();
-    for (const caseDir of cases) {
-        if (paused()) {
-            console.error('overseer pause-check says pause: stopping before', caseDir);
-            process.exit(3);
-        }
-        const seconds = extractCase(caseDir, {device, whisperModel, keepStems});
-        console.log(`${caseDir}: ${seconds.toFixed(0)} s`);
+    const keepStems = keepStemsOption(args);
+    const result = extractAll(dir, {
+        keepGoing: args.includes('--keep-going'),
+        extract: caseDir => extractCase(caseDir, {device, whisperModel, keepStems}),
+    });
+    console.log(`${result.done.length} extracted, ${result.failed.length} failed`);
+    if (result.pausedBefore) {
+        console.error('overseer pause-check says pause: stopping before', result.pausedBefore);
+        process.exit(3);
     }
+    if (result.failed.length)
+        process.exit(1);
 }

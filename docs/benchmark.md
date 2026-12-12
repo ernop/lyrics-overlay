@@ -630,3 +630,57 @@ they decide the seventh test's thresholds and whether the instrumental,
 or a mix with the vocals turned down, reads chords better.
 `eval/chord-source.mjs` scores both sources against a case's
 `reference.json` when it has one.
+
+## HookTheory sections (2026-12-12)
+
+Real-song references: the HookTheory annotations released with Sheet
+Sage (Donahue, Thickstun and Liang, "Melody transcription via generative
+pre-training", ISMIR 2022; github.com/chrisdonahue/sheetsage). They hold
+the melody, chords, key and meter of song sections written by HookTheory
+users, with the beats aligned to a YouTube recording (refined by the
+authors), and no audio. Licence: CC BY-NC-SA 3.0, so they serve local,
+non-commercial evaluation only. The dataset, the downloaded audio and the
+case folders stay under `build/eval/hooktheory/` (ignored by git) and are
+never committed; only aggregate scores go into this file.
+
+```
+node eval/hooktheory.mjs sample build/eval/hooktheory/Hooktheory.json.gz build/eval/hooktheory/<corpus> --sections 100 --seed N
+node eval/extract-corpus.mjs build/eval/hooktheory/<corpus> --device cuda --keep-stems=mix,instrumental --keep-going
+node eval/hooktheory.mjs score build/eval/hooktheory/<corpus> [--json]
+```
+
+- **Sample:** sections of the `TEST` split (Sheet Sage's split, by
+  artist) with audio, melody, chords and refined beats, and without tempo,
+  key, meter or swing changes, from recordings up to 7 minutes. Recordings
+  in a seeded random order, up to three sections each. A case folder per
+  recording (`ht-001`, ...) holds `source.json` (the video) and
+  `sections.json` (its sections' annotations).
+- **Extract:** the whole recording, as the service would, downloaded
+  signed out. Downloads start at least 20 s apart; a video that is gone
+  is recorded in the case's `extract-error.json`, not tried again, and
+  counted as left out. A recording whose length differs from the
+  annotation's by more than 1 s is left out too: the beats were aligned
+  to other audio.
+- **Melody:** Sheet Sage's measure, for comparison with published
+  results: a note counts when its onset is within 50 ms of a reference
+  note's and its pitch is the same after the one octave shift of the
+  reference that scores best (the annotations' octave is relative), as F1
+  per section, averaged. Only the extractor's voice 1 is scored, and only
+  notes starting inside the section.
+- **Chords:** over the reference's chord time, pooled over all sections:
+  the root; the root and the major or minor triad (a reference seventh,
+  ninth or added note counts as its triad; other chords, such as sus,
+  diminished and power chords, are left out); the share of plain-triad
+  time written as a `7`, `m7` or `maj7` (false sevenths); and the share of
+  seventh time found as one. Chords a bar counts chord changes.
+- **Also:** downbeat F (±70 ms) and the MIREX key score, per section.
+
+`node eval/chord-sevenths.mjs <corpus> [--source mix|instrumental]` sets
+the seventh test on the same cases, on CPU. It reads each case's chords
+again as the extractor does, but records each chord span's ratios (the
+energy of the pitch class a flat or a major seventh above the root, over
+the triad tones' mean) instead of deciding, and scores every pair of
+thresholds for `7` and `m7` on those spans. Read from the mix with
+today's thresholds, the chords must equal `analysis.json`'s, or it stops.
+It prints today's thresholds, never writing a seventh, and the best pair,
+and checks the pair chosen on one half of the cases on the other half.

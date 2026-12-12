@@ -1,0 +1,463 @@
+#!/usr/bin/env node
+// Real-song benchmark from HookTheory: melody and chord annotations of song
+// sections, aligned to YouTube recordings, released with Sheet Sage
+// (Donahue, Thickstun and Liang, "Melody transcription via generative
+// pre-training", ISMIR 2022; github.com/chrisdonahue/sheetsage) under
+// CC BY-NC-SA 3.0, without audio. Used only for local, non-commercial
+// evaluation: the annotations, the downloaded audio and the case folders
+// stay in build/ and are never committed (docs/benchmark.md, "HookTheory
+// sections").
+//
+//   node eval/hooktheory.mjs sample <Hooktheory.json.gz> <corpus-dir> [--sections 100] [--seed 1] [--split TEST]
+//   node eval/extract-corpus.mjs <corpus-dir> --device cuda --keep-stems=mix,instrumental --keep-going
+//   node eval/hooktheory.mjs score <corpus-dir> [--json]
+//
+// The melody is scored as Sheet Sage scores it: note onsets within 50 ms at
+// the same pitch, after the one octave shift of the reference that scores
+// best, as F1 per section, averaged over sections. Chords are scored over
+// the reference's time: the root, the major or minor triad, and whether a
+// seventh is written where the reference has none (or has one).
+
+import fs from 'node:fs';
+import path from 'node:path';
+import zlib from 'node:zlib';
+
+import {isValidVideoId} from '../service/report-schema.js';
+import {ONSET_TOLERANCE_SECONDS, analysisView, scoreBars, scoreKey} from './metrics.js';
+
+export const SECTION_TAGS = Object.freeze({
+    required: Object.freeze(['AUDIO_AVAILABLE', 'MELODY', 'HARMONY', 'REFINED_ALIGNMENT', 'NO_SWING']),
+    refused: Object.freeze(['TEMPO_CHANGES', 'KEY_CHANGES', 'METER_CHANGES', 'SWING_CHANGES']),
+});
+/** More sections of one recording add little variety for another download. */
+export const MAX_SECTIONS_PER_RECORDING = 3;
+const MAX_RECORDING_SECONDS = 420;
+/** The annotation is aligned to one upload; a different length means different audio. */
+export const DURATION_TOLERANCE_SECONDS = 1.0;
+/** Sheet Sage searches this many octaves either way for the reference's best shift. */
+const OCTAVE_RADIUS = 16;
+const MAJOR_STEPS = '2,2,1,2,2,2';
+const MINOR_STEPS = '2,1,2,2,1,2';
+const ESTIMATE_CLASSES = Object.freeze({
+    major: {triad: 'maj', seventh: false},
+    minor: {triad: 'min', seventh: false},
+    dominant7: {triad: 'maj', seventh: true},
+    major7: {triad: 'maj', seventh: true},
+    minor7: {triad: 'min', seventh: true},
+});
+
+function fail(message) {
+    throw new Error(`hooktheory: ${message}`);
+}
+
+/**
+ * Whether a dataset entry is a section this benchmark can use.
+ * @param {any} entry @param {string} split
+ */
+export function eligibleSection(entry, split) {
+    const tags = new Set(entry.tags);
+    return entry.split === split
+        && SECTION_TAGS.required.every(tag => tags.has(tag))
+        && !SECTION_TAGS.refused.some(tag => tags.has(tag))
+        && isValidVideoId(entry.youtube?.id)
+        && entry.youtube.duration <= MAX_RECORDING_SECONDS
+        && entry.annotations?.melody?.length > 0
+        && entry.annotations?.harmony?.length > 0;
+}
+
+function prng(seed) {
+    let a = seed >>> 0;
+    return () => {
+        a = (a + 0x6d2b79f5) >>> 0;
+        let t = a;
+        t = Math.imul(t ^ (t >>> 15), t | 1);
+        t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+}
+
+function shuffle(list, random) {
+    for (let i = list.length - 1; i > 0; i--) {
+        const j = Math.floor(random() * (i + 1));
+        [list[i], list[j]] = [list[j], list[i]];
+    }
+    return list;
+}
+
+/**
+ * Recordings in a seeded random order, each with up to three of its
+ * sections, until the sections reach the count.
+ * @param {Record<string, any>} dataset HookTheory id -> entry
+ * @returns {{videoId: string, duration: number, sections: {id: string, entry: any}[]}[]}
+ */
+export function sampleSections(dataset, {sections, seed, split}) {
+    const byRecording = new Map();
+    for (const id of Object.keys(dataset).sort()) {
+        const entry = dataset[id];
+        if (!eligibleSection(entry, split))
+            continue;
+        const list = byRecording.get(entry.youtube.id) ?? [];
+        list.push({id, entry});
+        byRecording.set(entry.youtube.id, list);
+    }
+    const random = prng(seed);
+    const picked = [];
+    let count = 0;
+    for (const videoId of shuffle([...byRecording.keys()].sort(), random)) {
+        if (count >= sections)
+            break;
+        const take = shuffle(byRecording.get(videoId), random)
+            .slice(0, Math.min(MAX_SECTIONS_PER_RECORDING, sections - count));
+        picked.push({videoId, duration: take[0].entry.youtube.duration, sections: take});
+        count += take.length;
+    }
+    if (count < sections)
+        fail(`only ${count} ${split} sections can be taken (at most ${MAX_SECTIONS_PER_RECORDING} from each of ${byRecording.size} recordings), ${sections} asked for`);
+    return picked;
+}
+
+/** Writes one case folder per recording: source.json and sections.json. */
+export function writeCases(picked, corpusDir) {
+    fs.mkdirSync(corpusDir, {recursive: true});
+    if (fs.readdirSync(corpusDir).length)
+        fail(`${corpusDir} is not empty; sample into a new folder`);
+    const width = String(picked.length).length;
+    picked.forEach((recording, idx) => {
+        const caseDir = path.join(corpusDir, `ht-${String(idx + 1).padStart(Math.max(3, width), '0')}`);
+        fs.mkdirSync(caseDir);
+        fs.writeFileSync(path.join(caseDir, 'source.json'), `${JSON.stringify({videoId: recording.videoId})}\n`);
+        const sections = recording.sections.map(({id, entry}) => ({
+            id,
+            alignment: entry.alignment.refined,
+            annotations: entry.annotations,
+        }));
+        fs.writeFileSync(path.join(caseDir, 'sections.json'),
+            `${JSON.stringify({licence: 'HookTheory annotations via Sheet Sage, CC BY-NC-SA 3.0', duration: recording.duration, sections})}\n`);
+    });
+}
+
+/**
+ * Beat number to recording seconds, linear between aligned beats and
+ * continued at the nearest pair's rate outside them.
+ * @param {{beats: number[], times: number[]}} alignment
+ */
+export function beatClock(alignment) {
+    const {beats, times} = alignment ?? {};
+    if (!Array.isArray(beats) || beats.length < 2 || beats.length !== times?.length)
+        fail('a section needs at least two aligned beats');
+    for (let i = 1; i < beats.length; i++) {
+        if (!(beats[i] > beats[i - 1] && times[i] > times[i - 1]))
+            fail('aligned beats must rise in beat and time');
+    }
+    return beat => {
+        let i = 0;
+        while (i < beats.length - 2 && beat > beats[i + 1])
+            i++;
+        const rate = (times[i + 1] - times[i]) / (beats[i + 1] - beats[i]);
+        return times[i] + (beat - beats[i]) * rate;
+    };
+}
+
+/**
+ * The triad and seventh of a chord given as steps between its notes in
+ * root position: triad 'maj' or 'min' (null for other chords), and seventh
+ * true or false for those (null for other chords).
+ * @param {number[]} steps
+ */
+export function chordClass(steps) {
+    let sum = 0;
+    const above = new Set(steps.map(step => (sum += step) % 12));
+    const triad = above.has(7) && above.has(4) && !above.has(3) ? 'maj'
+        : above.has(7) && above.has(3) && !above.has(4) ? 'min'
+            : null;
+    return {triad, seventh: triad ? above.has(10) || above.has(11) : null};
+}
+
+/**
+ * A section as a timeline in recording seconds.
+ * @param {{alignment: any, annotations: any}} section
+ */
+export function sectionView(section) {
+    const {annotations} = section;
+    const clock = beatClock(section.alignment);
+    const meter = annotations.meters?.[0];
+    if (!(meter?.beats_per_bar > 0) || !(annotations.num_beats > 0))
+        fail('a section needs a meter and a beat count');
+    const downbeats = [];
+    for (let beat = 0; beat < annotations.num_beats; beat += meter.beats_per_bar)
+        downbeats.push(clock(beat));
+    const chords = annotations.harmony.map(chord => ({
+        start: clock(chord.onset),
+        end: clock(chord.offset),
+        root: chord.root_pitch_class,
+        ...chordClass(chord.root_position_intervals),
+    }));
+    const melody = annotations.melody.map(note => ({
+        start: clock(note.onset),
+        midi: 60 + note.pitch_class + 12 * note.octave,
+    }));
+    const key = annotations.keys?.[0];
+    const steps = key?.scale_degree_intervals?.join(',');
+    const type = steps === MAJOR_STEPS ? 'major' : steps === MINOR_STEPS ? 'minor' : null;
+    const start = clock(0);
+    const end = clock(annotations.num_beats);
+    return {
+        start,
+        end,
+        bars: annotations.num_beats / meter.beats_per_bar,
+        downbeats,
+        chords,
+        melody,
+        keys: type ? [{start, end, root: key.tonic_pitch_class, type}] : [],
+    };
+}
+
+/** Largest one-to-one matching of reference to estimated notes (augmenting paths). */
+function maxMatching(ref, est, fits) {
+    const owner = new Array(est.length).fill(-1);
+    const tryRef = (r, seen) => {
+        for (let e = 0; e < est.length; e++) {
+            if (seen[e] || !fits(ref[r], est[e]))
+                continue;
+            seen[e] = true;
+            if (owner[e] < 0 || tryRef(owner[e], seen)) {
+                owner[e] = r;
+                return true;
+            }
+        }
+        return false;
+    };
+    let matched = 0;
+    for (let r = 0; r < ref.length; r++) {
+        if (tryRef(r, new Array(est.length).fill(false)))
+            matched++;
+    }
+    return matched;
+}
+
+/**
+ * Sheet Sage's melody score: onset within 50 ms at the same pitch, for the
+ * reference octave shift with the best F1. Estimated notes starting outside
+ * the section (by more than the tolerance) are left out.
+ */
+export function scoreSectionMelody(ref, estMelody) {
+    const tol = ONSET_TOLERANCE_SECONDS;
+    const est = estMelody.filter(note => note.start >= ref.start - tol && note.start <= ref.end + tol);
+    let best = {f1: 0, precision: 0, recall: 0, octaveShift: 0};
+    for (let shift = -OCTAVE_RADIUS; shift <= OCTAVE_RADIUS; shift++) {
+        const matched = maxMatching(ref.melody, est,
+            (r, e) => Math.abs(r.start - e.start) <= tol && r.midi + 12 * shift === e.midi);
+        const precision = est.length ? matched / est.length : 0;
+        const recall = matched / ref.melody.length;
+        const f1 = precision + recall ? 2 * precision * recall / (precision + recall) : 0;
+        if (f1 > best.f1)
+            best = {f1, precision, recall, octaveShift: shift};
+    }
+    return {...best, refNotes: ref.melody.length, estNotes: est.length};
+}
+
+const spanAt = (spans, time) => spans.find(span => time >= span.start && time < span.end) ?? null;
+
+/** Number of chords in [from, to), consecutive equal labels counted once. */
+function chordCount(spans, from, to, label) {
+    let count = 0;
+    let last = null;
+    for (const span of spans) {
+        if (span.end <= from || span.start >= to)
+            continue;
+        const now = label(span);
+        if (now !== last)
+            count++;
+        last = now;
+    }
+    return count;
+}
+
+/**
+ * Chord time over the reference's chords, in seconds: totals and the part
+ * the estimate got right (root; root and triad; those and whether a
+ * seventh is written), and the seventh counts.
+ */
+export function scoreSectionChords(ref, estChords) {
+    const from = Math.min(...ref.chords.map(chord => chord.start));
+    const to = Math.max(...ref.chords.map(chord => chord.end));
+    const cuts = new Set([from, to]);
+    for (const span of [...ref.chords, ...estChords]) {
+        for (const t of [span.start, span.end]) {
+            if (t > from && t < to)
+                cuts.add(t);
+        }
+    }
+    const sorted = [...cuts].sort((a, b) => a - b);
+    const t = {root: 0, rootHit: 0, triad: 0, triadHit: 0, exactHit: 0, plain: 0, plainAsSeventh: 0, seventh: 0, seventhHit: 0, estSeventh: 0, estTime: 0};
+    for (let i = 0; i + 1 < sorted.length; i++) {
+        const mid = (sorted[i] + sorted[i + 1]) / 2;
+        const len = sorted[i + 1] - sorted[i];
+        const r = spanAt(ref.chords, mid);
+        if (!r)
+            continue;
+        const e = spanAt(estChords, mid);
+        const eClass = e ? ESTIMATE_CLASSES[e.quality] : null;
+        if (e && !eClass)
+            fail(`estimated chord quality "${e.quality}" has no class`);
+        t.root += len;
+        if (e && e.root === r.root)
+            t.rootHit += len;
+        if (eClass) {
+            t.estTime += len;
+            if (eClass.seventh)
+                t.estSeventh += len;
+        }
+        if (r.triad) {
+            t.triad += len;
+            if (eClass && e.root === r.root && eClass.triad === r.triad) {
+                t.triadHit += len;
+                if (eClass.seventh === r.seventh)
+                    t.exactHit += len;
+            }
+            if (r.seventh) {
+                t.seventh += len;
+                if (eClass?.seventh)
+                    t.seventhHit += len;
+            } else {
+                t.plain += len;
+                if (eClass?.seventh)
+                    t.plainAsSeventh += len;
+            }
+        }
+    }
+    const refLabel = chord => `${chord.root}:${chord.triad}:${chord.seventh}`;
+    const estLabel = chord => `${chord.root}:${chord.quality}`;
+    return {
+        time: t,
+        refChords: chordCount(ref.chords, from, to, refLabel),
+        estChords: chordCount(estChords, from, to, estLabel),
+    };
+}
+
+/**
+ * Every section of one case scored against its analysis record, or the
+ * reason the case cannot be scored.
+ */
+export function scoreHooktheoryCase(sectionsFile, analysis) {
+    const gap = Math.abs(Number(analysis.duration) - sectionsFile.duration);
+    if (!(gap <= DURATION_TOLERANCE_SECONDS))
+        return {excluded: `recording is ${Number(analysis.duration).toFixed(1)} s, the annotation's ${sectionsFile.duration.toFixed(1)} s`};
+    const est = analysisView(analysis);
+    return {
+        sections: sectionsFile.sections.map(section => {
+            const ref = sectionView(section);
+            return {
+                id: section.id,
+                bars: ref.bars,
+                downbeat: scoreBars(ref, est).downbeat,
+                key: scoreKey(ref, est),
+                melody: scoreSectionMelody(ref, est.melody),
+                chords: scoreSectionChords(ref, est.chords),
+            };
+        }),
+    };
+}
+
+function readJson(file) {
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+}
+
+export function scoreCorpus(dir) {
+    const cases = fs.readdirSync(dir, {withFileTypes: true})
+        .filter(entry => entry.isDirectory() && fs.existsSync(path.join(dir, entry.name, 'sections.json')))
+        .map(entry => entry.name)
+        .sort();
+    if (!cases.length)
+        fail(`no case folders with sections.json in ${dir}`);
+    return cases.map(name => {
+        const caseDir = path.join(dir, name);
+        const sectionsFile = readJson(path.join(caseDir, 'sections.json'));
+        const sectionCount = sectionsFile.sections.length;
+        if (fs.existsSync(path.join(caseDir, 'extract-error.json')))
+            return {case: name, sectionCount, excluded: `extraction failed: ${readJson(path.join(caseDir, 'extract-error.json')).error}`};
+        if (!fs.existsSync(path.join(caseDir, 'analysis.json')))
+            return {case: name, sectionCount, excluded: 'not extracted yet'};
+        return {case: name, sectionCount, ...scoreHooktheoryCase(sectionsFile, readJson(path.join(caseDir, 'analysis.json')))};
+    });
+}
+
+const share = (part, whole) => (whole ? part / whole : null);
+
+/** Chord measures pooled over all scored time, melody F1 averaged over sections. */
+export function poolScores(rows) {
+    const sections = rows.flatMap(row => row.sections ?? []);
+    const time = {};
+    for (const section of sections) {
+        for (const [name, value] of Object.entries(section.chords.time))
+            time[name] = (time[name] ?? 0) + value;
+    }
+    const mean = values => (values.length ? values.reduce((a, b) => a + b, 0) / values.length : null);
+    const sum = pick => sections.reduce((total, section) => total + pick(section), 0);
+    const keyed = sections.filter(section => section.key);
+    return {
+        recordings: rows.length,
+        scoredRecordings: rows.filter(row => row.sections).length,
+        sections: sections.length,
+        excluded: rows.filter(row => row.excluded).map(row => ({case: row.case, sections: row.sectionCount, reason: row.excluded})),
+        chords: {
+            root: share(time.rootHit, time.root),
+            majmin: share(time.triadHit, time.triad),
+            withSeventh: share(time.exactHit, time.triad),
+            plainAsSeventh: share(time.plainAsSeventh, time.plain),
+            seventhFound: share(time.seventhHit, time.seventh),
+            refSeventhShare: share(time.seventh, time.triad),
+            estSeventhShare: share(time.estSeventh, time.estTime),
+            refChordsPerBar: share(sum(s => s.chords.refChords), sum(s => s.bars)),
+            estChordsPerBar: share(sum(s => s.chords.estChords), sum(s => s.bars)),
+        },
+        melodyF1: mean(sections.map(section => section.melody.f1)),
+        melodyOctaveShifts: Object.fromEntries([...new Set(sections.map(s => s.melody.octaveShift))].sort((a, b) => a - b)
+            .map(shift => [shift, sections.filter(s => s.melody.octaveShift === shift).length])),
+        downbeatF: mean(sections.map(section => section.downbeat.f)),
+        key: keyed.length ? mean(keyed.map(section => section.key.score)) : null,
+    };
+}
+
+const pct = value => (value === null ? '-' : `${Math.round(value * 100)} %`);
+
+export function summarize(pooled) {
+    const c = pooled.chords;
+    return [
+        `${pooled.sections} sections from ${pooled.scoredRecordings} of ${pooled.recordings} recordings`
+            + (pooled.excluded.length ? `; left out: ${pooled.excluded.map(e => `${e.case} (${e.reason})`).join('; ')}` : ''),
+        `chords: root ${pct(c.root)}, root and triad ${pct(c.majmin)}, and the seventh too ${pct(c.withSeventh)}`,
+        `sevenths: reference ${pct(c.refSeventhShare)} of its triad time, estimate ${pct(c.estSeventhShare)} of its chord time;`
+            + ` plain triads written as sevenths ${pct(c.plainAsSeventh)}, sevenths found ${pct(c.seventhFound)}`,
+        `chords a bar: reference ${c.refChordsPerBar?.toFixed(2)}, estimate ${c.estChordsPerBar?.toFixed(2)}`,
+        `melody F1 (Sheet Sage's measure) ${pct(pooled.melodyF1)}; octave shifts ${JSON.stringify(pooled.melodyOctaveShifts)}`,
+        `downbeat F ${pct(pooled.downbeatF)}, key ${pct(pooled.key)}`,
+    ].join('\n');
+}
+
+function option(args, name, fallbackValue) {
+    const idx = args.indexOf(name);
+    return idx < 0 ? fallbackValue : args[idx + 1];
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+    const [command, ...args] = process.argv.slice(2);
+    if (command === 'sample' && args.length >= 2) {
+        const dataset = JSON.parse(zlib.gunzipSync(fs.readFileSync(args[0])).toString('utf8'));
+        const picked = sampleSections(dataset, {
+            sections: Number(option(args, '--sections', '100')),
+            seed: Number(option(args, '--seed', '1')),
+            split: option(args, '--split', 'TEST'),
+        });
+        writeCases(picked, args[1]);
+        console.log(`${picked.reduce((n, r) => n + r.sections.length, 0)} sections from ${picked.length} recordings in ${args[1]}`);
+    } else if (command === 'score' && args.length >= 1) {
+        const rows = scoreCorpus(args[0]);
+        const pooled = poolScores(rows);
+        console.log(args.includes('--json') ? JSON.stringify({pooled, rows}, null, 2) : summarize(pooled));
+    } else {
+        console.error('usage: node eval/hooktheory.mjs sample <Hooktheory.json.gz> <corpus-dir> [--sections N] [--seed N] [--split TEST]\n'
+            + '       node eval/hooktheory.mjs score <corpus-dir> [--json]');
+        process.exit(2);
+    }
+}
