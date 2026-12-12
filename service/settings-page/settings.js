@@ -405,17 +405,20 @@ async function flush() {
         // Stays up until dismissed: a later write succeeding does not undo
         // this one failing.
         failed = true;
-        for (const key of op.keys)
-            unconfirmed.add(key);
         showBanner(`${op.failure} (${op.keys.join(', ')}): ${error.message}`);
     } finally {
         model.sending = false;
     }
     // What the page showed for a failed write never reached the service:
-    // show what it has instead. A drag on those keys ends first, since
-    // holding them would keep the failed value up until it is let go.
+    // show what it has instead. A key with a newer write queued is left to
+    // it (that write supersedes this one, and a drag making it goes on).
+    // The others end their drags, since holding them would keep the failed
+    // value up until let go, and take the service's value even if held.
     if (failed) {
-        endDragsOn(op.keys, null);
+        const refused = op.keys.filter(key => !queuedKeys.has(key));
+        for (const key of refused)
+            unconfirmed.add(key);
+        endDragsOn(refused, null);
         try {
             await readSettings();
         } catch {

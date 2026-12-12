@@ -1691,6 +1691,24 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
             p.pointer('pointerup', document.body);
             seen.secondRefusedDismissed = dismiss();
 
+            // An older write refused after a newer drag queued its own write to
+            // the same key: the newer write supersedes it, and the drag goes on.
+            seen.supersedeSetup = await custom();
+            p.chips()[1].click();
+            const held = p.gatePosts();
+            p.failNext = '/api/settings';
+            thicker.click();
+            seen.olderWriteHeld = await p.until(() => held.waiting === 1);
+            p.pointer('pointerdown', p.width);
+            p.move('900');
+            held.open();
+            seen.olderRefused = await p.until(() => !banner.hidden && banner.textContent.includes('Not saved'));
+            seen.newerWriteSaved = await p.until(async () => await ring2() === p.widthAt(900));
+            p.move('950');
+            seen.dragGoesOn = await p.until(async () => await ring2() === p.widthAt(950));
+            p.pointer('pointerup', document.body);
+            seen.supersedeDismissed = dismiss();
+
             const fit = [...document.querySelectorAll('button')].find(b => b.textContent === 'Fit to last 30 s');
             const gate2 = p.gatePosts();
             const out = p.writes.length;
@@ -1726,7 +1744,7 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
     delete ringSeen.pos;
     if (Object.values(ringSeen).some(v => v !== true))
         throw new Error(`a ring or border chosen on this page mid-drag did not cancel the drag, or arrow keys did not edit the ring shown: ${JSON.stringify(ringSeen)}`);
-    console.log('settings page: a ring chip, Double, Glow, None, Auto or Reset rings chosen on this page mid-drag cancels the drag; real arrow keys then edit the ring shown; one write at a time, in order: a reset wins over a queued write, Fit waits behind a write; a poll answered after a write is dropped; a Reset that changes nothing ends a drag; a failed reset shows the service value and stays up, through a later write and a command, until dismissed; a refused drag write ends the drag, and a drag begun during the re-read still gets the service value');
+    console.log('settings page: a ring chip, Double, Glow, None, Auto or Reset rings chosen on this page mid-drag cancels the drag; real arrow keys then edit the ring shown; one write at a time, in order: a reset wins over a queued write, Fit waits behind a write; a poll answered after a write is dropped; a Reset that changes nothing ends a drag; a failed reset shows the service value and stays up, through a later write and a command, until dismissed; a refused drag write ends the drag, a drag begun during the re-read still gets the service value, and an older refused write does not end a drag whose newer write supersedes it');
 
     // 11. Screen-map drags with a real mouse (WebDriver input actions, so
     // pointer capture is real), on the score box placed where nothing else

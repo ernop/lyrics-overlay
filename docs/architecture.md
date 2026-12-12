@@ -341,13 +341,16 @@ settings read asked before a write was sent and answered after it is
 dropped (`writesSent`): it would put back the value just written, and
 end a drag started since. A failed write puts up a banner naming the
 keys, which stays until dismissed (nothing succeeding afterwards, a
-write or a song command, clears an error banner); drags on those keys
-end, and the page reads the settings again to show what the service
-has. Until a service answer for them is absorbed, failed keys take it
-even while a drag holds them (`unconfirmed`), so a drag begun from the
-refused value ends too; a newer queued write still wins. A test keeps
-all HTTP in `call()` (telemetry aside) and the paths that write
-settings, in any quotes, to queued operations. A view that ends a drag redraws; `render` runs that redraw
+write or a song command, clears an error banner). A failed key with a
+newer write queued is left to that write, and a drag making it goes
+on. The other failed keys end their drags, and the page reads the
+settings again to show what the service has; until a service answer
+for them is absorbed, they take it even while a drag holds them
+(`unconfirmed`), so a drag begun from the refused value ends too. A
+test checks the parsed page code (so comments and line breaks change
+nothing): every `fetch` is inside `call()` or the telemetry send, and
+the paths that write settings, or a prefix of them, appear only as
+queued operations, the settings read, or the queue's merge check. A view that ends a drag redraws; `render` runs that redraw
 after the current one rather than inside it. The lead-sheet modal redraws when
 its settings, what it shows from `/api/score` (title, progress message,
 score, lyric lines) or the paper's width (a `ResizeObserver`) change.
@@ -398,7 +401,8 @@ through a later write and two song commands (counted once the page has
 read their answers), until dismissed; a drag whose own write is refused
 ends and shows the service's value while the pointer is still down; a
 drag begun while the re-read is held still gets the service's value
-and ends. Not covered: the playing line changing
+and ends; an older write refused after a newer drag queued its own
+write to the same key leaves that drag writing. Not covered: the playing line changing
 mid-drag (it changes only what the map draws). Waits for the page's settings polls fail the probe if no
 poll comes. Not covered: a second real touch on the map, since synthetic
 pointers cannot take capture, and a monitor change mid-drag (the probe's

@@ -285,31 +285,98 @@ test('browser probes click and dispatch on elements they found, never through op
     assert.deepEqual(silent.map(({name, line}) => `${name}:${line}`), []);
 });
 
+// Settings writes go only through the page's ordered queue (enqueue): a write
+// sent around it (Fit once posted directly) can land before an older queued
+// one and be overwritten, and a poll asked before it is not dropped. Checked
+// on parsed code, so comments and line breaks change nothing: every fetch is
+// in call() or the telemetry send, and the paths that write settings (or a
+// prefix of them, as in a built-up path) appear only in their allowed places.
+const WRITE_PATHS = ['/api/settings', '/api/settings/reset', '/api/pitch/fit'];
+const settingsWriteRule = {
+    create(context) {
+        const report = (node, message) => context.report({node, message});
+        const insideCall = node => {
+            for (let up = node.parent; up; up = up.parent) {
+                if (up.type === 'FunctionDeclaration' && up.id?.name === 'call')
+                    return true;
+            }
+            return false;
+        };
+        const queuedPath = node => node.parent?.type === 'Property' && node.parent.key.name === 'path'
+            && node.parent.parent?.type === 'ObjectExpression'
+            && node.parent.parent.parent?.type === 'CallExpression'
+            && node.parent.parent.parent.callee.name === 'enqueue'
+            && node.parent.parent.parent.arguments[0] === node.parent.parent;
+        const settingsRead = node => node.parent?.type === 'CallExpression' && node.parent.callee.name === 'call'
+            && node.parent.arguments[1] === node && node.parent.arguments[0]?.value === 'GET';
+        const comparison = node => node.parent?.type === 'BinaryExpression' && node.parent.operator === '===';
+        const checkPath = (node, value) => {
+            if (typeof value !== 'string')
+                return;
+            if (WRITE_PATHS.includes(value)) {
+                const allowed = queuedPath(node) || (value === '/api/settings' && (settingsRead(node) || comparison(node)));
+                if (!allowed)
+                    report(node, `${value} outside enqueue`);
+            } else if (value.length >= 4 && WRITE_PATHS.some(full => full.startsWith(value))) {
+                report(node, `${value} builds a settings path`);
+            }
+        };
+        return {
+            CallExpression(node) {
+                const name = node.callee.type === 'Identifier' ? node.callee.name : node.callee.property?.name;
+                if (name === 'fetch' && !insideCall(node) && node.arguments[0]?.value !== '/api/telemetry')
+                    report(node, 'fetch outside call()');
+            },
+            Literal(node) {
+                checkPath(node, node.value);
+            },
+            // The text before any \${...}: the whole string when there is none.
+            TemplateLiteral(node) {
+                checkPath(node, node.quasis[0].value.cooked);
+            },
+        };
+    },
+};
+
+function settingsWriteBypasses(code) {
+    const linter = new Linter();
+    return linter.verify(code, [{
+        files: ['**/*.js'],
+        languageOptions: {ecmaVersion: 'latest', sourceType: 'module'},
+        plugins: {guard: {rules: {'settings-writes': settingsWriteRule}}},
+        rules: {'guard/settings-writes': 'error'},
+    }], {filename: 'page.js'}).map(m => `${m.line}: ${m.message}`);
+}
+
+test('the settings-write guard catches bypasses and allows the queue, reads and call()', () => {
+    const bad = [
+        'post("/api/pitch/fit", {});',
+        'async function other(path, init) { await fetch /* c */ (path, init); }',
+        "call('POST', '/api/settings', {changes}); // enqueue({path: '/api/settings', body: x})",
+        "const target = '/api/' + 'settings'; call('POST', target, {});",
+        'call("POST", `/api/settings/reset`, {keys});',
+        "window.fetch('/api/settings', {method: 'POST'});",
+    ];
+    for (const code of bad)
+        assert.notDeepEqual(settingsWriteBypasses(code), [], `not caught: ${code}`);
+    const good = `
+        async function call(method, path, body) { return fetch(path, {method, body}); }
+        fetch('/api/telemetry', {method: 'POST'});
+        call('GET', '/api/settings');
+        const same = op => op.path === '/api/settings';
+        enqueue({
+            path: '/api/settings/reset',
+            body: {keys},
+            keys,
+        });
+        call('GET', \`/api/furigana?text=\${text}\`);
+    `;
+    assert.deepEqual(settingsWriteBypasses(good), []);
+});
+
 test('the settings page writes settings only through its ordered queue', () => {
-    // A write sent around the queue (Fit once posted directly) can land
-    // before an older queued one and be overwritten, and a poll asked before
-    // it is not dropped. All HTTP goes through call() (telemetry aside), and
-    // the paths that write settings appear only as queued operations. Paths
-    // are matched in any quotes; anything not in an allowed form fails.
     const dir = path.join(ROOT, 'service', 'settings-page');
-    const files = fs.readdirSync(dir).filter(name => name.endsWith('.js'))
-        .map(name => ({name, text: fs.readFileSync(path.join(dir, name), 'utf8')}));
-    const settingsJs = files.find(f => f.name === 'settings.js').text;
-    const callStart = settingsJs.indexOf('async function call(');
-    const callEnd = settingsJs.indexOf('\n}\n', callStart);
-    assert.ok(callStart >= 0 && callEnd > callStart, 'settings.js must define call()');
-    const fetches = files.flatMap(({name, text}) => [...text.matchAll(/\bfetch\s*\(/gu)].map(m => ({name, index: m.index, text})));
-    const strayFetches = fetches.filter(({name, index, text}) =>
-        !(name === 'settings.js' && index > callStart && index < callEnd)
-        && !text.slice(index).startsWith("fetch('/api/telemetry'"));
-    assert.deepEqual(strayFetches.map(({name, index, text}) => `${name}:${text.slice(0, index).split('\n').length}`), [],
-        'only call() and the telemetry sender may fetch');
-    const lines = files.flatMap(({name, text}) => text.split('\n').map((line, i) => ({where: `${name}:${i + 1}`, line})));
-    const outside = (pattern, allowed) => lines
-        .filter(({line}) => pattern.test(line) && !allowed.some(ok => ok.test(line)))
-        .map(({where, line}) => `${where}: ${line.trim()}`);
-    assert.deepEqual(outside(/['"`]\/api\/(settings\/reset|pitch\/fit)['"`]/u, [/enqueue\(\{path: '\/api\/(settings\/reset|pitch\/fit)', body: /u]), [],
-        'reset and Fit paths may appear only as queued operations');
-    assert.deepEqual(outside(/['"`]\/api\/settings['"`]/u, [/enqueue\(\{path: '\/api\/settings', body: /u, /call\('GET', '\/api\/settings'\)/u, /op\.path === '\/api\/settings' && last\?\.path === '\/api\/settings'/u]), [],
-        'the settings path may appear only as a queued change, a read, or the queue merging changes');
+    const found = fs.readdirSync(dir).filter(name => name.endsWith('.js')).flatMap(name =>
+        settingsWriteBypasses(fs.readFileSync(path.join(dir, name), 'utf8')).map(line => `${name}:${line}`));
+    assert.deepEqual(found, []);
 });
