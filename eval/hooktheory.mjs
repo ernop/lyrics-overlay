@@ -412,6 +412,10 @@ export function poolScores(rows) {
             estChordsPerBar: share(sum(s => s.chords.estChords), sum(s => s.bars)),
         },
         melodyF1: mean(sections.map(section => section.melody.f1)),
+        // HookTheory's melody may be an instrument (an intro, game music);
+        // the extractor writes only the singing.
+        sungSections: sections.filter(section => section.melody.estNotes > 0).length,
+        melodyF1Sung: mean(sections.filter(section => section.melody.estNotes > 0).map(section => section.melody.f1)),
         melodyOctaveShifts: Object.fromEntries([...new Set(sections.map(s => s.melody.octaveShift))].sort((a, b) => a - b)
             .map(shift => [shift, sections.filter(s => s.melody.octaveShift === shift).length])),
         downbeatF: mean(sections.map(section => section.downbeat.f)),
@@ -421,16 +425,32 @@ export function poolScores(rows) {
 
 const pct = value => (value === null ? '-' : `${Math.round(value * 100)} %`);
 
+/** Why a case was left out, in a few words: the full reasons are in --json. */
+export function exclusionKind(reason) {
+    if (reason.startsWith('recording is '))
+        return 'recording length differs from the annotation';
+    if (reason.includes('audio download failed'))
+        return 'video unavailable';
+    if (reason === 'not extracted yet')
+        return reason;
+    return 'extraction failed';
+}
+
 export function summarize(pooled) {
     const c = pooled.chords;
+    const kinds = new Map();
+    for (const e of pooled.excluded) {
+        const kind = exclusionKind(e.reason);
+        kinds.set(kind, [...(kinds.get(kind) ?? []), e.case]);
+    }
     return [
-        `${pooled.sections} sections from ${pooled.scoredRecordings} of ${pooled.recordings} recordings`
-            + (pooled.excluded.length ? `; left out: ${pooled.excluded.map(e => `${e.case} (${e.reason})`).join('; ')}` : ''),
+        `${pooled.sections} sections from ${pooled.scoredRecordings} of ${pooled.recordings} recordings`,
+        ...[...kinds].map(([kind, cases]) => `  left out, ${kind}: ${cases.length} (${cases.join(', ')})`),
         `chords: root ${pct(c.root)}, root and triad ${pct(c.majmin)}, and the seventh too ${pct(c.withSeventh)}`,
         `sevenths: reference ${pct(c.refSeventhShare)} of its triad time, estimate ${pct(c.estSeventhShare)} of its chord time;`
             + ` plain triads written as sevenths ${pct(c.plainAsSeventh)}, sevenths found ${pct(c.seventhFound)}`,
         `chords a bar: reference ${c.refChordsPerBar?.toFixed(2)}, estimate ${c.estChordsPerBar?.toFixed(2)}`,
-        `melody F1 (Sheet Sage's measure) ${pct(pooled.melodyF1)}; octave shifts ${JSON.stringify(pooled.melodyOctaveShifts)}`,
+        `melody F1 (Sheet Sage's measure) ${pct(pooled.melodyF1)}; ${pct(pooled.melodyF1Sung)} over the ${pooled.sungSections} sections where notes were written; octave shifts ${JSON.stringify(pooled.melodyOctaveShifts)}`,
         `downbeat F ${pct(pooled.downbeatF)}, key ${pct(pooled.key)}`,
     ].join('\n');
 }

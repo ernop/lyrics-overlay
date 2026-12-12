@@ -7,7 +7,7 @@ import test from 'node:test';
 import {CURRENT, bestThresholds, decideQuality, poolChordTime} from '../eval/chord-sevenths.mjs';
 import {caseInput, extractAll, keepStemsOption, pruneStems} from '../eval/extract-corpus.mjs';
 import {
-    MAX_SECTIONS_PER_RECORDING, beatClock, chordClass, eligibleSection, poolScores, sampleSections,
+    MAX_SECTIONS_PER_RECORDING, beatClock, chordClass, eligibleSection, exclusionKind, poolScores, sampleSections,
     scoreHooktheoryCase, scoreSectionChords, scoreSectionMelody, sectionView,
 } from '../eval/hooktheory.mjs';
 
@@ -161,9 +161,14 @@ test('a case whose recording length differs from the annotation is left out, oth
     assert.equal(pooled.chords.majmin, 0.5, 'Am7 heard as A major');
     assert.equal(pooled.chords.withSeventh, 0.5);
     assert.equal(pooled.melodyF1, 1);
+    assert.equal(pooled.melodyF1Sung, 1);
+    assert.equal(pooled.sungSections, 1);
     assert.equal(pooled.downbeatF, 1);
     assert.equal(pooled.key, 1);
     assert.deepEqual(pooled.excluded, [{case: 'ht-002', sections: 2, reason: 'not extracted yet'}]);
+    assert.equal(exclusionKind('recording is 202.0 s, the annotation\'s 200.0 s'), 'recording length differs from the annotation');
+    assert.equal(exclusionKind('extraction failed: x: extractor failed: audio download failed: ERROR: [youtube] x: Private video'), 'video unavailable');
+    assert.equal(exclusionKind('extraction failed: x: extractor failed: lead-vocal separation failed'), 'extraction failed');
 });
 
 function corpus(t, names) {

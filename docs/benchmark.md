@@ -684,3 +684,57 @@ thresholds for `7` and `m7` on those spans. Read from the mix with
 today's thresholds, the chords must equal `analysis.json`'s, or it stops.
 It prints today's thresholds, never writing a seventh, and the best pair,
 and checks the pair chosen on one half of the cases on the other half.
+
+### HookTheory results (2026-12-12)
+
+100 `TEST` sections from 65 recordings (seed 20261212). 68 sections from
+46 recordings were scored. Left out: 15 recordings whose video is gone
+(removed, private, blocked or not available here), 3 whose length differs
+from the annotation's, and one game soundtrack with no singing, where the
+extractor fails (both karaoke models return a silent lead).
+
+| Measure | Result |
+|---------|--------|
+| Chord root right | 63 % |
+| Root and triad right | 59 % |
+| Root, triad and seventh right | 17 % |
+| Reference sevenths | 16 % of triad time |
+| Written sevenths | 83 % of chord time |
+| Plain triads written as sevenths | 81 % |
+| Chords a bar, reference / written | 1.08 / 0.76 |
+| Melody F1, all sections | 27 % |
+| Melody F1, sections with sung notes (58) | 31 % |
+| Downbeat F / key score | 77 % / 63 % |
+
+For the melody, Sheet Sage's paper reports 0.51 to 0.62 F1 on this test
+set for its own models (trained on HookTheory, placing notes on the
+annotation's beats), and 0.34 on RWC songs for a separate-the-vocals-then-
+transcribe pipeline like ours. HookTheory's melody is sometimes an
+instrument (intros, game music); the extractor writes only singing.
+
+**Sevenths** (`node eval/chord-sevenths.mjs`):
+
+| Thresholds (7, m7) | Right with the seventh | Triads as sevenths | Sevenths found |
+|--------------------|------------------------|--------------------|----------------|
+| today (0.25, 0.40) | 17 % | 81 % | 89 % |
+| never a seventh | 52 % | 0 % | 0 % |
+| best (0.95, 1.3) | 52 % | 0 % | 0 % |
+
+The best pair writes no sevenths at all: the ratio of the seventh's
+chroma to the triad's does not tell a seventh chord from a plain triad
+in recordings. Chosen on either half of the recordings, the best pair
+scores 51 % on the other half, against 16 % and 19 % with today's.
+Decision (the chord plan left this to these numbers): the extractor
+stops writing sevenths; chords are major or minor triads.
+
+**Mix or instrumental** (same tool, `--source instrumental`): from the
+instrumental, root 67 % and root and triad 62 %, against 63 % and 59 %
+from the mix. By recording it is better on 14 of 46 and worse on 8, the
+median difference is zero, and one recording drops to 0 % (its
+instrumental is nearly silent). Not enough to switch; the trained-model
+step measures both sources again.
+
+**Next** (the plan's step 3, taken because root and triad are right only
+59 % of the time): a trained chord recognizer, licences checked first,
+measured on these sections against today's 63 % / 59 %. The decoder also
+writes fewer chord changes than the references (0.76 against 1.08 a bar).

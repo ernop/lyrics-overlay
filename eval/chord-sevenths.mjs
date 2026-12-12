@@ -101,7 +101,7 @@ export function bestThresholds(cases, base = CURRENT) {
     return best;
 }
 
-function loadCases(dir, source) {
+export function loadCases(dir, source) {
     const names = fs.readdirSync(dir, {withFileTypes: true})
         .filter(entry => entry.isDirectory())
         .map(entry => entry.name)
