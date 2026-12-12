@@ -900,11 +900,10 @@ The reference notes of those sung sections (2,308, at 100 ms): hit 43 %,
 another pitch at their onset 25 %, held over by an earlier note 25 %
 (half at the same pitch: repeated syllables written as one note),
 unsung 7 %. Of the extractor's 2,023 notes there, 16 % split a reference
-note and 7 % fall in a rest. (The breakdown matches the hits first, on
-onset and pitch at the 100 ms score's octave, and only then pairs the
-notes left over on onset; the first version paired on onset alone and
-could swap two right notes 80 ms apart into two wrong ones: hits were
-42 %.)
+note and 7 % fall in a rest. (These counts are from the merged
+records; the breakdown now pairs notes in one ranked matching, below,
+"Note segmentation". The first version paired on onset alone and could
+swap two right notes 80 ms apart into two wrong ones: hits were 42 %.)
 
 - **Timing costs little.** F1 gains 6 points from 50 to 100 ms and 10 to
   200 ms; matched onsets sit within -33 to +30 ms of the reference's
@@ -1025,9 +1024,11 @@ note (start, end and pitch) for 60 % of notes; pooled F1 moves 0.7
 points (54.6 / 53.9 % at 50 ms). Five recordings changed key between
 the two extractions above, all with key margins of 0.04 or less (key
 reads GAME's notes): key score 75 % to 70 %, a run-to-run flip, not the
-merge's (it runs after the key is chosen). Two runs alone differ by
-0.7 points, so a difference of that size between two single extractions
-cannot be told from it; the merge's 4.2 points can.
+merge's (it runs after the key is chosen). Two runs differed by 0.7
+points: one pair, not a measured spread, so a small difference between
+two single extractions needs repeated runs before it means anything.
+The merge's 4.2 points is six times that pair's difference, and the
+held-over share it targets falls from 25 % to 11 %.
 
 Answer: no segmenter tried beats GAME's; the loss was the extractor's.
 The merge is gone (+4.2 points at 50 ms on the extractor's record);

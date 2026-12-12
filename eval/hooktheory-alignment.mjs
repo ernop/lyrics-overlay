@@ -149,11 +149,14 @@ export function extractorOnAgreedNotes(sections, tracks, tuningSemitones, notes)
             return sung !== null && pitchClassStep(Math.round(sung) - note.midi) === 0;
         }).sort(byTime);
         counts.agreed += agreed.length;
-        const near = notes.filter(n => agreed.some(note => atOnset(note, n))).sort(byTime);
+        // Positions in `notes`, so a note listed twice is two notes.
+        const nearAt = notes.map((n, k) => k).filter(k => agreed.some(note => atOnset(note, notes[k])))
+            .sort((a, b) => byTime(notes[a], notes[b]) || a - b);
+        const near = nearAt.map(k => notes[k]);
         const level = levelWeight(near.length, [1, 1, Math.round(ONSET_SECONDS * 1000)]);
         const owner = bestMatching(agreed, near,
             (note, n) => (atOnset(note, n) ? level(samePitch(note, n), true, nearness(note, n, ONSET_SECONDS)) : 0));
-        const taken = new Set(near.filter((n, e) => owner[e] >= 0));
+        const taken = new Set(nearAt.filter((k, e) => owner[e] >= 0));
         const matched = new Set(owner.filter(r => r >= 0));
         owner.forEach((r, e) => {
             if (r >= 0)
@@ -165,7 +168,7 @@ export function extractorOnAgreedNotes(sections, tracks, tuningSemitones, notes)
             const sounding = notes.filter(n => n.start < note.start && n.end > note.start + ONSET_SECONDS / 2);
             if (sounding.length)
                 counts[sounding.some(n => samePitch(note, n)) ? 'merged' : 'ranOn']++;
-            else if (notes.some(n => !taken.has(n) && n.start >= note.start && n.start < note.end))
+            else if (notes.some((n, k) => !taken.has(k) && n.start >= note.start && n.start < note.end))
                 counts.late++;
             else
                 counts.none++;
@@ -201,19 +204,28 @@ export function pitchCacheKey(stem, spans) {
  * give or take one where the decoder seeks to the nearest sample.
  */
 export function checkTracks(where, tracks, spans) {
+    if (!Array.isArray(spans))
+        throw new Error(`${where}: the spans are not a list`);
     if (!Array.isArray(tracks) || tracks.length !== spans.length)
         throw new Error(`${where}: ${Array.isArray(tracks) ? tracks.length : 'no'} pitch tracks for ${spans.length} spans`);
-    tracks.forEach((track, i) => {
-        const [from, to] = spans[i];
-        if (!(Number.isFinite(from) && from >= 0 && Number.isFinite(to) && to > from))
-            throw new Error(`${where}: span ${i} ${JSON.stringify(spans[i])} is not a stretch of the recording`);
-        if (!(track?.start === from && track.hop === TRACK_HOP_SECONDS && Array.isArray(track.midi)
-            && track.midi.every(midi => midi === null || Number.isFinite(midi))))
-            throw new Error(`${where}: pitch track ${i} is not a track of span ${JSON.stringify(spans[i])}`);
+    // Index loops, not forEach or every, so a missing entry is seen.
+    for (let i = 0; i < spans.length; i++) {
+        const span = spans[i];
+        if (!(Array.isArray(span) && span.length === 2 && Number.isFinite(span[0]) && span[0] >= 0
+            && Number.isFinite(span[1]) && span[1] > span[0]))
+            throw new Error(`${where}: span ${i} ${JSON.stringify(span)} is not a stretch of the recording`);
+        const [from, to] = span;
+        const track = tracks[i];
+        const midi = track?.midi;
+        let pitches = Array.isArray(midi) && midi.length > 0;
+        for (let k = 0; pitches && k < midi.length; k++)
+            pitches = midi[k] === null || Number.isFinite(midi[k]);
+        if (!(track?.start === from && track.hop === TRACK_HOP_SECONDS && pitches))
+            throw new Error(`${where}: pitch track ${i} is not a track of span ${JSON.stringify(span)}`);
         const frames = 1 + Math.floor((to - from) / track.hop + 1e-6);
         if (Math.abs(track.midi.length - frames) > 1)
             throw new Error(`${where}: pitch track ${i} has ${track.midi.length} frames for a span of ${frames}; is the stem shorter than the recording?`);
-    });
+    }
 }
 
 /** pYIN tracks of the stem over the spans, cached by pitchCacheKey; cached or new, checked alike. */

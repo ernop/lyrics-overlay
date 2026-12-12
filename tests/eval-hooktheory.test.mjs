@@ -427,4 +427,10 @@ test('the best matching ranks its wishes and does not depend on the order of the
     assert.throws(() => level(2, 0), /wish 0 is 2, not a whole number from 0 to 1/);
     // Weights past exact integers are refused, not rounded.
     assert.throws(() => levelWeight(2 ** 27 - 1, [1, 1, 1]), /leave exact integers/);
+    // A malformed count, tops, or wish is refused rather than reordering the wishes.
+    assert.throws(() => levelWeight(-1, [1, 1]), /pair count -1 is not a whole number/);
+    assert.throws(() => levelWeight(3, []), /tops \[\] are not whole numbers from 1/);
+    assert.throws(() => level(true), /1 wishes given for 2/);
+    assert.throws(() => level('1', 0), /wish 0 is 1, not a whole number/);
+    assert.throws(() => level(null, 0), /wish 0 is null, not a whole number/);
 });

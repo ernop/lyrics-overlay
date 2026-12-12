@@ -359,6 +359,10 @@ export function bestMatching(ref, est, weight) {
  * wishes can add. Throws when the weights would leave exact integers.
  */
 export function levelWeight(count, tops) {
+    if (!(Number.isInteger(count) && count >= 0))
+        throw new Error(`levelWeight: the pair count ${count} is not a whole number`);
+    if (!(Array.isArray(tops) && tops.length > 0 && tops.every(top => Number.isInteger(top) && top >= 1)))
+        throw new Error(`levelWeight: the wishes' tops ${JSON.stringify(tops)} are not whole numbers from 1`);
     const bases = [];
     let total = 1;
     for (let k = tops.length - 1; k >= 0; k--) {
@@ -368,12 +372,16 @@ export function levelWeight(count, tops) {
     // `total` exceeds any matching's weight; the method's potentials stay within a few of it.
     if (!(4 * total <= Number.MAX_SAFE_INTEGER))
         throw new Error(`levelWeight: ${count} pairs with wishes up to ${tops.join(', ')} leave exact integers`);
-    return (...values) => values.reduce((sum, value, k) => {
-        const amount = Number(value);
-        if (!(Number.isInteger(amount) && amount >= 0 && amount <= tops[k]))
-            throw new Error(`levelWeight: wish ${k} is ${value}, not a whole number from 0 to ${tops[k]}`);
-        return sum + amount * bases[k];
-    }, 0);
+    return (...values) => {
+        if (values.length !== tops.length)
+            throw new Error(`levelWeight: ${values.length} wishes given for ${tops.length}`);
+        return values.reduce((sum, value, k) => {
+            const amount = typeof value === 'boolean' ? Number(value) : value;
+            if (!(Number.isInteger(amount) && amount >= 0 && amount <= tops[k]))
+                throw new Error(`levelWeight: wish ${k} is ${value}, not a whole number from 0 to ${tops[k]}`);
+            return sum + amount * bases[k];
+        }, 0);
+    };
 }
 
 /** Notes in time order (start, end, pitch), so a matching's ties fall the same way however the notes were listed. */

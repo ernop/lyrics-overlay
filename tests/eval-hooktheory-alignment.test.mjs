@@ -95,6 +95,11 @@ test('on notes sung as written, the extractor\'s note is judged by its onset fir
         assert.deepEqual(extractorOnAgreedNotes([slower], [sungSlower], 0, notes),
             {agreed: 2, right: 1, otherPitch: 0, merged: 0, ranOn: 0, late: 1, none: 0});
     }
+    // Two equal notes, one of them listed twice: counted by place in the list, the same in any order.
+    const threeDs = {melody: [[10, 10.5], [10.5, 10.55], [10.55, 10.8]].map(([start, end]) => ({start, end, midi: 62}))};
+    const [a, b] = [{start: 10.49, end: 10.8, midi: 62}, {start: 10.49, end: 10.8, midi: 62}];
+    assert.deepEqual(extractorOnAgreedNotes([threeDs], [sungTwice], 0, [a, a, b]),
+        extractorOnAgreedNotes([threeDs], [sungTwice], 0, [a, b, a]));
     // D then E 80 ms apart, Es written at 10.02 and 10.15 s: the E at 10.15
     // is the E's, the one at 10.02 the D's onset, in either list order.
     const dThenE = {melody: [{start: 10, end: 10.08, midi: 62}, {start: 10.08, end: 10.5, midi: 64}]};
@@ -114,9 +119,17 @@ test('pitch tracks are checked alike from the cache and from the tracker', () =>
     // A hop other than the tracker's would make any length look whole.
     assert.throws(() => checkTracks('case', [{start: 8.9, hop: 5, midi: []}], spans), /not a track of span/);
     assert.throws(() => checkTracks('case', [{...whole, midi: whole.midi.slice(0, 300)}], spans), /300 frames for a span of 501/);
-    // An empty track for a short span, and a span that runs backwards.
-    assert.throws(() => checkTracks('case', [{start: 1, hop: HOP, midi: []}], [[1, 1.02]]), /0 frames for a span of 3/);
+    // A cut-short track for a short span, and a span that runs backwards.
+    assert.throws(() => checkTracks('case', [{start: 1, hop: HOP, midi: [70, 70]}], [[1, 1.05]]), /2 frames for a span of 6/);
     assert.throws(() => checkTracks('case', [{start: 2, hop: HOP, midi: []}], [[2, 1]]), /not a stretch of the recording/);
+    // A span of more than two ends, spans that are not a list, a missing track, a gap in a track, an empty track.
+    assert.throws(() => checkTracks('case', [whole], [[8.9, 13.9, 20]]), /span 0 \[8.9,13.9,20\] is not a stretch/);
+    assert.throws(() => checkTracks('case', [whole], {}), /the spans are not a list/);
+    assert.throws(() => checkTracks('case', new Array(1), spans), /pitch track 0 is not a track of span/);
+    const gap = whole.midi.slice();
+    delete gap[7];
+    assert.throws(() => checkTracks('case', [{...whole, midi: gap}], spans), /pitch track 0 is not a track of span/);
+    assert.throws(() => checkTracks('case', [{start: 1, hop: HOP, midi: []}], [[1, 1.005]]), /pitch track 0 is not a track of span/);
     const caseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'alignment-'));
     try {
         const stem = path.join(caseDir, 'made-up-lead.wav');
