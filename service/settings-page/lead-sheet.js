@@ -1935,6 +1935,24 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
         document.getElementById('voice')?.scrollIntoView({behavior: 'smooth', block: 'start'});
     }
 
+    // Notices whose song could not be recorded, by `${key} ${videoId}`. A
+    // failed write brings back the stored (unrecorded) value, and the next
+    // draw would write again, endlessly (Codex audit 264): such a notice
+    // waits for "try again" instead.
+    const noticeWritesFailed = new Set();
+
+    function recordNotice(notice, videoId) {
+        const attempt = `${notice.key} ${videoId}`;
+        noticeWritesFailed.delete(attempt);
+        trackEvent?.('lead_sheet.range_notice', {target: videoId, meta: {kind: notice.kind}});
+        set(notice.key, videoId).then(saved => {
+            if (!saved) {
+                noticeWritesFailed.add(attempt);
+                drawNotices();
+            }
+        });
+    }
+
     /**
      * The one-time lines saying what the singer's range changed on this
      * song's sheet: a kind of notice shows on the first song it applies to
@@ -1944,13 +1962,21 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
         if (!videoId || !leadSheet)
             return [];
         return rangeNoticesToShow(leadSheet, videoId, key => vals[key]).map(notice => {
-            if (notice.record && open) {
-                set?.(notice.key, videoId);
-                trackEvent?.('lead_sheet.range_notice', {target: videoId, meta: {kind: notice.kind}});
-            }
+            const failed = notice.record && noticeWritesFailed.has(`${notice.key} ${videoId}`);
+            if (notice.record && open && !failed)
+                recordNotice(notice, videoId);
             const change = el('button', {type: 'button', class: 'link-button', onClick: showVoiceSection}, 'change');
-            return el('div', {class: 'ls-paper-notice', role: 'status'}, `${notice.text} \u00b7 `, change);
+            const retry = failed
+                ? [' \u00b7 not saved, so it may show on another song: ',
+                    el('button', {type: 'button', class: 'link-button', onClick: () => recordNotice(notice, videoId)}, 'try again')]
+                : [];
+            return el('div', {class: 'ls-paper-notice', role: 'status'}, `${notice.text} \u00b7 `, change, ...retry);
         });
+    }
+
+    let noticeVideoId = null;
+    function drawNotices() {
+        paperNotices.replaceChildren(...rangeNoticeLines(noticeVideoId, model.values ?? {}));
     }
 
     function rebuildAndRender() {
@@ -2032,7 +2058,8 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
                 ),
             );
         }
-        paperNotices.replaceChildren(...rangeNoticeLines(isSample ? null : payload?.videoId ?? null, vals));
+        noticeVideoId = isSample ? null : payload?.videoId ?? null;
+        drawNotices();
 
         systemsWrap.replaceChildren();
         if (payload?.status === 'running') {

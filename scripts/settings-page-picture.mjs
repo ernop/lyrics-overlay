@@ -1406,6 +1406,40 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
             seen.notShownAfterAnotherSong = await until(async () => (await saved())['voice-range-notice-harmony'] === 'otherSong12')
                 && await until(() => notice() === '');
 
+            // Audit 264: a refused write of the song's marker is tried once,
+            // not again on every draw, and "try again" saves it.
+            const pageFetch = window.fetch;
+            let refusing = true;
+            let markerWrites = 0;
+            window.fetch = (url, opts) => {
+                if (opts?.method === 'POST' && String(url) === '/api/settings' && String(opts.body).includes('voice-range-notice-harmony')) {
+                    markerWrites++;
+                    if (refusing) {
+                        return Promise.resolve(new Response(JSON.stringify({ok: false, error: 'probe refused the write'}),
+                            {status: 500, headers: {'Content-Type': 'application/json'}}));
+                    }
+                }
+                return pageFetch(url, opts);
+            };
+            try {
+                await pageFetch('/api/settings', {method: 'POST', headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({changes: {'voice-range-notice-harmony': ''}})});
+                const retry = () => [...document.querySelectorAll('.ls-paper-notice .link-button')].find(b => b.textContent === 'try again');
+                seen.refusedWriteOffersRetry = await until(() => retry() && notice().includes('not saved'));
+                await new Promise(r => setTimeout(r, 1500));
+                seen.refusedWriteTriedOnce = markerWrites === 1 || 'wrote ' + markerWrites + ' times';
+                refusing = false;
+                retry().click();
+                seen.retrySaves = await until(async () => (await saved())['voice-range-notice-harmony'] === '${SHEET_VIDEO_ID}')
+                    && await until(() => !retry() && notice().startsWith('Harmony kept within your range'));
+                const dismiss = [...document.querySelectorAll('#banner button')].find(b => b.textContent === 'Dismiss');
+                seen.refusalInBanner = Boolean(dismiss) && document.getElementById('banner').textContent.includes('probe refused the write');
+                if (dismiss)
+                    dismiss.click();
+            } finally {
+                window.fetch = pageFetch;
+            }
+
             await post({'voice-range-set': false, 'voice-range-low': 48, 'voice-range-high': 67, 'voice-range-notice-harmony': ''});
             seen.restored = await until(async () => (await saved())['voice-range-set'] === false);
             if (!wasOpen)
@@ -1416,7 +1450,7 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
     const rangeSteps = JSON.parse(voiceRes2.value);
     if (Object.values(rangeSteps).some(v => v !== true))
         throw new Error(`the Your voice section or its one-time sheet notice failed: ${voiceRes2.value}`);
-    console.log('settings page: Your voice sets the range from its note lists (other end kept a fifth away), Hear plays the note, and the sheet says once that the harmony part was kept within it, counts notes above it and links back');
+    console.log('settings page: Your voice sets the range from its note lists (other end kept a fifth away), Hear plays the note, and the sheet says once that the harmony part was kept within it, counts notes above it and links back; a refused save of that is tried once and offers "try again"');
 
     // 9. Accessibility & responsive layout checks (Audit #151/#153): all 11 switches
     // use aria-checked with real names, timing buttons explain direction visibly,

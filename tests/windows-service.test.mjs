@@ -92,6 +92,30 @@ test('WindowsSettingsStore validates, persists, and resets settings', () => {
     }
 });
 
+// Codex audit 264: a failed write must not leave the unsaved value live.
+test('WindowsSettingsStore keeps the saved values when a write or reset cannot be saved', t => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lyrics-win-settings-'));
+    t.after(() => {
+        fs.chmodSync(dir, 0o700);
+        fs.rmSync(dir, {recursive: true, force: true});
+    });
+    const storagePath = path.join(dir, 'ui-settings.json');
+    const store = new WindowsSettingsStore({schemaXmlPath, storagePath});
+    store.set({'font-size': 64});
+    const changed = [];
+    store.onChanged(name => changed.push(name));
+    fs.chmodSync(dir, 0o500);
+    assert.throws(() => store.set({'font-size': 80}), /EACCES/u);
+    assert.throws(() => store.reset(['font-size']), /EACCES/u);
+    assert.equal(store.get('font-size'), 64);
+    assert.equal(store.values()['font-size'], 64);
+    assert.deepEqual(changed, []);
+    assert.deepEqual(fs.readdirSync(dir), ['ui-settings.json'], 'no temporary file left');
+    fs.chmodSync(dir, 0o700);
+    store.set({'font-size': 80});
+    assert.equal(new WindowsSettingsStore({schemaXmlPath, storagePath}).get('font-size'), 80);
+});
+
 test('solvePowChallenge solves a valid SHA-256 prefix/target challenge', async () => {
     const prefix = 'test-prefix-';
     // Easy target: first byte <= 0x0f (1/16 chance per nonce)

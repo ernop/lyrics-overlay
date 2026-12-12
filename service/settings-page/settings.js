@@ -343,11 +343,14 @@ const queuedKeys = new Set();
 // Keys whose last write failed, until an answer from the service is absorbed.
 const unconfirmed = new Set();
 
+// op.settled: callbacks told whether the request was saved, once it ends.
 function enqueue(op, writer = null) {
+    op.settled ??= [];
     const last = model.queue.at(-1);
     if (op.path === '/api/settings' && last?.path === '/api/settings') {
         Object.assign(last.body.changes, op.body.changes);
         last.keys = [...new Set([...last.keys, ...op.keys])];
+        last.settled.push(...op.settled);
     } else {
         model.queue.push(op);
     }
@@ -367,13 +370,16 @@ function endDragsOn(keys, writer) {
         model.placementMap?.endDragOn(keys);
 }
 
+/** Shows the changes at once and saves them; resolves to whether they were saved (a failure is also shown in the banner). */
 function setMany(changes, writer = null) {
     Object.assign(model.values, changes);
-    enqueue({path: '/api/settings', body: {changes: {...changes}}, keys: Object.keys(changes), failure: 'Not saved'}, writer);
+    return new Promise(resolve => {
+        enqueue({path: '/api/settings', body: {changes: {...changes}}, keys: Object.keys(changes), failure: 'Not saved', settled: [resolve]}, writer);
+    });
 }
 
 function set(key, value) {
-    setMany({[key]: value});
+    return setMany({[key]: value});
 }
 
 // A reset shows the default at once.
@@ -410,6 +416,8 @@ async function flush() {
     } finally {
         model.sending = false;
     }
+    for (const settled of op.settled)
+        settled(!failed);
     // What the page showed for a failed write never reached the service:
     // show what it has instead. A key with a newer write queued is left to
     // it (that write supersedes this one, and a drag making it goes on).

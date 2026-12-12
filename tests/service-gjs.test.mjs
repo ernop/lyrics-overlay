@@ -92,11 +92,14 @@ const report = (port, payload, headers = {}) => request(port, {
     method: 'POST', urlPath: '/api/report', body: JSON.stringify(payload), headers: {...EXTENSION_HEADERS, ...headers},
 });
 
+const DCONF_PATH = '/org/gnome/shell/extensions/lyrics-overlay/';
+
 /**
  * The real service on a private bus; stopped and removed when the test ends.
- * `seed` writes settings (gsettings syntax) into the private dconf first.
+ * `seed` writes settings (gsettings syntax) into the private dconf first;
+ * `rawSeed` writes there with dconf, past the schema's checks.
  */
-async function startService(t, extraSettings = {}, seed = {}) {
+async function startService(t, extraSettings = {}, seed = {}, rawSeed = {}) {
     const stub = await startStubLrclib();
     const realDconfBefore = await realDconf(WRITTEN_DCONF);
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lyrics-overlay-test-'));
@@ -120,6 +123,8 @@ async function startService(t, extraSettings = {}, seed = {}) {
         for (const [key, value] of Object.entries(seed))
             await run('gsettings', ['set', 'org.gnome.shell.extensions.lyrics-overlay', key, value], {env: {...env, GSETTINGS_SCHEMA_DIR: schemaDir}});
     }
+    for (const [key, value] of Object.entries(rawSeed))
+        await run('dconf', ['write', `${DCONF_PATH}${key}`, value], {env});
     const port = await freePort();
     const settingsPath = path.join(dir, 'settings.json');
     fs.writeFileSync(settingsPath, JSON.stringify({
@@ -143,7 +148,8 @@ async function startService(t, extraSettings = {}, seed = {}) {
     // What the shell reads: the setting as stored in the session's dconf.
     const stored = async key => (await run('gsettings', ['get', 'org.gnome.shell.extensions.lyrics-overlay', key],
         {env: {...env, GSETTINGS_SCHEMA_DIR: path.join(env.XDG_RUNTIME_DIR, 'lyrics-overlay', 'schemas')}})).stdout.trim();
-    return {stub, dir, port, gdbus, stored};
+    const storedRaw = async key => (await run('dconf', ['read', `${DCONF_PATH}${key}`], {env})).stdout.trim();
+    return {stub, dir, port, gdbus, stored, storedRaw};
 }
 
 const pagePost = (port, urlPath, body, headers = {}) => request(port, {method: 'POST', urlPath, body: JSON.stringify(body),
@@ -713,11 +719,15 @@ test('telemetry logs user actions locally with coalescing and stripping, and Cyc
 // Audit 254: a range stored broken (by an older version, or written around
 // the service) blocked every later write. The service now sets it back to
 // the defaults at start and says so in its log.
-test('the gjs service repairs a broken stored range at start and logs it', async t => {
-    const {port, stored} = await startService(t, {}, {'voice-range-low': '67', 'voice-range-high': '67'});
+test('the gjs service repairs a broken stored range and a removed choice at start and logs them', async t => {
+    const {port, stored, storedRaw} = await startService(t, {}, {'voice-range-low': '67', 'voice-range-high': '67'},
+        {'score-harmony': "'both'"});
     assert.equal(await stored('voice-range-low'), '48');
     assert.equal(await stored('voice-range-high'), '67');
     assert.match(serviceLog, /settings: set voice-range-low, voice-range-high back to the default at start: the highest note of your range must be at least 7/u);
+    // Audit 264: GSettings read the removed 'both' as the default but kept it stored, unlogged.
+    assert.equal(await storedRaw('score-harmony'), '');
+    assert.match(serviceLog, /settings: set score-harmony back to the default at start: it held 'both', and score-harmony must be one of off, below, above/u);
     assert.equal((await pagePost(port, '/api/settings', {changes: {'font-size': 50}})).status, 200);
     await waitFor(async () => await stored('font-size') === '50.0', 'the size in dconf');
 });

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import {harmonize, isHarmonyError} from '../shared/harmony.js';
+import {PART_RESTS_THROUGHOUT, harmonize, isHarmonyError} from '../shared/harmony.js';
 import {TICKS_PER_QUARTER, reduceToLevel, validateLeadSheet} from '../shared/lead-sheet.js';
 import {l3Sheet} from './fixtures/lead-sheets.mjs';
 
@@ -102,6 +102,13 @@ test('voices are checked before anything is sung', () => {
     refused([LEAD, {name: 'Alto', low: 55.5, high: 72}], /whole MIDI number/u);
     refused([LEAD, ALTO, {...BASS, name: 'Alto'}], /repeats the name/u);
     assert.throws(() => harmonize(reduceToLevel(l3Sheet(), 'L1'), {voices: [LEAD, ALTO]}), /no melody to harmonize/u);
+});
+
+test('a part that would rest throughout is refused, not returned empty', () => {
+    // C6 throughout; the part's range ends more than an octave below it.
+    const sheet = cMajorSheet({melody: Array(8).fill(84), chords: Array(4).fill([0, 'major'])});
+    assert.throws(() => harmonize(sheet, {voices: [LEAD, {name: 'Low', low: 48, high: 60}]}),
+        e => isHarmonyError(e) && e.code === PART_RESTS_THROUGHOUT && /Low would rest throughout/u.test(e.message));
 });
 
 test('a lower part in a duet takes the bass of a slash chord', () => {

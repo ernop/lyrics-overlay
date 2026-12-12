@@ -94,7 +94,11 @@ export function compareCase(caseDir, analysis, chordsBySource, reference) {
             scores: reference ? scoreChords(reference, views[source]) : null,
         };
     }
-    row.rootAgreement = rootAgreement(views.mix.chords, views.instrumental.chords);
+    // On the chords as detected: the views carry each chord through silence
+    // to the next, so a chord one source lost would count as agreeing
+    // (Codex audit 264). Against a reference the views are right: a sheet
+    // shows a chord until the next.
+    row.rootAgreement = rootAgreement(chordsBySource.mix, chordsBySource.instrumental);
     return row;
 }
 

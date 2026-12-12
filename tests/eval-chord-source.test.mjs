@@ -22,4 +22,9 @@ test('chord-source compares the two readings on the same bars', () => {
     const silent = compareCase('/corpus/case-b', analysis, {mix: [chord(0, 8, 0, 'major')], instrumental: []}, null);
     assert.equal(silent.instrumental.sevenths, null);
     assert.equal(silent.rootAgreement, 0);
+
+    // The instrumental hears the C for its first second only: the 7 s it
+    // missed are not agreement, though a sheet would carry its C on.
+    const lost = compareCase('/corpus/case-c', analysis, {mix: [chord(0, 8, 0, 'major')], instrumental: [chord(0, 1, 0, 'major')]}, null);
+    assert.ok(Math.abs(lost.rootAgreement - 1 / 8) < 0.02, `same root an eighth of the time: ${lost.rootAgreement}`);
 });

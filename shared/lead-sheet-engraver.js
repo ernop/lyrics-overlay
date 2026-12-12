@@ -7,7 +7,7 @@
 // is the producer's; this file only decides how the notation is written.
 // Free of GNOME, Cairo and Node dependencies, like shared/score-layout.js.
 
-import {harmonize, isHarmonyError} from './harmony.js';
+import {PART_RESTS_THROUGHOUT, harmonize, isHarmonyError} from './harmony.js';
 import {TICKS_PER_QUARTER, barTimeline, chordSymbol, secondsAtTick, ticksPerBar} from './lead-sheet.js';
 import {produceLeadSheet, sheetBeatMap} from './lead-sheet-producer.js';
 import {keyName, noteLabel, pitchClassNames} from './scales.js';
@@ -314,16 +314,11 @@ function harmonyPart(sheet, mode, range) {
     const part = {name: 'Harmony', ...allowed};
     const voices = mode === 'below' ? [{name: 'Melody', melody: true}, part] : [part, {name: 'Melody', melody: true}];
     try {
-        const written = harmonize(sheet, {voices}).parts[0];
-        // A part that rests throughout (every melody note too far from the
-        // window to take a note within an octave of it) is no part.
-        if (!written.notes.length)
-            return {part: null, error: noRoom, limited};
-        return {part: written, error: null, limited};
+        return {part: harmonize(sheet, {voices}).parts[0], error: null, limited};
     } catch (error) {
         if (!isHarmonyError(error))
             throw error;
-        return {part: null, error: error.message, limited};
+        return {part: null, error: error.code === PART_RESTS_THROUGHOUT ? noRoom : error.message, limited};
     }
 }
 

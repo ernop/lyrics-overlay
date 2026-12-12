@@ -32,11 +32,15 @@ const COST = Object.freeze({
     outsideTessitura: 0.05,
 });
 
+/** Codes for refusals a caller words in its own terms. */
+export const PART_RESTS_THROUGHOUT = 'part-rests-throughout';
+
 export class HarmonyError extends Error {
-    /** @param {string} message */
-    constructor(message) {
+    /** @param {string} message @param {string|null} code */
+    constructor(message, code = null) {
         super(message);
         this.name = 'HarmonyError';
+        this.code = code;
     }
 }
 
@@ -45,8 +49,8 @@ export function isHarmonyError(error) {
     return error instanceof HarmonyError;
 }
 
-function fail(message) {
-    throw new HarmonyError(message);
+function fail(message, code = null) {
+    throw new HarmonyError(message, code);
 }
 
 /**
@@ -316,6 +320,11 @@ export function harmonize(sheet, {voices}) {
         });
         return [{name: voice.name, notes}];
     });
+    // Each melody note leaves a part a rest when nothing in its range is
+    // within an octave; a part made only of rests is no part (Codex audit 264).
+    const silent = parts.find(part => !part.notes.length);
+    if (silent)
+        fail(`${silent.name} would rest throughout: its range has no note within an octave of the melody`, PART_RESTS_THROUGHOUT);
     const cost = layers.at(-1).reduce((best, s) => Math.min(best, s.total), Infinity);
     return {parts, report: {...harmonyReport(events, path, voices, melodyAt), cost}};
 }

@@ -307,13 +307,22 @@ panel's span of at least 6 semitones, the singer's range of at least a
 fifth). A rule over two keys is checked on a write or reset that touches
 one of them, so a stored state that breaks it never blocks other writes,
 and a reset that would break it is refused. At start each store sets a
-broken rule's keys, and (Windows) a stored value the schema no longer
-accepts, such as a removed choice, back to the default and the service
-logs it; GSettings already reads such a value as the default. A change on
+broken rule's keys, and a stored value the schema no longer accepts (a
+removed choice such as harmony "both"), back to the default, and the
+service logs it. GSettings reads such a value as the default and hides
+it even from `get_user_value`, so the Linux store reads stored values
+through a copy of the schema without choices or ranges, compiled beside
+it under another id. The Windows store saves a change before making it
+live, so a failed save changes nothing a later read sees. A change on
 the page is a `POST /api/settings`;
 the service writes GSettings, and the shell redraws the line or the panel
 as the key changes. Changes made on the desktop (Ctrl+wheel, drags) go to
 GSettings too, and the page shows them at its next poll (each second).
+The page's `set` shows a change at once and resolves to whether the
+service saved it; a refusal also stays in the banner. A write the page
+makes by itself (the lead sheet recording a range notice's song) uses
+that answer to stop after a failure and offer "try again", since the
+failed write brings back the stored value that asked for it.
 
 The page's views run only when a setting's value changes (`absorb`
 compares each polled value), never on the poll's timer: they rebuild whole

@@ -51,6 +51,29 @@ function compileSchema(schemaSourceDir, targetDir) {
         throw new Error(`glib-compile-schemas failed: ${stderr.trim()}`);
 }
 
+// GSettings reads a stored value its schema no longer accepts (a removed
+// choice, a number outside a narrowed range) as the default and hides it,
+// even from get_user_value. The same keys under another id, without
+// choices or ranges, read what is stored, so start can find such a value.
+const STORED_SCHEMA_ID = `${SCHEMA_ID}.stored`;
+
+function storedValuesSchema(schemaSourceDir, compiledDir) {
+    const [, bytes] = GLib.file_get_contents(GLib.build_filenamev([schemaSourceDir, `${SCHEMA_ID}.gschema.xml`]));
+    const xml = new TextDecoder().decode(bytes);
+    const relaxed = xml
+        .replace(/<choices>[\s\S]*?<\/choices>/gu, '')
+        .replace(/<range[^>]*\/>/gu, '')
+        .replace(`id="${SCHEMA_ID}"`, `id="${STORED_SCHEMA_ID}"`);
+    if (relaxed.includes('<choices') || relaxed.includes('<range') || !relaxed.includes(STORED_SCHEMA_ID))
+        throw new Error(`${SCHEMA_ID}.gschema.xml has a form the stored-values copy does not handle`);
+    const sourceDir = GLib.build_filenamev([compiledDir, 'stored-source']);
+    const targetDir = GLib.build_filenamev([compiledDir, 'stored']);
+    GLib.mkdir_with_parents(sourceDir, 0o700);
+    GLib.file_set_contents(GLib.build_filenamev([sourceDir, `${STORED_SCHEMA_ID}.gschema.xml`]), relaxed);
+    compileSchema(sourceDir, targetDir);
+    return Gio.SettingsSchemaSource.new_from_directory(targetDir, null, true).lookup(STORED_SCHEMA_ID, false);
+}
+
 function describeRange(key) {
     const [kind, detail] = key.get_range().deepUnpack();
     if (kind === 'range') {
@@ -89,12 +112,23 @@ export class SettingsStore {
                 ...describeRange(key),
             };
         }
-        // GSettings reads a stored value its schema no longer accepts as the
-        // default; a rule the stored values break together (written by an
-        // older version, or around the service) is repaired the same way:
-        // its keys go back to their defaults, once, for the service to log.
+        // A stored value the schema no longer accepts (read as the default,
+        // but still stored), and a rule the stored values break together
+        // (written by an older version, or around the service), go back to
+        // their defaults, once, for the service to log.
         /** What starting set back to defaults: [{keys, reason}]. */
-        this.startupRepairs = brokenRules(this.values()).map(rule => ({keys: rule.keys, reason: rule.problem}));
+        this.startupRepairs = [];
+        const stored = new Gio.Settings({settings_schema: storedValuesSchema(schemaSourceDir, compiledDir)});
+        for (const name of Object.keys(this._keys)) {
+            const value = stored.get_user_value(name);
+            if (value && !schema.get_key(name).range_check(value)) {
+                const {min, max, choices} = this._keys[name];
+                const allowed = choices ? `one of ${choices.join(', ')}` : `from ${min} to ${max}`;
+                this.startupRepairs.push({keys: [name], reason: `it held ${value.print(false)}, and ${name} must be ${allowed}`});
+            }
+        }
+        for (const rule of brokenRules(this.values()))
+            this.startupRepairs.push({keys: rule.keys, reason: rule.problem});
         if (this.startupRepairs.length) {
             for (const repair of this.startupRepairs)
                 repair.keys.forEach(name => this._settings.reset(name));

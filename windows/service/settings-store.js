@@ -168,14 +168,24 @@ export class WindowsSettingsStore {
             this.startupRepairs.push({keys: rule.keys, reason: rule.problem});
         }
         if (this.startupRepairs.length)
-            this._saveOverrides();
+            this._commit({...this._overrides});
     }
 
-    _saveOverrides() {
+    /**
+     * Saves the candidate overrides, then makes them the live ones: a write
+     * that fails changes nothing a later read could see (Codex audit 264).
+     */
+    _commit(candidate) {
         fs.mkdirSync(path.dirname(this._storagePath), {recursive: true, mode: 0o700});
         const tmp = `${this._storagePath}.${process.pid}.${Date.now()}.tmp`;
-        fs.writeFileSync(tmp, `${JSON.stringify(this._overrides, null, 2)}\n`, {encoding: 'utf8', mode: 0o600});
-        fs.renameSync(tmp, this._storagePath);
+        try {
+            fs.writeFileSync(tmp, `${JSON.stringify(candidate, null, 2)}\n`, {encoding: 'utf8', mode: 0o600});
+            fs.renameSync(tmp, this._storagePath);
+        } catch (error) {
+            fs.rmSync(tmp, {force: true});
+            throw error;
+        }
+        this._overrides = candidate;
     }
 
     describe() {
@@ -203,14 +213,14 @@ export class WindowsSettingsStore {
         const problem = crossKeyProblem(after, Object.keys(changes));
         if (problem)
             throw new SettingsError(problem);
+        const candidate = {...this._overrides};
         const changedNames = [];
         for (const [name, value] of validated) {
-            const prev = JSON.stringify(this.get(name));
-            this._overrides[name] = value;
-            if (prev !== JSON.stringify(value))
+            candidate[name] = value;
+            if (JSON.stringify(this.get(name)) !== JSON.stringify(value))
                 changedNames.push(name);
         }
-        this._saveOverrides();
+        this._commit(candidate);
         for (const name of changedNames)
             this._notify(name);
     }
@@ -226,14 +236,15 @@ export class WindowsSettingsStore {
         const problem = crossKeyProblem(after, names);
         if (problem)
             throw new SettingsError(`resetting ${names.join(', ')} would break a rule: ${problem}`);
+        const candidate = {...this._overrides};
         const changedNames = [];
         for (const name of names) {
-            if (Object.hasOwn(this._overrides, name)) {
-                delete this._overrides[name];
+            if (Object.hasOwn(candidate, name)) {
+                delete candidate[name];
                 changedNames.push(name);
             }
         }
-        this._saveOverrides();
+        this._commit(candidate);
         for (const name of changedNames)
             this._notify(name);
     }

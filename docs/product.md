@@ -871,7 +871,9 @@ from scratch when they are not.
   first song whose sheet the range changes, for as long as that song's
   sheet is shown, and never on another song (the song is kept in
   `voice-range-notice-harmony`), outside the sheet's optional header so
-  it shows whether or not the header does. In the score window the line
+  it shows whether or not the header does. The page records the song
+  once; if that save fails, the line says "not saved" with "try again"
+  instead of saving on every redraw. In the score window the line
   sits in the toolbar, in words, with a "Your range" button that opens
   the settings page at Your voice (`/settings#voice`). A range that
   leaves no room for the part says so where the part would be, with
