@@ -330,13 +330,19 @@ Nothing changes settings on its own while idle, so drags are not cut
 short in normal use. The map measures the lyric box with the line shown
 when a drag began; the playing line moving on shows once it ends.
 
-Writes reach the service in the order they were made. `flush` sends one
-batch at a time; a reset (`resetKeys`) shows the default at once and
-waits in `pending` as `RESET`, so it replaces a value still waiting for
-that key and goes after the write in flight (and, as a setting changed
-under them, ends drags on those keys). A settings poll asked before a
-write was sent and answered after it is dropped (`writesSent`): it
-would put back the value just written, and end a drag started since. A view that ends a drag redraws; `render` runs that redraw
+Every write of settings (a change, a reset, Fit) goes through one
+ordered queue (`enqueue`) and reaches the service one request at a
+time, in the order made, so a later one always wins; changes made back
+to back share a request. A reset shows the default at once; Fit's range
+shows when its answer comes. A write made on the page to a key a drag
+holds ends that drag even when the value does not change (a Reset back
+to where the drag started); the drag making the write is not ended. A
+settings read asked before a write was sent and answered after it is
+dropped (`writesSent`): it would put back the value just written, and
+end a drag started since. A failed write puts up a banner naming the
+keys, which stays until dismissed (a later write succeeding does not
+clear it), and the page reads the settings again to show what the
+service has. A test keeps settings writes off any path but the queue. A view that ends a drag redraws; `render` runs that redraw
 after the current one rather than inside it. The lead-sheet modal redraws when
 its settings, what it shows from `/api/score` (title, progress message,
 score, lyric lines) or the paper's width (a `ResizeObserver`) change.
@@ -376,10 +382,13 @@ panel's resize ends when Below is chosen on the page mid-resize, and its
 hold goes; a pitch-panel move keeps writing across moves, and Below
 chosen mid-move ends it without Separate written back; a lyric drag ends
 when the font size is raised on the page mid-drag. Races, made with a
-page fetch that holds back writes or answers a poll late: a reset made
-while a write is in flight and another waits ends at the default; a
-poll answered after a write neither puts the old value back nor ends a
-drag on another slider. Not covered: the playing line changing
+page fetch that gates writes, answers a poll when released, or refuses
+one request: one write is out at a time, and a reset made while a write
+is out and another waits ends at the default; Fit waits behind a write;
+a poll answered after a write neither puts the old value back nor ends
+a drag on another slider; a Reset that changes nothing ends a drag on
+its keys; a refused reset shows the service's value again and its
+banner stays after a later write succeeds, until dismissed. Not covered: the playing line changing
 mid-drag (it changes only what the map draws). Waits for the page's settings polls fail the probe if no
 poll comes. Not covered: a second real touch on the map, since synthetic
 pointers cannot take capture, and a monitor change mid-drag (the probe's

@@ -50,7 +50,8 @@ const model = {
     furigana: {available: true, dict: '', error: ''},
     furiganaCache: new Map(),
     furiganaPending: new Set(),
-    pending: new Map(),
+    // Writes of settings not yet sent, in the order made (see enqueue).
+    queue: [],
     sending: false,
     // Counts writes sent, so a poll asked before one can tell its answer is older.
     writesSent: 0,
@@ -230,7 +231,7 @@ function renderPreviews() {
 function absorb(values) {
     let changed = false;
     for (const [key, value] of Object.entries(values)) {
-        if (model.pending.has(key) || model.held.has(key))
+        if (queuedKeys.has(key) || model.held.has(key))
             continue;
         // Values are plain JSON (numbers, strings, the box object).
         if (JSON.stringify(model.values[key]) !== JSON.stringify(value)) {
@@ -279,11 +280,12 @@ function holdWhileDragged(input, keys) {
         active: false,
         cancelled: false,
         snapshot: null,
+        held: [],
         cancel: () => {},
         set: (key, value) => {
             if (gesture.active)
                 gesture.snapshot.wrote({[key]: value});
-            set(key, value);
+            setMany({[key]: value}, gesture);
         },
     };
     sliderGestures.add(gesture);
@@ -294,6 +296,7 @@ function holdWhileDragged(input, keys) {
         gesture.cancelled = false;
         gesture.snapshot = new DragSnapshot(model.values);
         const held = keys();
+        gesture.held = held;
         hold(held);
         gesture.cancel = () => {
             if (!gesture.active || gesture.cancelled)
@@ -325,60 +328,94 @@ function holdWhileDragged(input, keys) {
     return gesture;
 }
 
-function setMany(changes) {
-    for (const [key, value] of Object.entries(changes)) {
-        model.values[key] = value;
-        model.pending.set(key, value);
+// Every write of settings (a change, a reset, Fit) goes through this queue
+// and reaches the service one at a time, in the order made, so a later one
+// always wins. Changes made back to back share one request. A write made
+// here to a key a drag holds ends that drag, even when the value does not
+// change (a Reset back to where the drag started): the drag would otherwise
+// write over it. `writer` is the drag making the write, which it does not end.
+const queuedKeys = new Set();
+
+function enqueue(op, writer = null) {
+    const last = model.queue.at(-1);
+    if (op.path === '/api/settings' && last?.path === '/api/settings') {
+        Object.assign(last.body.changes, op.body.changes);
+        last.keys = [...new Set([...last.keys, ...op.keys])];
+    } else {
+        model.queue.push(op);
     }
+    for (const key of op.keys)
+        queuedKeys.add(key);
+    endDragsOn(op.keys, writer);
     render();
     flush();
+}
+
+function endDragsOn(keys, writer) {
+    for (const gesture of sliderGestures) {
+        if (gesture !== writer && gesture.active && gesture.held.some(key => keys.includes(key)))
+            gesture.cancel();
+    }
+    if (writer !== model.placementMap)
+        model.placementMap?.endDragOn(keys);
+}
+
+function setMany(changes, writer = null) {
+    Object.assign(model.values, changes);
+    enqueue({path: '/api/settings', body: {changes: {...changes}}, keys: Object.keys(changes), failure: 'Not saved'}, writer);
 }
 
 function set(key, value) {
     setMany({[key]: value});
 }
 
-// A key reset on this page waits in `pending` as RESET, so a reset and the
-// writes around it reach the service in the order they were made.
-const RESET = Symbol('reset');
+// A reset shows the default at once.
+function resetKeys(keys) {
+    for (const key of keys)
+        model.values[key] = structuredClone(model.schema[key].default);
+    enqueue({path: '/api/settings/reset', body: {keys}, keys, failure: 'Not reset'});
+}
+
+// The service works out the range; the page shows it when the answer comes.
+function fitPitchRange() {
+    enqueue({path: '/api/pitch/fit', body: {}, keys: ['pitch-range', 'pitch-range-bottom', 'pitch-range-top'], failure: 'Not fitted'});
+}
 
 async function flush() {
-    if (model.sending || !model.pending.size)
+    if (model.sending || !model.queue.length)
         return;
-    const queued = [...model.pending];
-    model.pending.clear();
-    const changes = Object.fromEntries(queued.filter(([, value]) => value !== RESET));
-    const resets = queued.filter(([, value]) => value === RESET).map(([key]) => key);
+    const op = model.queue.shift();
+    queuedKeys.clear();
+    for (const queued of model.queue) {
+        for (const key of queued.keys)
+            queuedKeys.add(key);
+    }
     model.sending = true;
     model.writesSent++;
+    let failed = false;
     try {
-        let answer;
-        if (Object.keys(changes).length)
-            answer = await call('POST', '/api/settings', {changes});
-        if (resets.length)
-            answer = await call('POST', '/api/settings/reset', {keys: resets});
-        absorb(answer.values);
-        showBanner('');
+        absorb((await call('POST', op.path, op.body)).values);
     } catch (error) {
-        showBanner(`Not saved: ${error.message}`);
+        // Stays up until dismissed: a later write succeeding does not undo
+        // this one failing.
+        failed = true;
+        showBanner(`${op.failure} (${op.keys.join(', ')}): ${error.message}`);
     } finally {
         model.sending = false;
     }
-    flush();
-}
-
-// A reset shows the default at once and is queued like any write: it
-// replaces a value still waiting for the same key, goes after the write in
-// flight, and (a setting changed under them) ends drags on those keys.
-function resetKeys(keys) {
-    for (const key of keys) {
-        model.values[key] = structuredClone(model.schema[key].default);
-        model.pending.set(key, RESET);
+    // What the page showed for a failed write never reached the service:
+    // show what it has instead.
+    if (failed) {
+        try {
+            await readSettings();
+        } catch {
+            // pollState reports a stopped service; the queue goes on.
+        }
     }
-    render();
     flush();
 }
 
+// Commands act on the song, never on settings (those go through enqueue).
 async function post(path, body) {
     try {
         const answer = await call('POST', path, body);
@@ -386,8 +423,6 @@ async function post(path, body) {
             showBanner(answer.error);
         else
             showBanner('');
-        if (answer?.values)
-            absorb(answer.values);
         await pollState();
     } catch (error) {
         showBanner(error.message);
@@ -397,19 +432,21 @@ async function post(path, body) {
 const command = body => post('/api/command', body);
 
 async function pollSettings() {
-    if (model.sending || model.pending.size)
+    if (model.sending || model.queue.length)
         return;
-    const writesSent = model.writesSent;
-    let answer;
     try {
-        answer = await call('GET', '/api/settings');
+        await readSettings();
     } catch {
         // pollState reports a stopped service.
-        return;
     }
-    // A write sent while this poll was out makes its answer older than the
+}
+
+async function readSettings() {
+    const writesSent = model.writesSent;
+    const answer = await call('GET', '/api/settings');
+    // A write sent while this read was out makes its answer older than the
     // page: it would put back the value just written (and so end a drag).
-    if (model.writesSent !== writesSent || model.sending || model.pending.size)
+    if (model.writesSent !== writesSent || model.sending || model.queue.length)
         return;
     absorb(answer.values);
 }
@@ -797,7 +834,7 @@ function buildStage() {
     model.placementMap = new ScreenPlacementMap({
         stage: mapStage,
         canvas: mapCanvas,
-        onChange: changes => setMany(changes),
+        onChange: changes => setMany(changes, model.placementMap),
         onHold: (keys, held) => (held ? hold(keys) : release(...keys)),
     });
 
@@ -1517,7 +1554,7 @@ function buildPitchGrid() {
 
         segmentedCell('pitch-range', 'Notes', {fixed: 'Fixed', follow: 'Follow voice'}),
         whenVisible(cell('Auto-fit', {},
-            pressButton('Fit to last 30 s', () => post('/api/pitch/fit', {}), {class: 'compact'}),
+            pressButton('Fit to last 30 s', fitPitchRange, {class: 'compact'}),
         ), v => v['pitch-range'] === 'fixed'),
         whenVisible(sliderCell('pitch-follow-span', 'Voice span', {
             ticks: [6, 12, 24, 36], format: unit('st'), integer: true, stepBy: 1,

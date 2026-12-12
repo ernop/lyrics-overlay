@@ -284,3 +284,15 @@ test('browser probes click and dispatch on elements they found, never through op
         .filter(({text}) => /\?\.(click|dispatchEvent)\(|\.(click|dispatchEvent)\?\.\(/.test(text)));
     assert.deepEqual(silent.map(({name, line}) => `${name}:${line}`), []);
 });
+
+test('the settings page writes settings only through its ordered queue', () => {
+    // A write sent around the queue (Fit once posted directly) can land
+    // before an older queued one and be overwritten, and a poll asked before
+    // it is not dropped. flush() posts op.path; nothing posts a settings path.
+    const dir = path.join(ROOT, 'service', 'settings-page');
+    const direct = fs.readdirSync(dir).filter(name => name.endsWith('.js')).flatMap(name =>
+        fs.readFileSync(path.join(dir, name), 'utf8').split('\n')
+            .map((text, i) => ({where: `${name}:${i + 1}`, text}))
+            .filter(({text}) => /(call\('POST',|post\()\s*'\/api\/(settings|pitch\/fit)/.test(text)));
+    assert.deepEqual(direct.map(({where}) => where), []);
+});

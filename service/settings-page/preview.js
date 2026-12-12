@@ -727,6 +727,13 @@ export class ScreenPlacementMap {
         this._paint();
     }
 
+    endDragOn(keys) {
+        if (this._drag?.heldKeys.some(key => keys.includes(key))) {
+            this._endDrag();
+            this._paint();
+        }
+    }
+
     _write(changes) {
         this._drag.snapshot.wrote(changes);
         this._onChange(changes);

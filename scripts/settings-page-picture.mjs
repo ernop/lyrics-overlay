@@ -1336,24 +1336,54 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
         const width = [...document.querySelectorAll('input[type="range"]')].find(i => i.getAttribute('aria-label') === 'Ring width');
         const realFetch = window.fetch;
         const probe = {realFetch, posts: 0, polls: 0, width, cellOf: width.closest('.cell-slider'),
-            delayPosts: 0, slowGet: null};
-        const pause = ms => new Promise(r => setTimeout(r, ms));
+            writes: [], writesDone: 0, gate: null, slowGet: null, failNext: ''};
+        const WRITE_PATHS = ['/api/settings', '/api/settings/reset', '/api/pitch/fit'];
+        const opened = () => {
+            let open;
+            const promise = new Promise(resolve => { open = resolve; });
+            return {promise, open};
+        };
+        // Settings writes wait here until opened, so the next ones queue in the page.
+        probe.gatePosts = () => {
+            const {promise, open} = opened();
+            probe.gate = {waiting: 0, promise, open: () => { probe.gate = null; open(); }};
+            return probe.gate;
+        };
+        // The next settings poll is asked now and answered when released.
+        probe.slowNextGet = () => {
+            const {promise, open} = opened();
+            probe.slowGet = {state: 'armed', promise, release: open};
+            return probe.slowGet;
+        };
         window.fetch = async (url, init) => {
-            const settings = String(url) === '/api/settings';
-            if (settings && init?.method === 'POST') {
-                probe.posts++;
-                // Holds the page's write back from the service, so the next waits behind it.
-                await pause(probe.delayPosts);
+            const path = String(url);
+            const settings = path === '/api/settings';
+            const write = WRITE_PATHS.includes(path) && init?.method === 'POST';
+            if (write) {
+                probe.writes.push(path);
+                if (settings)
+                    probe.posts++;
             }
-            // The next settings poll answers late: asked before a write, answered after it.
+            if (settings && init?.method === 'POST' && probe.gate) {
+                const gate = probe.gate;
+                gate.waiting++;
+                await gate.promise;
+            }
+            if (write && probe.failNext === path) {
+                probe.failNext = '';
+                probe.writesDone++;
+                return new Response(JSON.stringify({error: 'probe refused'}), {status: 500, headers: {'Content-Type': 'application/json'}});
+            }
             const slow = settings && init?.method === 'GET' && probe.slowGet?.state === 'armed' ? probe.slowGet : null;
             if (slow)
                 slow.state = 'asked';
             const answer = await realFetch(url, init);
             if (slow) {
-                await pause(slow.ms);
+                await slow.promise;
                 slow.state = 'answered';
             }
+            if (write)
+                probe.writesDone++;
             if (settings && init?.method === 'GET')
                 probe.polls++;
             return answer;
@@ -1497,44 +1527,109 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
             p.pointer('pointerup', document.body);
             return JSON.stringify(seen);
         })()`)));
-        // Two races with no drag needed to start them. (a) A reset made while
-        // a write is in flight and another waits: the reset must win, not
-        // the waiting write sent after it. (b) A poll asked before a write
-        // and answered after it must not put the old value back, nor end a
-        // drag started meanwhile on another slider.
+        // The page's writes, with gates rather than delays. (a) A reset made
+        // while a write is out and another waits: one request at a time, and
+        // the reset wins. (b) A poll asked before a write and answered after
+        // it neither puts the old value back nor ends a drag on another
+        // slider. (c) A Reset that changes nothing still ends a drag on its
+        // keys. (d) A failed reset: the page shows the service's value again,
+        // and the failure stays up after a later write succeeds, until
+        // dismissed. (e) Fit waits in the same queue behind a write.
         Object.assign(ringSeen, JSON.parse(await ringEval(`(async () => {
             const p = window.__probeRing;
             const seen = {};
             const thicker = document.querySelector('button[aria-label="Thicker ring"]');
-            await p.post({'text-border': 'triple', 'text-border-2-width': 0.2});
-            await p.until(() => p.chips().length === 3 && p.chips()[1].textContent.includes('20%'));
-            p.chips()[1].click();
-            p.delayPosts = 800;
-            const sent = p.posts;
-            thicker.click();
-            await p.until(() => p.posts > sent);
-            thicker.click();
-            [...document.querySelectorAll('button')].find(b => b.textContent === 'Reset rings').click();
-            p.delayPosts = 0;
-            await new Promise(r => setTimeout(r, 2500));
-            seen.resetWinsOverQueuedWrite = (await p.saved())['text-border-2-width'] === 0;
+            const resetRings = [...document.querySelectorAll('button')].find(b => b.textContent === 'Reset rings');
+            const banner = document.getElementById('banner');
+            const ring2 = async () => (await p.saved())['text-border-2-width'];
+            // Idle: every write answered, and the page polling again (it polls only with nothing to send).
+            const settled = async () => {
+                const ok = await p.until(() => p.writesDone === p.writes.length);
+                await p.afterPolls(2);
+                return ok;
+            };
+            const custom = async () => {
+                await p.post({'text-border': 'triple', 'text-border-2-width': 0.2});
+                return p.until(() => p.chips().length === 3 && p.chips()[1].textContent.includes('20%'));
+            };
 
-            await p.post({'text-border-2-width': 0.2});
-            await p.until(() => p.chips()[1].textContent.includes('20%'));
-            const size = [...document.querySelectorAll('input[type="range"]')].find(i => i.getAttribute('aria-label') === 'Size');
-            p.slowGet = {state: 'armed', ms: 1500};
-            await p.until(() => p.slowGet.state === 'asked');
+            seen.raceSetup = await custom();
+            p.chips()[1].click();
+            const gate = p.gatePosts();
+            let out = p.writes.length;
             thicker.click();
-            seen.writeShown = await p.until(() => p.chips()[1].textContent.includes('21%'));
+            seen.firstWriteHeld = await p.until(() => gate.waiting === 1);
+            thicker.click();
+            resetRings.click();
+            // Nothing else may go out while a write is held (the page does not
+            // poll then either), so this is a window, not a signal.
+            await new Promise(r => setTimeout(r, 300));
+            seen.oneRequestAtATime = p.writes.length === out + 1;
+            gate.open();
+            seen.queueDrained = await settled();
+            seen.resetWinsOverQueuedWrite = await ring2() === 0;
+
+            seen.lateSetup = await custom();
+            const slow = p.slowNextGet();
+            seen.pollAsked = await p.until(() => slow.state === 'asked');
+            const done = p.writesDone;
+            thicker.click();
+            seen.writeDone = await p.until(() => p.writesDone > done);
+            seen.writeSaved = await ring2() === 0.21;
+            const size = [...document.querySelectorAll('input[type="range"]')].find(i => i.getAttribute('aria-label') === 'Size');
             size.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true, pointerId: 7, button: 0, buttons: 1}));
-            await p.until(() => p.slowGet.state === 'answered');
-            await new Promise(r => setTimeout(r, 200));
+            slow.release();
+            seen.pollAnswered = await p.until(() => slow.state === 'answered');
+            await p.afterPolls(1);
             seen.oldAnswerDropped = p.chips()[1].textContent.includes('21%');
             p.posts = 0;
             size.value = String(Number(size.value) + 40);
             size.dispatchEvent(new Event('input', {bubbles: true}));
             seen.dragOnOtherSliderLives = await p.until(() => p.posts > 0);
             document.body.dispatchEvent(new PointerEvent('pointerup', {bubbles: true, pointerId: 7, button: 0}));
+
+            resetRings.click();
+            seen.atDefaults = await settled() && await ring2() === 0;
+            p.chips()[1].click();
+            p.pointer('pointerdown', p.width);
+            resetRings.click();
+            seen.equalResetSettled = await settled();
+            p.posts = 0;
+            p.move('950');
+            await p.afterPolls(2);
+            seen.equalResetEndsDrag = p.posts === 0 && await ring2() === 0;
+            p.pointer('pointerup', document.body);
+
+            seen.failSetup = await custom();
+            p.failNext = '/api/settings/reset';
+            resetRings.click();
+            seen.failureShown = await p.until(() => !banner.hidden && banner.textContent.includes('Not reset') && banner.textContent.includes('probe refused'));
+            seen.serviceValueBack = await p.until(() => p.chips()[1].textContent.includes('20%'));
+            thicker.click();
+            seen.writeAfterFailure = await p.until(async () => await ring2() === 0.21);
+            seen.failureStays = !banner.hidden && banner.textContent.includes('Not reset');
+            // A missing Dismiss (the banner already gone) is a failed check, not a skipped one.
+            const dismiss = () => {
+                const button = [...banner.querySelectorAll('button')].find(b => b.textContent === 'Dismiss');
+                if (button)
+                    button.click();
+                return Boolean(button) && banner.hidden;
+            };
+            seen.dismissed = dismiss();
+
+            const fit = [...document.querySelectorAll('button')].find(b => b.textContent === 'Fit to last 30 s');
+            const gate2 = p.gatePosts();
+            out = p.writes.length;
+            thicker.click();
+            seen.writeHeldBeforeFit = await p.until(() => gate2.waiting === 1);
+            fit.click();
+            await new Promise(r => setTimeout(r, 300));
+            seen.fitWaitsInQueue = p.writes.length === out + 1;
+            gate2.open();
+            seen.fitAfterWrite = await p.until(() => p.writes.length === out + 2 && p.writes[out + 1] === '/api/pitch/fit');
+            seen.fitFailureShown = await p.until(() => !banner.hidden && banner.textContent.includes('Not fitted'));
+            seen.fitDismissed = dismiss();
+            seen.fitSettled = await settled();
             return JSON.stringify(seen);
         })()`)));
     } finally {
@@ -1547,6 +1642,9 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
                 'text-border-2-width': ringBefore['text-border-2-width'],
                 'text-border-3-width': ringBefore['text-border-3-width'],
                 'font-size': ringBefore['font-size'],
+                'pitch-range': ringBefore['pitch-range'],
+                'pitch-range-bottom': ringBefore['pitch-range-bottom'],
+                'pitch-range-top': ringBefore['pitch-range-top'],
             })});
             return true;
         })()`);
@@ -1554,7 +1652,7 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
     delete ringSeen.pos;
     if (Object.values(ringSeen).some(v => v !== true))
         throw new Error(`a ring or border chosen on this page mid-drag did not cancel the drag, or arrow keys did not edit the ring shown: ${JSON.stringify(ringSeen)}`);
-    console.log('settings page: a ring chip, Double, Glow, None, Auto or Reset rings chosen on this page mid-drag cancels the drag; real arrow keys then edit the ring shown; a reset wins over a queued write; a poll answered after a write is dropped');
+    console.log('settings page: a ring chip, Double, Glow, None, Auto or Reset rings chosen on this page mid-drag cancels the drag; real arrow keys then edit the ring shown; one write at a time, in order: a reset wins over a queued write, Fit waits behind a write; a poll answered after a write is dropped; a Reset that changes nothing ends a drag; a failed reset shows the service value and stays up until dismissed');
 
     // 11. Screen-map drags with a real mouse (WebDriver input actions, so
     // pointer capture is real), on the score box placed where nothing else
