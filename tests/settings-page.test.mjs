@@ -289,17 +289,27 @@ test('the settings page writes settings only through its ordered queue', () => {
     // A write sent around the queue (Fit once posted directly) can land
     // before an older queued one and be overwritten, and a poll asked before
     // it is not dropped. All HTTP goes through call() (telemetry aside), and
-    // the paths that write settings appear only as queued operations.
+    // the paths that write settings appear only as queued operations. Paths
+    // are matched in any quotes; anything not in an allowed form fails.
     const dir = path.join(ROOT, 'service', 'settings-page');
-    const lines = fs.readdirSync(dir).filter(name => name.endsWith('.js')).flatMap(name =>
-        fs.readFileSync(path.join(dir, name), 'utf8').split('\n').map((text, i) => ({where: `${name}:${i + 1}`, text})));
-    const outside = (pattern, allowed) => lines
-        .filter(({text}) => pattern.test(text) && !allowed.some(ok => ok.test(text)))
-        .map(({where, text}) => `${where}: ${text.trim()}`);
-    assert.deepEqual(outside(/\bfetch\(/u, [/await fetch\(path, \{/u, /fetch\('\/api\/telemetry'/u]), [],
+    const files = fs.readdirSync(dir).filter(name => name.endsWith('.js'))
+        .map(name => ({name, text: fs.readFileSync(path.join(dir, name), 'utf8')}));
+    const settingsJs = files.find(f => f.name === 'settings.js').text;
+    const callStart = settingsJs.indexOf('async function call(');
+    const callEnd = settingsJs.indexOf('\n}\n', callStart);
+    assert.ok(callStart >= 0 && callEnd > callStart, 'settings.js must define call()');
+    const fetches = files.flatMap(({name, text}) => [...text.matchAll(/\bfetch\s*\(/gu)].map(m => ({name, index: m.index, text})));
+    const strayFetches = fetches.filter(({name, index, text}) =>
+        !(name === 'settings.js' && index > callStart && index < callEnd)
+        && !text.slice(index).startsWith("fetch('/api/telemetry'"));
+    assert.deepEqual(strayFetches.map(({name, index, text}) => `${name}:${text.slice(0, index).split('\n').length}`), [],
         'only call() and the telemetry sender may fetch');
-    assert.deepEqual(outside(/'\/api\/(settings\/reset|pitch\/fit)'/u, [/enqueue\(\{path: '/u]), [],
+    const lines = files.flatMap(({name, text}) => text.split('\n').map((line, i) => ({where: `${name}:${i + 1}`, line})));
+    const outside = (pattern, allowed) => lines
+        .filter(({line}) => pattern.test(line) && !allowed.some(ok => ok.test(line)))
+        .map(({where, line}) => `${where}: ${line.trim()}`);
+    assert.deepEqual(outside(/['"`]\/api\/(settings\/reset|pitch\/fit)['"`]/u, [/enqueue\(\{path: '\/api\/(settings\/reset|pitch\/fit)', body: /u]), [],
         'reset and Fit paths may appear only as queued operations');
-    assert.deepEqual(outside(/'\/api\/settings'/u, [/enqueue\(\{path: '\/api\/settings'/u, /call\('GET', '\/api\/settings'\)/u, /=== '\/api\/settings'/u]), [],
+    assert.deepEqual(outside(/['"`]\/api\/settings['"`]/u, [/enqueue\(\{path: '\/api\/settings', body: /u, /call\('GET', '\/api\/settings'\)/u, /op\.path === '\/api\/settings' && last\?\.path === '\/api\/settings'/u]), [],
         'the settings path may appear only as a queued change, a read, or the queue merging changes');
 });

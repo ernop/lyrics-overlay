@@ -1390,8 +1390,16 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
                 probe.writesDone++;
             if (settings && init?.method === 'GET')
                 probe.polls++;
-            if (path === '/api/command' && answer.ok)
-                probe.commands++;
+            if (path === '/api/command' && answer.ok) {
+                // Counted when the page has read the answer: its handling of it
+                // runs in the microtasks right after, before the probe looks again.
+                const read = answer.json.bind(answer);
+                answer.json = async () => {
+                    const body = await read();
+                    probe.commands++;
+                    return body;
+                };
+            }
             return answer;
         };
         probe.until = async test => {
@@ -1541,7 +1549,9 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
         // keys. (d) A failed reset: the page shows the service's value again,
         // and the failure stays up after a later write succeeds, until
         // dismissed. (e) Fit waits in the same queue behind a write.
-        Object.assign(ringSeen, JSON.parse(await ringEval(`(async () => {
+        // Each part is its own page script, so a failing run reports its
+        // checks instead of running past the 30 s answer limit.
+        const racePrelude = `
             const p = window.__probeRing;
             const seen = {};
             const thicker = document.querySelector('button[aria-label="Thicker ring"]');
@@ -1559,6 +1569,16 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
                 return p.until(() => p.chips().length === 3 && p.chips()[1].textContent.includes('20%'));
             };
 
+            // A missing Dismiss (the banner already gone) is a failed check, not a skipped one.
+            const dismiss = () => {
+                const button = [...banner.querySelectorAll('button')].find(b => b.textContent === 'Dismiss');
+                if (button)
+                    button.click();
+                return Boolean(button) && banner.hidden;
+            };
+`;
+        Object.assign(ringSeen, JSON.parse(await ringEval(`(async () => {
+            ${racePrelude}
             seen.raceSetup = await custom();
             p.chips()[1].click();
             const gate = p.gatePosts();
@@ -1594,6 +1614,10 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
             seen.dragOnOtherSliderLives = await p.until(() => p.posts > 0);
             document.body.dispatchEvent(new PointerEvent('pointerup', {bubbles: true, pointerId: 7, button: 0}));
 
+            return JSON.stringify(seen);
+        })()`)));
+        Object.assign(ringSeen, JSON.parse(await ringEval(`(async () => {
+            ${racePrelude}
             resetRings.click();
             seen.atDefaults = await settled() && await ring2() === 0;
             p.chips()[1].click();
@@ -1623,15 +1647,12 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
             tooSlow.click();
             seen.commandUndone = await p.until(() => p.commands > commandsBefore + 1) && await settled();
             seen.failureStays = !banner.hidden && banner.textContent.includes('Not reset');
-            // A missing Dismiss (the banner already gone) is a failed check, not a skipped one.
-            const dismiss = () => {
-                const button = [...banner.querySelectorAll('button')].find(b => b.textContent === 'Dismiss');
-                if (button)
-                    button.click();
-                return Boolean(button) && banner.hidden;
-            };
             seen.dismissed = dismiss();
 
+            return JSON.stringify(seen);
+        })()`)));
+        Object.assign(ringSeen, JSON.parse(await ringEval(`(async () => {
+            ${racePrelude}
             // A drag's own write refused: the drag ends and the page shows the
             // service's value while the pointer is still down.
             seen.refusedDragSetup = await custom();
@@ -1649,9 +1670,30 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
             p.pointer('pointerup', document.body);
             seen.refusedDismissed = dismiss();
 
+            // A drag begun while the page re-reads after a refused write: the
+            // service's value still lands, and ends that drag.
+            seen.secondDragSetup = await custom();
+            p.chips()[1].click();
+            p.pointer('pointerdown', p.width);
+            p.failNext = '/api/settings';
+            const recovery = p.slowNextGet();
+            p.move('900');
+            seen.recoveryReadHeld = await p.until(() => recovery.state === 'captured')
+                && recovery.values['text-border-2-width'] === 0.2;
+            p.pointer('pointerup', document.body);
+            p.pointer('pointerdown', p.width);
+            recovery.release();
+            seen.serviceValueLandsUnderNewDrag = await p.until(() => p.chips()[1].textContent.includes('20%') && p.thumbAgrees());
+            p.posts = 0;
+            p.move('950');
+            await p.afterPolls(2);
+            seen.newDragEnded = p.posts === 0 && await ring2() === 0.2;
+            p.pointer('pointerup', document.body);
+            seen.secondRefusedDismissed = dismiss();
+
             const fit = [...document.querySelectorAll('button')].find(b => b.textContent === 'Fit to last 30 s');
             const gate2 = p.gatePosts();
-            out = p.writes.length;
+            const out = p.writes.length;
             thicker.click();
             seen.writeHeldBeforeFit = await p.until(() => gate2.waiting === 1);
             fit.click();
@@ -1684,7 +1726,7 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
     delete ringSeen.pos;
     if (Object.values(ringSeen).some(v => v !== true))
         throw new Error(`a ring or border chosen on this page mid-drag did not cancel the drag, or arrow keys did not edit the ring shown: ${JSON.stringify(ringSeen)}`);
-    console.log('settings page: a ring chip, Double, Glow, None, Auto or Reset rings chosen on this page mid-drag cancels the drag; real arrow keys then edit the ring shown; one write at a time, in order: a reset wins over a queued write, Fit waits behind a write; a poll answered after a write is dropped; a Reset that changes nothing ends a drag; a failed reset shows the service value and stays up, through a later write and a command, until dismissed; a refused drag write ends the drag');
+    console.log('settings page: a ring chip, Double, Glow, None, Auto or Reset rings chosen on this page mid-drag cancels the drag; real arrow keys then edit the ring shown; one write at a time, in order: a reset wins over a queued write, Fit waits behind a write; a poll answered after a write is dropped; a Reset that changes nothing ends a drag; a failed reset shows the service value and stays up, through a later write and a command, until dismissed; a refused drag write ends the drag, and a drag begun during the re-read still gets the service value');
 
     // 11. Screen-map drags with a real mouse (WebDriver input actions, so
     // pointer capture is real), on the score box placed where nothing else

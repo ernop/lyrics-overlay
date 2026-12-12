@@ -343,8 +343,11 @@ end a drag started since. A failed write puts up a banner naming the
 keys, which stays until dismissed (nothing succeeding afterwards, a
 write or a song command, clears an error banner); drags on those keys
 end, and the page reads the settings again to show what the service
-has. A test keeps all HTTP in `call()` (telemetry aside) and the paths
-that write settings to queued operations. A view that ends a drag redraws; `render` runs that redraw
+has. Until a service answer for them is absorbed, failed keys take it
+even while a drag holds them (`unconfirmed`), so a drag begun from the
+refused value ends too; a newer queued write still wins. A test keeps
+all HTTP in `call()` (telemetry aside) and the paths that write
+settings, in any quotes, to queued operations. A view that ends a drag redraws; `render` runs that redraw
 after the current one rather than inside it. The lead-sheet modal redraws when
 its settings, what it shows from `/api/score` (title, progress message,
 score, lyric lines) or the paper's width (a `ResizeObserver`) change.
@@ -391,9 +394,11 @@ a poll answered after a write neither puts the old value back nor ends
 a drag on another slider (its old answer is read before the write is
 let through); a Reset that changes nothing ends a drag on its keys; a
 refused reset shows the service's value again and its banner stays
-through a later write and two song commands, until dismissed; a drag
-whose own write is refused ends and shows the service's value while the
-pointer is still down. Not covered: the playing line changing
+through a later write and two song commands (counted once the page has
+read their answers), until dismissed; a drag whose own write is refused
+ends and shows the service's value while the pointer is still down; a
+drag begun while the re-read is held still gets the service's value
+and ends. Not covered: the playing line changing
 mid-drag (it changes only what the map draws). Waits for the page's settings polls fail the probe if no
 poll comes. Not covered: a second real touch on the map, since synthetic
 pointers cannot take capture, and a monitor change mid-drag (the probe's

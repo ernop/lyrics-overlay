@@ -231,8 +231,12 @@ function renderPreviews() {
 function absorb(values) {
     let changed = false;
     for (const [key, value] of Object.entries(values)) {
-        if (queuedKeys.has(key) || model.held.has(key))
+        // A key whose write failed takes the service's value even while a
+        // drag holds it (one begun after the failure started from the
+        // refused value); a newer queued write still wins.
+        if (queuedKeys.has(key) || (model.held.has(key) && !unconfirmed.has(key)))
             continue;
+        unconfirmed.delete(key);
         // Values are plain JSON (numbers, strings, the box object).
         if (JSON.stringify(model.values[key]) !== JSON.stringify(value)) {
             model.values[key] = value;
@@ -335,6 +339,8 @@ function holdWhileDragged(input, keys) {
 // change (a Reset back to where the drag started): the drag would otherwise
 // write over it. `writer` is the drag making the write, which it does not end.
 const queuedKeys = new Set();
+// Keys whose last write failed, until an answer from the service is absorbed.
+const unconfirmed = new Set();
 
 function enqueue(op, writer = null) {
     const last = model.queue.at(-1);
@@ -399,6 +405,8 @@ async function flush() {
         // Stays up until dismissed: a later write succeeding does not undo
         // this one failing.
         failed = true;
+        for (const key of op.keys)
+            unconfirmed.add(key);
         showBanner(`${op.failure} (${op.keys.join(', ')}): ${error.message}`);
     } finally {
         model.sending = false;
