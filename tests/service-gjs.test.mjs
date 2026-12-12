@@ -10,7 +10,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
 
-import {dconfServiceDir, isolatedEnv, realDconf, startBus} from './isolated-session.mjs';
+import {dconfServiceDir, freePort, isolatedEnv, realDconf, startBus} from './isolated-session.mjs';
 import {PAGE_COMMAND_OPS} from '../service/core.js';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -100,7 +100,7 @@ async function startService(t, extraSettings = {}) {
     const env = isolatedEnv(dir);
     const bus = await startBus(dir, 'session', env, dconfServiceDir(dir));
     env.DBUS_SESSION_BUS_ADDRESS = bus.address;
-    const port = 20000 + Math.floor(Math.random() * 20000);
+    const port = await freePort();
     const settingsPath = path.join(dir, 'settings.json');
     fs.writeFileSync(settingsPath, JSON.stringify({
         port, hostname: 'lyrics.localhost', lrclibBaseUrl: `http://127.0.0.1:${stub.port}`,

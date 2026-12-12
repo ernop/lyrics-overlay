@@ -13,7 +13,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
 
-import {dconfServiceDir, isolatedEnv, realDconf, spawnTied, startBus} from '../isolated-session.mjs';
+import {dconfServiceDir, freePort, isolatedEnv, realDconf, spawnTied, startBus} from '../isolated-session.mjs';
 
 const run = promisify(execFile);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -131,7 +131,7 @@ export default class UnsafeForTests extends Extension {
 `);
 
         const stub = await startStubLrclib(answers);
-        const port = 20000 + Math.floor(Math.random() * 20000);
+        const port = await freePort();
         const settingsPath = path.join(tmp, 'service-settings.json');
         fs.writeFileSync(settingsPath, JSON.stringify({
             port, hostname: 'lyrics.localhost', lrclibBaseUrl: `http://127.0.0.1:${stub.port}`,

@@ -19,7 +19,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 
-import {dconfServiceDir, isolatedEnv, startBus} from '../tests/isolated-session.mjs';
+import {dconfServiceDir, freePort, isolatedEnv, startBus} from '../tests/isolated-session.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ARTIFACTS = path.join(root, 'build', 'e2e-artifacts');
@@ -214,7 +214,7 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
 `, {mode: 0o755});
     env.PATH = `${bin}:${env.PATH}`;
 
-    const port = 20000 + Math.floor(Math.random() * 20000);
+    const port = await freePort();
     const settingsPath = path.join(tmp, 'settings.json');
     fs.writeFileSync(settingsPath, JSON.stringify({
         port,

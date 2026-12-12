@@ -8,10 +8,27 @@
 
 import {execFile, spawn} from 'node:child_process';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import {promisify} from 'node:util';
 
 const run = promisify(execFile);
+
+/**
+ * A port the OS reports free, for a process that takes its port from
+ * settings. A random pick from a fixed range collided with the ephemeral
+ * ports the tests' own stub servers hold (2026-12-11).
+ */
+export function freePort() {
+    return new Promise((resolve, reject) => {
+        const server = net.createServer();
+        server.once('error', reject);
+        server.listen(0, '127.0.0.1', () => {
+            const {port} = server.address();
+            server.close(() => resolve(port));
+        });
+    });
+}
 
 /**
  * spawn(), but the kernel SIGKILLs the child when this node process dies, by

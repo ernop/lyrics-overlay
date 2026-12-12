@@ -26,7 +26,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
 
-import {dconfServiceDir, isolatedEnv, startBus} from '../tests/isolated-session.mjs';
+import {dconfServiceDir, freePort, isolatedEnv, startBus} from '../tests/isolated-session.mjs';
 
 const run = promisify(execFile);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -129,7 +129,7 @@ try {
     env.DBUS_SESSION_BUS_ADDRESS = bus.address;
     stubs = await startStubs();
     const stubUrl = `http://127.0.0.1:${stubs.address().port}`;
-    const port = 20000 + Math.floor(Math.random() * 20000);
+    const port = await freePort();
     relay = await startRelay(port, loads);
 
     /** A private service with a state of its own, so each run starts with no song. */
