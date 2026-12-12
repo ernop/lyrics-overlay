@@ -77,3 +77,40 @@ test('a refused download that is not the video\'s fault carries no code', async 
     assert.equal(payload.code, undefined);
     assert.match(payload.error, /not a bot/u);
 });
+
+// A library that prints during analysis (lv-chordia, GAME) must not put a
+// line before the answer: the service reads stdout as one JSON answer.
+async function stdoutAround(modeArgs) {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'score-stdout-test-'));
+    try {
+        const audio = path.join(tmp, 'silence.wav');
+        fs.writeFileSync(audio, encodeWav(new Float32Array(22050)));
+        const program = `
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("gs", sys.argv[1])
+gs = importlib.util.module_from_spec(spec); spec.loader.exec_module(gs)
+def noisy(audio_path, **kwargs):
+    print("a library's progress line")
+    return {"ok": True, "stand_in": True}
+gs._analyze_audio = noisy
+sys.argv = ["generate-score.py", *sys.argv[2:]]
+sys.exit(gs.main())
+`;
+        const args = modeArgs.map(arg => (arg === 'AUDIO' ? audio : arg));
+        const {stdout} = await execFileAsync('python3', ['-c', program, scriptPath, ...args], {timeout: 20_000});
+        return stdout;
+    } finally {
+        fs.rmSync(tmp, {recursive: true, force: true});
+    }
+}
+
+test('the extractor prints only its answer, whichever way it runs the analysis', async () => {
+    for (const modeArgs of [
+        ['--audio-file', 'AUDIO', '--device', 'cpu', '--max-duration', '0'],
+        ['--analyze-audio', 'AUDIO', '--device', 'cpu'],
+    ]) {
+        const stdout = await stdoutAround(modeArgs);
+        assert.deepEqual(JSON.parse(stdout), {ok: true, stand_in: true}, `${modeArgs[0]}: ${stdout}`);
+        assert.equal(stdout.trim().split('\n').length, 1, modeArgs[0]);
+    }
+});

@@ -2123,6 +2123,18 @@ def _weighted_median_midi(notes: list[dict]) -> float:
     return round(pairs[-1][0], 2)
 
 
+def _analysis_answer(audio_path: Path, **kwargs) -> dict:
+    """_analyze_audio with stdout sent to /dev/null: this program's answer is
+    the one JSON line it prints, and a library's print must not come first."""
+    real_stdout = sys.stdout
+    with open(os.devnull, "w", encoding="utf-8") as devnull:
+        sys.stdout = devnull
+        try:
+            return _analyze_audio(audio_path, **kwargs)
+        finally:
+            sys.stdout = real_stdout
+
+
 def _analyze_audio(
     audio_path: Path,
     *,
@@ -2441,11 +2453,8 @@ def main() -> int:
     initial_prompt, lyric_lines = _read_lyrics_file(args.lyrics_file) if args.lyrics_file else ("", [])
 
     if args.analyze_audio:
-        real_stdout = sys.stdout
-        devnull = open(os.devnull, "w", encoding="utf-8")
-        sys.stdout = devnull
         try:
-            result = _analyze_audio(
+            result = _analysis_answer(
                 Path(args.analyze_audio),
                 video_id=args.video_id,
                 env=env,
@@ -2462,16 +2471,11 @@ def main() -> int:
                 keep_stems=keep_stems,
                 keep_lead_vocal=keep_lead_vocal,
             )
-            real_stdout.write(json.dumps(result, ensure_ascii=False) + "\n")
-            real_stdout.flush()
+            print(json.dumps(result, ensure_ascii=False), flush=True)
             return 0
         except Exception as exc:
-            real_stdout.write(json.dumps({"ok": False, "error": str(exc)}) + "\n")
-            real_stdout.flush()
+            print(json.dumps({"ok": False, "error": str(exc)}), flush=True)
             return 1
-        finally:
-            sys.stdout = real_stdout
-            devnull.close()
 
     if not args.audio_file and not args.video_id:
         print(json.dumps({"ok": False, "error": "need --video-id or --audio-file"}), flush=True)
@@ -2554,7 +2558,7 @@ def main() -> int:
                     return 0 if code == 0 else 1
                 raise RuntimeError(_last_error_line(stderr, code))
 
-            result = _analyze_audio(
+            result = _analysis_answer(
                 audio_path,
                 video_id=args.video_id,
                 env=env,

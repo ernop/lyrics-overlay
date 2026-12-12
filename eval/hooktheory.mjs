@@ -44,6 +44,8 @@ const MAJOR_STEPS = '2,2,1,2,2,2';
 const MINOR_STEPS = '2,1,2,2,1,2';
 // Lead-sheet qualities by triad and seventh (as chordClass gives them);
 // chords with neither a major nor a minor triad count as wrong against one.
+// Diminished and half-diminished sevenths have no such triad, but their
+// seventh counts in the shares of time written with a seventh.
 const ESTIMATE_CLASSES = Object.freeze({
     major: {triad: 'maj', seventh: 0},
     minor: {triad: 'min', seventh: 0},
@@ -58,8 +60,8 @@ const ESTIMATE_CLASSES = Object.freeze({
     sus2: {triad: null, seventh: null},
     sus4: {triad: null, seventh: null},
     power: {triad: null, seventh: null},
-    'half-diminished7': {triad: null, seventh: null},
-    diminished7: {triad: null, seventh: null},
+    'half-diminished7': {triad: null, seventh: 10},
+    diminished7: {triad: null, seventh: 9},
 });
 /** Harte qualities to lead-sheet qualities (extended chords by their triad and seventh). */
 const HARTE_QUALITIES = Object.freeze({
@@ -266,24 +268,31 @@ export function sectionView(section) {
 
 /**
  * Largest one-to-one matching of reference to estimated notes (augmenting
- * paths): for each estimated note, the reference note it matched, or -1.
+ * paths), using as many `preferred` estimated notes as any largest matching
+ * can: they are matched first, and an augmenting path never unmatches a
+ * matched note. For each estimated note, the reference note it matched, or -1.
  */
-function maxMatching(ref, est, fits) {
+function maxMatching(ref, est, fits, preferred) {
     const owner = new Array(est.length).fill(-1);
-    const tryRef = (r, seen) => {
+    const tryRef = (r, seen, allowed) => {
         for (let e = 0; e < est.length; e++) {
-            if (seen[e] || !fits(ref[r], est[e]))
+            if (seen[e] || !allowed(e) || !fits(ref[r], est[e]))
                 continue;
             seen[e] = true;
-            if (owner[e] < 0 || tryRef(owner[e], seen)) {
+            if (owner[e] < 0 || tryRef(owner[e], seen, allowed)) {
                 owner[e] = r;
                 return true;
             }
         }
         return false;
     };
-    for (let r = 0; r < ref.length; r++)
-        tryRef(r, new Array(est.length).fill(false));
+    for (const allowed of [e => preferred(est[e]), () => true]) {
+        const matched = new Set(owner);
+        for (let r = 0; r < ref.length; r++) {
+            if (!matched.has(r))
+                tryRef(r, new Array(est.length).fill(false), allowed);
+        }
+    }
     return owner;
 }
 
@@ -299,8 +308,10 @@ export function scoreSectionMelody(ref, estMelody) {
     const inside = note => note.start >= ref.start && note.start < ref.end;
     let best = {f1: 0, precision: 0, recall: 0, octaveShift: 0, estNotes: est.filter(inside).length};
     for (let shift = -OCTAVE_RADIUS; shift <= OCTAVE_RADIUS; shift++) {
+        // Inside notes first: matching a note outside the section when one
+        // inside would do leaves the inside one counted as wrong.
         const owner = maxMatching(ref.melody, est,
-            (r, e) => Math.abs(r.start - e.start) <= tol && r.midi + 12 * shift === e.midi);
+            (r, e) => Math.abs(r.start - e.start) <= tol && r.midi + 12 * shift === e.midi, inside);
         const matched = owner.filter(r => r >= 0).length;
         const estNotes = est.filter((note, e) => inside(note) || owner[e] >= 0).length;
         const precision = estNotes ? matched / estNotes : 0;

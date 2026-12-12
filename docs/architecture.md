@@ -631,6 +631,9 @@ Active when `scoreGenerator` is configured in `settings.json` and either
      blocked or not available here) fails with `code: "video-unavailable"`
      beside `error` in the `{ok: false}` answer; other failures carry no
      code (eval/extract-corpus.mjs `--keep-going` passes only coded ones).
+     The answer is the one JSON line on stdout: the analysis runs with
+     stdout sent to /dev/null (`_analysis_answer`), in the gated worker and
+     without a gate alike, so a library's print cannot come before it.
   2. Runs the GPU analysis child under the optional `gpuGate`:
      two-pass FP16 vocal isolation (`model_bs_roformer_ep_317_sdr_12.9755.ckpt`
      -> `mel_band_roformer_karaoke_becruily.ckpt` with `use_autocast=True`,

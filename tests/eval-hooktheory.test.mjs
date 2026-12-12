@@ -129,6 +129,14 @@ test('the melody is scored after the best octave shift, and notes outside the se
     // A right note 30 ms before the section counts as right.
     const early = scoreSectionMelody(ref, [{...right[0], start: at(0) - 0.03}, ...right.slice(1)]);
     assert.equal(early.f1, 1);
+    // Two candidates for the first note, 30 ms before the section and 40 ms
+    // into it: the inside one is matched, in either order.
+    const both = [{...right[0], start: at(0) - 0.03}, {...right[0], start: at(0) + 0.04}];
+    for (const first of [both, [...both].reverse()]) {
+        const score = scoreSectionMelody(ref, [...first, ...right.slice(1)]);
+        assert.equal(score.f1, 1);
+        assert.equal(score.estNotes, 4);
+    }
 });
 
 test('a seventh where the reference has a plain triad is counted, and a found seventh too', () => {
@@ -162,6 +170,10 @@ test('a seventh where the reference has a plain triad is counted, and a found se
     ]);
     assert.equal(wrongKind.time.triadHit, 4);
     assert.equal(wrongKind.time.exactHit, 0, 'a major seventh is not a minor seventh');
+    // A diminished seventh over the plain C bar is a seventh written there.
+    const dim = scoreSectionChords(ref, [{start: at(0), end: at(4), root: 0, quality: 'diminished7'}]);
+    assert.equal(dim.time.plainAsSeventh, 2);
+    assert.equal(dim.time.estSeventh, 2);
 });
 
 test('a case whose recording length differs from the annotation is left out, others pool', () => {

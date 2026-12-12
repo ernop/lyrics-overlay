@@ -20,7 +20,7 @@ import {analysisView, leadSheetView, scoreChords} from './metrics.js';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SOURCES = Object.freeze(['mix', 'instrumental']);
-const SEVENTHS = new Set(['dominant7', 'major7', 'minor7']);
+const SEVENTHS = new Set(['dominant7', 'major7', 'minor7', 'half-diminished7', 'diminished7']);
 const AGREEMENT_STEP_SECONDS = 0.1;
 
 const DETECT = `
@@ -84,8 +84,9 @@ export function compareCase(caseDir, analysis, chordsBySource, reference) {
     const views = {};
     const row = {case: path.basename(caseDir), bars};
     for (const source of SOURCES) {
-        const chords = chordsBySource[source];
-        views[source] = analysisView({...analysis, chords});
+        // N.C. is where a chord stops, not a chord: it is left out of the counts.
+        const chords = chordsBySource[source].filter(chord => chord.quality !== 'no-chord');
+        views[source] = analysisView({...analysis, chords: chordsBySource[source]});
         row[source] = {
             chords: chords.length,
             sevenths: chords.length ? chords.filter(chord => SEVENTHS.has(chord.quality)).length / chords.length : null,
