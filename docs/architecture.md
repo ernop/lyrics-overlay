@@ -641,9 +641,9 @@ Active when `scoreGenerator` is configured in `settings.json` and either
      framewise downbeat logit (a two-beat bar becomes 4/4 only when one half
      clearly leads; docs/product.md, "4/4 over 2/4"), beat-synchronous harmonic chroma
      + Viterbi chord detection on the full mix (24 triad templates plus a
-     bass-chroma root vote, then a seventh added per chord span only when
-     its pitch class clearly sounds; tuned on the synthetic benchmark,
-     docs/benchmark.md; pass 1's instrumental stem is written too, for
+     bass-chroma root vote; major and minor triads only, since no chroma
+     test told sevenths from triads in real recordings, docs/benchmark.md,
+     "HookTheory results"; pass 1's instrumental stem is written too, for
      `--keep-stems` and eval/chord-source.mjs, "Chords from the
      instrumental"),
      lead-vocal word timestamps

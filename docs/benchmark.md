@@ -675,15 +675,15 @@ node eval/hooktheory.mjs score build/eval/hooktheory/<corpus> [--json]
   seventh time found as one. Chords a bar counts chord changes.
 - **Also:** downbeat F (±70 ms) and the MIREX key score, per section.
 
-`node eval/chord-sevenths.mjs <corpus> [--source mix|instrumental]` sets
-the seventh test on the same cases, on CPU. It reads each case's chords
-again as the extractor does, but records each chord span's ratios (the
-energy of the pitch class a flat or a major seventh above the root, over
-the triad tones' mean) instead of deciding, and scores every pair of
-thresholds for `7` and `m7` on those spans. Read from the mix with
-today's thresholds, the chords must equal `analysis.json`'s, or it stops.
-It prints today's thresholds, never writing a seventh, and the best pair,
-and checks the pair chosen on one half of the cases on the other half.
+`eval/chord-sevenths.mjs` set the seventh test on the same cases, on CPU
+(removed with the test, see below; in git at dd4c7d1). It read each
+case's chords again as the extractor did, but recorded each chord span's
+ratios (the energy of the pitch class a flat or a major seventh above the
+root, over the triad tones' mean) instead of deciding, and scored every
+pair of thresholds for `7` and `m7` on those spans, checking that today's
+thresholds gave back `analysis.json`'s chords. It printed today's
+thresholds, never writing a seventh, and the best pair, and checked the
+pair chosen on one half of the cases on the other half.
 
 ### HookTheory results (2026-12-12)
 
@@ -725,7 +725,9 @@ chroma to the triad's does not tell a seventh chord from a plain triad
 in recordings. Chosen on either half of the recordings, the best pair
 scores 51 % on the other half, against 16 % and 19 % with today's.
 Decision (the chord plan left this to these numbers): the extractor
-stops writing sevenths; chords are major or minor triads.
+stops writing sevenths; chords are major or minor triads. The seventh
+test and its sweep tool are removed. Analysis records made before keep
+their sevenths, and the producer still reads them.
 
 **Mix or instrumental** (same tool, `--source instrumental`): from the
 instrumental, root 67 % and root and triad 62 %, against 63 % and 59 %

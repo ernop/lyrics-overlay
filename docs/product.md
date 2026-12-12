@@ -895,3 +895,11 @@ from scratch when they are not.
   recordings, public chord sets) before asking the owner to correct
   sheets by hand; the owner labels songs only where those cannot answer
   a question, and is asked when that point comes.
+- **Detected chords are major or minor triads (2026-12-12).** The owner's
+  chord plan (2026-12-11) left whether sevenths stay to the real-song
+  measurement. Against HookTheory references, the extractor wrote a
+  seventh on 81 % of plain triads, and no threshold on the chroma told
+  sevenths from triads (docs/benchmark.md, "HookTheory results"), so it
+  writes triads only; a seventh can still be typed in the editor. A
+  trained chord recognizer is the next step, and may bring sevenths back
+  where it can tell them apart.

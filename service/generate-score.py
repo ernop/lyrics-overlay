@@ -1859,9 +1859,10 @@ def _chord_root_name(pc: int, key: dict) -> str:
     return (_FLAT_NAMES if use_flats else _SHARP_NAMES)[pc % 12]
 
 
-# Chord decoding (tuned on the synthetic benchmark, docs/benchmark.md): the
-# triad sequence is decoded first, then each chord span gains a seventh only
-# when that pitch class is clearly present in its averaged chroma.
+# Chord decoding (tuned on the synthetic benchmark, docs/benchmark.md):
+# major and minor triads only. A seventh test on each span's chroma wrote
+# sevenths on 81 % of plain triads in real recordings, and no threshold told
+# them apart (docs/benchmark.md, "HookTheory results").
 _CHORD_BARLINE_CHANGE_PENALTY = 0.09
 _CHORD_MIDBAR_CHANGE_PENALTY = 0.17
 _CHORD_DIATONIC_PRIOR = 0.05
@@ -1873,15 +1874,6 @@ _TRIADS = (
     ("major", "", (0, 4, 7), (1.0, 0.85, 0.90)),
     ("minor", "m", (0, 3, 7), (1.0, 0.85, 0.90)),
 )
-# Sevenths a triad may extend to: (quality, symbol suffix, interval, minimum
-# energy of that pitch class relative to the triad tones' mean). A minor
-# triad's own overtones already put some energy on its flat seventh, so m7
-# needs more. Major sevenths are not detected: the fifth's overtones land on
-# that pitch class, and the synthetic songs could not separate them.
-_SEVENTHS = {
-    "major": (("7", "7", 10, 0.25),),
-    "minor": (("m7", "m7", 10, 0.40),),
-}
 
 
 def _chord_slots(downbeats: list[float], meter: list[int]) -> list[tuple[int, float, float, float]]:
@@ -1956,20 +1948,6 @@ def _slot_chromas(samples, sr: int, slots: list, tuning_semitones: float):
             if norm > 1e-6:
                 out[i] = chroma / norm
     return chromas, bass_chromas, energies
-
-
-def _seventh_for(chroma, root: int, triad: str) -> tuple[str, str] | None:
-    """The seventh whose pitch class reaches its threshold relative to the triad tones' mean energy."""
-    tones = next(t[2] for t in _TRIADS if t[0] == triad)
-    triad_mean = sum(float(chroma[(root + iv) % 12]) for iv in tones) / len(tones)
-    if triad_mean <= 0:
-        return None
-    best = None
-    for quality, suffix, iv, threshold in _SEVENTHS[triad]:
-        ratio = float(chroma[(root + iv) % 12]) / triad_mean
-        if ratio >= threshold and (best is None or ratio > best[0]):
-            best = (ratio, quality, suffix)
-    return (best[1], best[2]) if best else None
 
 
 def _detect_chords(
@@ -2053,9 +2031,6 @@ def _detect_chords(
         if not span:
             continue
         root, triad, suffix, _prior = meta[path[span[0]]]
-        weights_ = energies[span] / max(1e-9, float(energies[span].sum()))
-        mean_chroma = (chromas[span] * weights_[:, None]).sum(axis=0)
-        quality, symbol_suffix = _seventh_for(mean_chroma, root, triad) or (triad, suffix)
         bar, beat_in_bar, t0, _t1 = slots[span[0]]
         chords.append(
             {
@@ -2064,8 +2039,8 @@ def _detect_chords(
                 "start": round(float(t0), 3),
                 "end": round(float(slots[span[-1]][3]), 3),
                 "root": int(root),
-                "quality": quality,
-                "symbol": f"{_chord_root_name(root, key)}{symbol_suffix}",
+                "quality": triad,
+                "symbol": f"{_chord_root_name(root, key)}{suffix}",
             }
         )
     return chords

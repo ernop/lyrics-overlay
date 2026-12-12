@@ -4,7 +4,6 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import {CURRENT, bestThresholds, decideQuality, poolChordTime} from '../eval/chord-sevenths.mjs';
 import {caseInput, extractAll, keepStemsOption, pruneStems} from '../eval/extract-corpus.mjs';
 import {
     MAX_SECTIONS_PER_RECORDING, beatClock, chordClass, eligibleSection, exclusionKind, poolScores, sampleSections,
@@ -224,37 +223,6 @@ test('--keep-stems keeps every stem or only the listed ones', t => {
         fs.writeFileSync(path.join(dir, 'a', `AAAAAAAAAAA-${stem}.wav`), '');
     pruneStems(path.join(dir, 'a'), ['mix', 'instrumental']);
     assert.deepEqual(fs.readdirSync(path.join(dir, 'a')).sort(), ['AAAAAAAAAAA-instrumental.wav', 'AAAAAAAAAAA-mix.wav', 'source.json']);
-});
-
-test('a chord span is written with a seventh when its ratio reaches the threshold', () => {
-    const t = {dominant7: 0.3, minor7: 0.5, major7: 0.6};
-    assert.equal(decideQuality({quality: 'major', flat7: 0.3, major7: 0.9}, t), '7', 'the flat seventh wins');
-    assert.equal(decideQuality({quality: 'major', flat7: 0.2, major7: 0.6}, t), 'maj7');
-    assert.equal(decideQuality({quality: 'major', flat7: 0.2, major7: 0.5}, t), 'major');
-    assert.equal(decideQuality({quality: 'minor', flat7: 0.49, major7: 0}, t), 'minor');
-    assert.equal(decideQuality({quality: 'minor', flat7: 0.5, major7: 0}, t), 'm7');
-    assert.equal(decideQuality({quality: 'major', flat7: 5, major7: 5}, CURRENT), '7');
-    assert.equal(decideQuality({quality: 'major', flat7: 0.2, major7: 5}, CURRENT), 'major', 'major sevenths are never written today');
-    assert.throws(() => decideQuality({quality: '7', flat7: 0, major7: 0}, t), /not a triad/u);
-});
-
-test('the threshold search finds the pair that tells the plain C from the Am7', () => {
-    const s = makeSection();
-    const sections = [sectionView({alignment: s.alignment.refined, annotations: s.annotations})];
-    const spans = [
-        {start: at(0), end: at(4), root: 0, quality: 'major', flat7: 0.5, major7: 0.1},
-        {start: at(4), end: at(8), root: 9, quality: 'minor', flat7: 0.6, major7: 0.1},
-    ];
-    const cases = [{analysis: analysis({chords: [], notes: []}), spans, sections}];
-    const now = poolChordTime(cases, CURRENT);
-    assert.equal(now.plainAsSeventh, 1, 'today the C is written C7');
-    assert.equal(now.withSeventh, 0.5);
-    assert.equal(now.root, 1);
-    assert.equal(now.majmin, 1);
-    const best = bestThresholds(cases);
-    assert.equal(best.score.withSeventh, 1);
-    assert.ok(best.thresholds.dominant7 > 0.5 && best.thresholds.minor7 <= 0.6, JSON.stringify(best.thresholds));
-    assert.equal(best.thresholds.major7, Infinity);
 });
 
 // A video ID may start with "-"; as a separate argument the extractor's

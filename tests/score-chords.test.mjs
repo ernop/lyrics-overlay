@@ -53,12 +53,15 @@ test('a melody note held over a chord change does not hide the change (bass vote
     assert.ok(scores.segmentation.under <= 0.2, `under-segmentation ${scores.segmentation.under}`);
 });
 
-test('sevenths that sound are named, triads stay triads', {skip: needsVenv}, async () => {
+// Real recordings showed no chroma threshold tells a seventh chord from a
+// plain triad (docs/benchmark.md, "HookTheory results"), so chords are
+// written as their major or minor triad.
+test('chords are written as triads, a seventh chord as its triad', {skip: needsVenv}, async () => {
     // Seed 6 has dominant-seventh chords.
     const song = makeSong(6);
     const chords = await detectChords(song, 6);
     assert.ok(song.chords.some(chord => chord.quality === 'dominant7'));
-    assert.ok(chords.some(chord => chord.quality === '7'), 'a dominant seventh is detected');
+    assert.deepEqual([...new Set(chords.map(chord => chord.quality))].sort(), ['major', 'minor']);
     const scores = scoreAgainst(song, chords);
-    assert.ok(scores.exact >= 0.88, `exact ${scores.exact}`);
+    assert.ok(scores.majmin >= 0.88, `root and triad ${scores.majmin}`);
 });
