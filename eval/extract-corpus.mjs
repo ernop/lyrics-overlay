@@ -81,13 +81,14 @@ export function pruneStems(caseDir, keep) {
     }
 }
 
-function caseInput(caseDir) {
+/** The extractor's input arguments for a case; one argv entry each, as an ID may start with "-". */
+export function caseInput(caseDir) {
     if (fs.existsSync(path.join(caseDir, 'audio.wav')))
         return ['--audio-file', path.join(caseDir, 'audio.wav')];
     const {videoId} = JSON.parse(fs.readFileSync(path.join(caseDir, 'source.json'), 'utf8'));
     if (!isValidVideoId(videoId))
         throw new Error(`${caseDir}: source.json needs a YouTube videoId`);
-    return ['--video-id', videoId];
+    return [`--video-id=${videoId}`];
 }
 
 export function extractCase(caseDir, {device, whisperModel, keepStems = null}) {

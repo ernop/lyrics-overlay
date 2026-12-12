@@ -5,7 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 
 import {CURRENT, bestThresholds, decideQuality, poolChordTime} from '../eval/chord-sevenths.mjs';
-import {extractAll, keepStemsOption, pruneStems} from '../eval/extract-corpus.mjs';
+import {caseInput, extractAll, keepStemsOption, pruneStems} from '../eval/extract-corpus.mjs';
 import {
     MAX_SECTIONS_PER_RECORDING, beatClock, chordClass, eligibleSection, poolScores, sampleSections,
     scoreHooktheoryCase, scoreSectionChords, scoreSectionMelody, sectionView,
@@ -244,8 +244,18 @@ test('the threshold search finds the pair that tells the plain C from the Am7', 
     const now = poolChordTime(cases, CURRENT);
     assert.equal(now.plainAsSeventh, 1, 'today the C is written C7');
     assert.equal(now.withSeventh, 0.5);
+    assert.equal(now.root, 1);
+    assert.equal(now.majmin, 1);
     const best = bestThresholds(cases);
     assert.equal(best.score.withSeventh, 1);
     assert.ok(best.thresholds.dominant7 > 0.5 && best.thresholds.minor7 <= 0.6, JSON.stringify(best.thresholds));
     assert.equal(best.thresholds.major7, Infinity);
+});
+
+// A video ID may start with "-"; as a separate argument the extractor's
+// parser took it for an option and the case failed (HookTheory run, 2026-12-12).
+test('a video ID that starts with a dash reaches the extractor as the value', t => {
+    const dir = corpus(t, ['a']);
+    fs.writeFileSync(path.join(dir, 'a', 'source.json'), '{"videoId":"-vglLxV5yYk"}');
+    assert.deepEqual(caseInput(path.join(dir, 'a')), ['--video-id=-vglLxV5yYk']);
 });

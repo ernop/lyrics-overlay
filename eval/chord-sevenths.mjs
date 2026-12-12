@@ -78,6 +78,8 @@ export function poolChordTime(cases, thresholds) {
         }
     }
     return {
+        root: total.rootHit / total.root,
+        majmin: total.triadHit / total.triad,
         withSeventh: total.exactHit / total.triad,
         plainAsSeventh: total.plainAsSeventh / total.plain,
         seventhFound: total.seventhHit / total.seventh,
@@ -184,6 +186,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
         console.log(JSON.stringify(report, null, 2));
     } else {
         console.log(`${cases.length} recordings, chords from the ${source}${left.length ? `; left out ${left.join('; ')}` : ''}`);
+        console.log(`root ${pct(report.current.root)}, root and triad ${pct(report.current.majmin)} (the thresholds do not change these)`);
         console.log(line('current', CURRENT, report.current));
         console.log(line('never', never, report.never));
         console.log(line('best', best.thresholds, best.score));
