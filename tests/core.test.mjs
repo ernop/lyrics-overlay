@@ -821,6 +821,9 @@ test('manual LRCLIB search and local .lrc/.txt import select lyrics immediately 
 
     // Manual LRCLIB query merges its results and cancels passive generation once timed lyrics arrive.
     assert.equal(h.core.command({op: 'searchQuery', artist: '', title: ''}).ok, false);
+    // A title of punctuation only would spend a request and find nothing.
+    assert.deepEqual(h.core.command({op: 'searchQuery', artist: 'Real Artist', title: '!!!'}),
+        {ok: false, error: 'Enter a song title with letters or digits to search LRCLIB'});
     assert.deepEqual(h.core.command({op: 'searchQuery', artist: 'Real Artist', title: 'Real Song'}), {ok: true});
     await h.flush();
     assert.equal(cancelled, true);

@@ -340,31 +340,40 @@ const BREAKDOWN_TOLERANCE_SECONDS = 0.1;
 
 /**
  * Where a section's melody is lost (docs/benchmark.md, "Melody: where the
- * notes go"), at 100 ms with the section's octave shift. Each reference
- * note is hit, given a note at its onset with another pitch, held over (no
- * onset of its own, but an estimated note started before it still sounds),
- * or unsung (nothing sounds). Each estimated note inside the section is
- * matched, splits a reference note (starts inside one), or falls in a rest.
+ * notes go"), at 100 ms with the octave shift of the 100 ms score. The hits
+ * are the score's own matching (onset and pitch); the reference and
+ * estimated notes left over are then matched on onset alone, so a right
+ * note is never spent on a wrong one. Each reference note is hit, given
+ * another pitch at its onset, held over (no onset of its own, but an
+ * estimated note started before it, in this section or before, still
+ * sounds), or unsung. Each estimated note inside the section is matched,
+ * splits a reference note (starts inside one), or falls in a rest.
  */
 export function melodyBreakdown(ref, estMelody, octaveShift) {
     const tol = BREAKDOWN_TOLERANCE_SECONDS;
     const est = estMelody.filter(note => note.start >= ref.start - tol && note.start < ref.end + tol);
-    const owner = maxMatching(ref.melody, est, (r, e) => Math.abs(r.start - e.start) <= tol, () => true);
-    const byRef = new Map(owner.flatMap((r, e) => (r >= 0 ? [[r, est[e]]] : [])));
-    const counts = {hit: 0, wrongPitch: 0, heldOver: 0, unsung: 0, matched: 0, split: 0, inRest: 0};
+    const inside = note => note.start >= ref.start && note.start < ref.end;
+    const onset = (r, e) => Math.abs(r.start - e.start) <= tol;
+    const hits = maxMatching(ref.melody, est, (r, e) => onset(r, e) && r.midi + 12 * octaveShift === e.midi, inside);
+    const hitRefs = new Set(hits.filter(r => r >= 0));
+    const leftRefs = ref.melody.map((note, r) => r).filter(r => !hitRefs.has(r));
+    const leftEst = est.map((note, e) => e).filter(e => hits[e] < 0);
+    const others = maxMatching(leftRefs.map(r => ref.melody[r]), leftEst.map(e => est[e]), onset, inside);
+    const otherRefs = new Set(others.filter(k => k >= 0).map(k => leftRefs[k]));
+    const matchedEst = new Set([...hits.flatMap((r, e) => (r >= 0 ? [e] : [])), ...others.flatMap((k, i) => (k >= 0 ? [leftEst[i]] : []))]);
+    const counts = {hit: hitRefs.size, wrongPitch: otherRefs.size, heldOver: 0, unsung: 0, matched: 0, split: 0, inRest: 0};
     ref.melody.forEach((note, r) => {
-        const sung = byRef.get(r);
-        if (sung)
-            counts[sung.midi === note.midi + 12 * octaveShift ? 'hit' : 'wrongPitch']++;
-        else if (est.some(other => other.start < note.start && other.end > note.start + tol / 2))
+        if (hitRefs.has(r) || otherRefs.has(r))
+            return;
+        if (estMelody.some(other => other.start < note.start && other.end > note.start + tol / 2))
             counts.heldOver++;
         else
             counts.unsung++;
     });
     est.forEach((note, e) => {
-        if (note.start < ref.start || note.start >= ref.end)
+        if (!inside(note))
             return;
-        if (owner[e] >= 0)
+        if (matchedEst.has(e))
             counts.matched++;
         else if (ref.melody.some(r => note.start > r.start && note.start < r.end))
             counts.split++;
@@ -484,6 +493,7 @@ export function scoreHooktheoryCase(sectionsFile, analysis, chords = null) {
         sections: sectionsFile.sections.map(section => {
             const ref = sectionView(section);
             const melody = scoreSectionMelody(ref, est.melody);
+            const at100 = scoreSectionMelody(ref, est.melody, BREAKDOWN_TOLERANCE_SECONDS);
             return {
                 id: section.id,
                 bars: ref.bars,
@@ -494,9 +504,9 @@ export function scoreHooktheoryCase(sectionsFile, analysis, chords = null) {
                 key: scoreKey(ref, est),
                 melody: {
                     ...melody,
-                    f1At100: scoreSectionMelody(ref, est.melody, 0.1).f1,
+                    f1At100: at100.f1,
                     f1At200: scoreSectionMelody(ref, est.melody, 0.2).f1,
-                    breakdown: melodyBreakdown(ref, est.melody, melody.octaveShift),
+                    breakdown: melodyBreakdown(ref, est.melody, at100.octaveShift),
                 },
                 chords: scoreSectionChords(ref, est.chords),
             };

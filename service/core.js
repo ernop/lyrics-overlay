@@ -11,8 +11,8 @@ import {parseSyncedLyrics, plainLyricsFromSynced, shiftSyncedLyrics} from '../sh
 import {generateLrcFromTranscript} from '../shared/lyric-align.js';
 import {OFFSET_STEP_SECONDS, displayAt, nudgedOffset} from '../shared/lyric-display.js';
 import {
-    buildLookupCandidates, candidateKey, chooseAutomatic, normalizeComparisonText, rankRecords, recordHasTimed,
-    searchSettlesLookup,
+    buildLookupCandidates, candidateKey, chooseAutomatic, isSearchableTitle, normalizeComparisonText, rankRecords,
+    recordHasTimed, searchSettlesLookup,
 } from '../shared/lyric-text.js';
 import {parseChordSymbol} from '../shared/lead-sheet.js';
 import {CHORD_OVERRIDE_KEY} from '../shared/lead-sheet-producer.js';
@@ -749,6 +749,8 @@ export class LyricsCore {
             const title = String(command.title ?? '').trim();
             if (!title)
                 return {ok: false, error: 'Enter a song title to search LRCLIB'};
+            if (!isSearchableTitle(title))
+                return {ok: false, error: 'Enter a song title with letters or digits to search LRCLIB'};
             record.userRequested = true;
             this._userRequestedNow = session.videoId;
             this._deps.store.saveVideo(record);

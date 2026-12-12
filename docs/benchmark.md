@@ -677,8 +677,8 @@ node eval/hooktheory-alignment.mjs build/eval/hooktheory/<corpus>
   is not a wrong note here. HookTheory's melody is sometimes an
   instrument's (an intro, a hook), which the extractor never writes, so
   the melody is also reported over the sections pass 1 heard singing in
-  for at least half their time (the record's `singing` spans; a record
-  without them is refused), with F1 at 100 ms and 200 ms too, and a
+  for at least half their time (the record's `singing` spans, which hold
+  only sung frames; a record without them is refused), with F1 at 100 ms and 200 ms too, and a
   breakdown at 100 ms (`melodyBreakdown`): each reference note is hit,
   given another pitch at its onset, held over (an earlier estimated note
   still sounds), or unsung; each estimated note is matched, splits a
@@ -880,6 +880,11 @@ reference's. Three single sections agree poorly at any shift or
 transposition (26 % to 65 % at best, beats in place): their annotated
 melody is not what is sung there.
 
+These records' `singing` spans bridge gaps under 0.5 s (the extractor
+then did so; it now writes the sung frames alone). Recomputed from pass
+1's frames, each section's sung share moves by at most 14 points (47
+of 66 by 2 or less) and the same sections are at least half sung.
+
 Today's scores, 58 sections from 40 of 65 recordings:
 
 | Measure | Result |
@@ -891,11 +896,15 @@ Today's scores, 58 sections from 40 of 65 recordings:
 | Melody F1, 45 sections at least half sung, onsets within 50 / 100 / 200 ms | 40 % / 46 % / 50 % |
 | Downbeat F / key score | 83 % / 75 % |
 
-The reference notes of those sung sections (2,308, at 100 ms): hit 42 %,
-another pitch at their onset 26 %, held over by an earlier note 25 %
+The reference notes of those sung sections (2,308, at 100 ms): hit 43 %,
+another pitch at their onset 25 %, held over by an earlier note 25 %
 (half at the same pitch: repeated syllables written as one note),
 unsung 7 %. Of the extractor's 2,023 notes there, 16 % split a reference
-note and 7 % fall in a rest.
+note and 7 % fall in a rest. (The breakdown matches the hits first, on
+onset and pitch at the 100 ms score's octave, and only then pairs the
+notes left over on onset; the first version paired on onset alone and
+could swap two right notes 80 ms apart into two wrong ones: hits were
+42 %.)
 
 - **Timing costs little.** F1 gains 6 points from 50 to 100 ms and 10 to
   200 ms; matched onsets sit within -33 to +30 ms of the reference's
@@ -912,9 +921,9 @@ note and 7 % fall in a rest.
   14 % (about half of these 3 to 5 semitones off, a harmony part's
   intervals), ran on from an earlier note 6 %, starts late 1 % and is
   missing 3 %. Giving each of GAME's notes pYIN's pitch instead changes
-  29 % of them but adds only 28 hits (F1 +0.6 points at 50 ms, +1.7 at
-  200 ms): GAME's pitch is as good as a separate pitch tracker's on the
-  same stem.
+  29 % of them but raises F1 only 0.6 points at 50 ms and 1.7 at 200 ms:
+  GAME's pitch is as good as a separate pitch tracker's on the same
+  stem.
 - **Segmentation is the transcriber's largest loss.** A quarter of the
   reference notes are held over by an earlier note and 16 % of GAME's
   notes split one. Cutting GAME's notes where Whisper heard a word start

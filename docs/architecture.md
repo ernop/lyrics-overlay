@@ -648,8 +648,9 @@ Active when `scoreGenerator` is configured in `settings.json` and either
      stops as `no-singing` (`_has_singing`; docs/benchmark.md, "No
      singing"); the code is kept through the service into the stored
      record and `state.score.code`. The sung frames also go into the
-     answer as `singing` (`[[start, end], ...]` seconds, gaps under 0.5 s
-     bridged), which eval/hooktheory.mjs scores the melody over;
+     answer as `singing` (`[[start, end], ...]` seconds, adjacent frames
+     joined and no gap bridged, so the spans measure sung time), which
+     eval/hooktheory.mjs scores the melody over;
      adaptive RMS blend (over both channels) back to full
      vocals where Karaoke over-suppresses quiet verses/duets, peak
      normalization to `-1 dBFS`), beat/downbeat tracking (`Beat This! final0`)

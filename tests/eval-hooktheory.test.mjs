@@ -222,6 +222,13 @@ test('the melody breakdown says where each note went, and only sections at least
     ];
     assert.deepEqual(melodyBreakdown(ref, est, 0), {hit: 1, wrongPitch: 1, heldOver: 1, unsung: 1, matched: 2, split: 1, inRest: 1});
 
+    // Two right notes 80 ms apart are both hits, not swapped into two wrong pitches.
+    const close = {...ref, melody: [{start: at(0), end: at(0) + 0.08, midi: 64}, {start: at(0) + 0.08, end: at(1), midi: 67}]};
+    assert.deepEqual(melodyBreakdown(close, close.melody, 0), {hit: 2, wrongPitch: 0, heldOver: 0, unsung: 0, matched: 2, split: 0, inRest: 0});
+    // A note sounding from before the section is held over, not unsung.
+    const before = melodyBreakdown(ref, [{start: at(0) - 0.5, end: at(0) + 0.6, midi: 64}], 0);
+    assert.deepEqual([before.heldOver, before.unsung], [1, 3]);
+
     const sectionsFile = {duration: 200, sections: [{id: 'x', alignment: s.alignment.refined, annotations: s.annotations}]};
     const sungFor = singing => poolScores([{case: 'ht-001', sectionCount: 1, ...scoreHooktheoryCase(sectionsFile, analysis({
         chords: [[at(0), at(8), 0, 'major']], notes: [[at(0), 64], [at(2), 67], [at(4), 72], [at(6), 69]], singing,
@@ -229,6 +236,11 @@ test('the melody breakdown says where each note went, and only sections at least
     // The section runs from 10 s to 14 s.
     assert.deepEqual([sungFor([[10, 12]]).sungSections, sungFor([[10, 12]]).melodyF1Sung], [1, 1]);
     assert.deepEqual([sungFor([[10, 11.9]]).sungSections, sungFor([[10, 11.9]]).melodyF1Sung], [0, null]);
+    // Sung 80 ms late and an octave up: the breakdown takes the 100 ms score's octave.
+    const late = scoreHooktheoryCase(sectionsFile, analysis({
+        chords: [[at(0), at(8), 0, 'major']], notes: [[at(0) + 0.08, 76], [at(2) + 0.08, 79], [at(4) + 0.08, 84], [at(6) + 0.08, 81]],
+    })).sections[0].melody;
+    assert.deepEqual([late.f1, late.f1At100, late.breakdown.hit], [0, 1, 4]);
     assert.throws(() => scoreHooktheoryCase(sectionsFile, {...analysis({chords: [], notes: []}), singing: undefined}),
         /no singing list \(made by an older extractor; regenerate it\)/u);
 });

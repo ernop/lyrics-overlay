@@ -229,7 +229,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # the frames at the two ends are judged like the rest.
     out["just under the band, frames sung"] = int(gs._sung_frames(*files(tone(30, 0.3 * 0.09, 440), tone(30, 0.3, 110))).sum())
     out["just over the band, frames sung"] = int(gs._sung_frames(*files(tone(30, 0.3 * 0.11, 440), tone(30, 0.3, 110))).sum())
-out["spans bridge gaps under 0.5 s"] = gs._singing_spans(np.array([1, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1], dtype=bool))
+out["spans join adjacent frames only"] = gs._singing_spans(np.array([1, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1], dtype=bool))
 print(json.dumps(out))
 `;
     const {stdout} = await execFileAsync(venvPython, ['-c', program, scriptPath], {timeout: 60_000});
@@ -253,7 +253,7 @@ print(json.dumps(out))
         '0.5 s sung': [5, false],
         'just under the band, frames sung': 0,
         'just over the band, frames sung': 300,
-        'spans bridge gaps under 0.5 s': [[0, 0.6], [1.2, 1.3]],
+        'spans join adjacent frames only': [[0, 0.2], [0.5, 0.6], [1.2, 1.3]],
     });
 });
 

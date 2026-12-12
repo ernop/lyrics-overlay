@@ -490,8 +490,6 @@ _SINGING_BED_FRAMES = 10
 _SINGING_FLOOR = 10 ** (-50 / 20)
 _SINGING_OVER_INSTRUMENTAL = 0.1
 _MIN_SINGING_SECONDS = 8.0
-# Sung frames this close together are one span of the answer's `singing`.
-_SINGING_SPAN_GAP_SECONDS = 0.5
 
 
 def _frame_rms(samples, sr: int):
@@ -551,15 +549,15 @@ def _has_singing(sung) -> bool:
 
 
 def _singing_spans(sung) -> list[list[float]]:
-    """The sung frames as [start, end] seconds, gaps under _SINGING_SPAN_GAP_SECONDS bridged."""
-    spans: list[list[float]] = []
+    """The sung frames as [start, end] seconds, adjacent frames joined: no gap
+    is bridged, so a span's length is sung time (scorers measure coverage with it)."""
+    spans: list[list[int]] = []
     for idx in [int(i) for i in sung.nonzero()[0]]:
-        start, end = idx * _SINGING_FRAME_SECONDS, (idx + 1) * _SINGING_FRAME_SECONDS
-        if spans and start - spans[-1][1] < _SINGING_SPAN_GAP_SECONDS - 1e-9:
-            spans[-1][1] = end
+        if spans and spans[-1][1] == idx:
+            spans[-1][1] = idx + 1
         else:
-            spans.append([start, end])
-    return [[round(a, 1), round(b, 1)] for a, b in spans]
+            spans.append([idx, idx + 1])
+    return [[round(a * _SINGING_FRAME_SECONDS, 1), round(b * _SINGING_FRAME_SECONDS, 1)] for a, b in spans]
 
 
 def _blend_adaptive_lead_vocal(vocals_wav: Path, lead_wav: Path, out_wav: Path) -> Path:
