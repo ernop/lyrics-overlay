@@ -7,7 +7,7 @@ import test from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
 
-import {encodeWav} from '../eval/synthetic.js';
+import {SAMPLE_RATE, encodeWav} from '../eval/synthetic.js';
 
 const execFileAsync = promisify(execFile);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -112,5 +112,78 @@ test('the extractor prints only its answer, whichever way it runs the analysis',
         const stdout = await stdoutAround(modeArgs);
         assert.deepEqual(JSON.parse(stdout), {ok: true, stand_in: true}, `${modeArgs[0]}: ${stdout}`);
         assert.equal(stdout.trim().split('\n').length, 1, modeArgs[0]);
+    }
+});
+
+test('a recording with no singing is skipped with a plain reason, whichever way the analysis runs', async () => {
+    const program = `
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("gs", sys.argv[1])
+gs = importlib.util.module_from_spec(spec); spec.loader.exec_module(gs)
+def instrumental(audio_path, **kwargs):
+    raise gs.NoSingingError("No singing found in this recording")
+gs._analyze_audio = instrumental
+sys.argv = ["generate-score.py", *sys.argv[2:]]
+sys.exit(gs.main())
+`;
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'score-nosinging-test-'));
+    try {
+        const audio = path.join(tmp, 'silence.wav');
+        fs.writeFileSync(audio, encodeWav(new Float32Array(22050)));
+        for (const modeArgs of [['--audio-file', audio, '--device', 'cpu', '--max-duration', '0'], ['--analyze-audio', audio, '--device', 'cpu']]) {
+            const run = await execFileAsync('python3', ['-c', program, scriptPath, ...modeArgs], {timeout: 20_000}).catch(err => err);
+            assert.deepEqual(JSON.parse(run.stdout), {ok: false, skip: true, code: 'no-singing', error: 'No singing found in this recording'}, modeArgs[0]);
+        }
+    } finally {
+        fs.rmSync(tmp, {recursive: true, force: true});
+    }
+});
+
+const venvPython = path.join(root, '.venv-score', 'bin', 'python');
+const needsVenv = fs.existsSync(venvPython) ? false : 'needs the optional .venv-score (scripts/install-score.sh)';
+
+test('singing is a vocal stem within 20 dB of the instrumental; bleed and silence are not', {skip: needsVenv}, async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'score-singing-test-'));
+    try {
+        const sr = SAMPLE_RATE;
+        const tone = (seconds, amplitude, hz, from = 0, to = seconds) => Float32Array.from({length: seconds * sr},
+            (_, i) => (i >= from * sr && i < to * sr ? amplitude * Math.sin(2 * Math.PI * hz * i / sr) : 0));
+        const write = (name, samples) => {
+            const file = path.join(tmp, name);
+            fs.writeFileSync(file, encodeWav(samples));
+            return file;
+        };
+        const band = write('band.wav', tone(20, 0.3, 110));
+        const cases = {
+            sung: [write('sung.wav', tone(20, 0.2, 440)), true],
+            // Singing in one verse of four is still singing.
+            oneVerse: [write('verse.wav', tone(20, 0.2, 440, 5, 10)), true],
+            // 37 dB under the band, as bleed measured in a real instrumental.
+            bleed: [write('bleed.wav', tone(20, 0.3 * 0.014, 440)), false],
+            silent: [write('silent.wav', tone(20, 0, 440)), false],
+        };
+        const results = await Promise.all(Object.entries(cases).map(async ([name, [vocals, expected]]) => {
+            const program = `
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("gs", sys.argv[1])
+gs = importlib.util.module_from_spec(spec); spec.loader.exec_module(gs)
+print(gs._has_singing(sys.argv[2], sys.argv[3]))
+`;
+            const {stdout} = await execFileAsync(venvPython, ['-c', program, scriptPath, vocals, band], {timeout: 30_000});
+            return [name, stdout.trim() === 'True', expected];
+        }));
+        for (const [name, got, expected] of results)
+            assert.equal(got, expected, name);
+        // A cappella: no band at all, the voice alone is singing.
+        const quiet = write('quiet.wav', tone(20, 0, 110));
+        const {stdout} = await execFileAsync(venvPython, ['-c', `
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("gs", sys.argv[1])
+gs = importlib.util.module_from_spec(spec); spec.loader.exec_module(gs)
+print(gs._has_singing(sys.argv[2], sys.argv[3]))
+`, scriptPath, cases.sung[0], quiet], {timeout: 30_000});
+        assert.equal(stdout.trim(), 'True', 'a cappella');
+    } finally {
+        fs.rmSync(tmp, {recursive: true, force: true});
     }
 });

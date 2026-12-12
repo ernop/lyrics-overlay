@@ -198,6 +198,7 @@ test('a case whose recording length differs from the annotation is left out, oth
     assert.deepEqual(pooled.excluded, [{case: 'ht-002', sections: 2, reason: 'not extracted yet'}]);
     assert.equal(exclusionKind('recording is 202.0 s, the annotation\'s 200.0 s'), 'recording length differs from the annotation');
     assert.equal(exclusionKind('extraction failed: x: extractor failed: audio download failed: ERROR: [youtube] x: Private video'), 'video unavailable');
+    assert.equal(exclusionKind('extraction failed: x: extractor failed: No singing found in this recording'), 'no singing');
     assert.equal(exclusionKind('extraction failed: x: extractor failed: lead-vocal separation failed'), 'extraction failed');
 });
 
@@ -235,6 +236,23 @@ test('extraction goes on past an unavailable video with --keep-going, records it
         {error: 'audio download failed: Video unavailable', code: 'video-unavailable'});
     assert.ok(waits.every(ms => ms === 20_000) && waits.length >= 2, 'downloads start 20 s apart');
     assert.deepEqual(extractAll(dir, {...opts, keepGoing: true}), {done: [], failed: [], pausedBefore: null});
+});
+
+test('--keep-going also passes a recording with no singing', t => {
+    const dir = corpus(t, ['a', 'b']);
+    const extract = caseDir => {
+        if (caseDir.endsWith('a'))
+            throw new ExtractorFailure('No singing found in this recording', 'no-singing');
+        fs.writeFileSync(path.join(caseDir, 'analysis.json'), '{}');
+        return 1;
+    };
+    let clock = 0;
+    const result = extractAll(dir, {extract, keepGoing: true, isPaused: () => false, wait: ms => {
+        clock += ms;
+    }, now: () => clock, log: () => {}});
+    assert.deepEqual(result.done.map(d => path.basename(d)), ['b']);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'a', 'extract-error.json'), 'utf8')),
+        {error: 'No singing found in this recording', code: 'no-singing'});
 });
 
 test('--keep-going stops on a failure that is not one recording\'s fault', t => {

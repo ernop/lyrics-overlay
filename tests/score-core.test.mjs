@@ -347,6 +347,37 @@ test('a failed re-extraction keeps the sheet the song had, and says so', async (
         'Re-extracting the melody failed (yt-dlp could not download the audio); the sheet before it is kept.');
 });
 
+// docs/product.md, "A recording without singing is skipped and says so".
+test('a recording without singing is stored as skipped with its reason, and is not started again on its own', async () => {
+    let calls = 0;
+    const h = makeHarness({
+        scoreEnabled: true,
+        generateScore: () => {
+            calls++;
+            return {promise: Promise.resolve({ok: false, skip: true, error: 'No singing found in this recording'}), cancel: () => {}};
+        },
+    });
+    h.report(10.5, true);
+    await h.flush();
+    await h.flush();
+    await h.flush();
+    assert.equal(calls, 1);
+    assert.equal(h.saved.scores.get('grace001').status, 'skipped');
+    assert.equal(h.saved.scores.get('grace001').error, 'No singing found in this recording');
+    assert.equal(h.core.state().score.status, 'skipped');
+    assert.equal(h.core.state().score.message, 'No singing found in this recording');
+
+    // A day later, played again: not tried again; asked for, it runs.
+    h.advance(24 * 3600_000);
+    h.report(11, true);
+    await h.flush();
+    await h.flush();
+    assert.equal(calls, 1);
+    h.core.command({op: 'generateScore', force: false});
+    await h.flush();
+    assert.equal(calls, 2);
+});
+
 test('stored songs are re-extracted in the backfill lane, one at a time, and step aside for the song playing', async () => {
     const calls = [];
     const h = makeHarness({

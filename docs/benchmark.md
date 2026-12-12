@@ -703,7 +703,9 @@ pair chosen on one half of the cases on the other half.
 46 recordings were scored. Left out: 15 recordings whose video is gone
 (removed, private, blocked or not available here), 3 whose length differs
 from the annotation's, and one game soundtrack with no singing, where the
-extractor fails (both karaoke models return a silent lead).
+extractor fails (both karaoke models return a silent lead). (Since the
+same day the extractor skips it as having no singing, with one more
+recording; "No singing" below gives the scores on the 67 sections left.)
 
 | Measure | Result |
 |---------|--------|
@@ -791,3 +793,29 @@ inversions), scored with `score --chords`:
 Decision (the plan: ship only if it beats today's numbers): the
 extractor's chords come from lv-chordia on the mix, placed on its beats,
 replacing the chroma templates.
+
+### No singing (2026-12-12)
+
+Between its two separation passes the extractor checks for singing: the
+vocal stem's loudest 5 % of 1 s windows (every 0.5 s) must be within
+20 dB of the instrumental's median sounding window (`_has_singing`).
+Measured as that loudness in dB against the instrumental's median, on
+pass 1's stems (for HookTheory, the vocal stem is the kept mix minus the
+kept instrumental, which matches the extractor's vocal stem to -70 dB):
+
+| Recordings | Singing found | dB |
+|------------|---------------|----|
+| 48 HookTheory recordings | all | -11.9 and louder |
+| 12 stored songs with their stems kept | all | -2.7 and louder |
+| ht-050 (game soundtrack) | no | -69 |
+| ht-057 (instrument melody, no words heard) | no | -33 |
+| a stored song LRCLIB lists as instrumental | no | -37 |
+
+The margin is 8 dB on the sung side and 13 dB on the other. The stored
+instrumental's sheet, made before the check, has 204 notes, all bleed.
+
+On HookTheory, ht-050 and ht-057 are now left out as "no singing": 67
+sections from 45 recordings. The chord scores do not change (extractor
+63 % / 59 % / 16 %; lv-chordia 77 % / 74 % / 64 % from the mix, 77 % /
+72 % / 62 % from the instrumental); downbeat F 76 %, plain triads written
+as sevenths 82 %, melody F1 27 % (31 % over 58 sections).

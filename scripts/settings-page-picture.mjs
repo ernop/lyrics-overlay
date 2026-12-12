@@ -53,6 +53,9 @@ const PW_DUMP = [
 const VIDEO_ID = 'shenandoah1';
 // The lead-sheet probe's own song, so its seeded score leaves the README pictures alone.
 const SHEET_VIDEO_ID = 'saltwaterjg';
+// A song whose melody extraction was skipped: the extractor found no singing.
+const SKIPPED_VIDEO_ID = 'reelandhorn';
+const NO_SINGING = 'No singing found in this recording';
 const SHENANDOAH_LINES = [
     [6.0, 'Oh Shenandoah, I long to hear you'],
     [13.5, 'Away, you rolling river'],
@@ -235,6 +238,8 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
     const scoresDir = path.join(tmp, 'state', 'lyrics', 'scores');
     fs.mkdirSync(scoresDir, {recursive: true});
     fs.writeFileSync(path.join(scoresDir, `${SHEET_VIDEO_ID}.json`), JSON.stringify(makeSeededScore(214)));
+    fs.writeFileSync(path.join(scoresDir, `${SKIPPED_VIDEO_ID}.json`),
+        JSON.stringify({version: 2, videoId: SKIPPED_VIDEO_ID, status: 'skipped', at: Date.now(), error: NO_SINGING}));
     const service = spawn('gjs', ['-m', path.join(root, 'service', 'main.js'), '--settings', settingsPath],
         {env, stdio: ['ignore', 'pipe', 'pipe']});
     processes.push(service);
@@ -2283,6 +2288,23 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
     if (JSON.parse(hashRes.value).ok !== true)
         throw new Error(`/settings#voice did not open at the Your voice section: ${hashRes.value}`);
     console.log('settings page: /settings#voice opens at Your voice');
+
+    // 13. A skipped melody says why: the reason is in the song's status note.
+    await report(SKIPPED_VIDEO_ID, 'Reel and Horn', 5, false);
+    const {result: skipRes} = await session.send('script.evaluate', {
+        target: {context},
+        awaitPromise: true,
+        expression: `(async () => {
+            const note = () => document.querySelector('.song-status-note');
+            for (let i = 0; i < 100 && !(note() && !note().hidden && note().textContent.includes('Melody:')); i++)
+                await new Promise(r => setTimeout(r, 50));
+            return JSON.stringify({hidden: note()?.hidden ?? null, text: note()?.textContent ?? null});
+        })()`,
+    });
+    const skipSeen = JSON.parse(skipRes.value);
+    if (skipSeen.hidden !== false || !skipSeen.text.includes(`Melody: ${NO_SINGING}`))
+        throw new Error(`a skipped melody did not show its reason: ${skipRes.value}`);
+    console.log('settings page: a skipped melody shows its reason (no singing)');
 
     await session.send('session.end', {});
     session.close();

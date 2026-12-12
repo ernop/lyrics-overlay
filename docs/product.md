@@ -794,6 +794,19 @@ from scratch when they are not.
   failed while the second worked is logged and recorded
   (`karaokeErrors`), like a failed second voice (`harmonyErrors`), which
   keeps the lead.
+- **A recording without singing is skipped and says so (2026-12-12).**
+  An instrumental's vocal stem holds only bleed from the band. Before,
+  the karaoke models returned silence for it, and the run stopped with
+  "lead-vocal separation failed with every karaoke model" (or, on fainter
+  bleed, peak normalization raised it into a melody of noise). Now the
+  extractor checks the vocal stem against the instrumental before the
+  karaoke pass and answers "No singing found in this recording". The
+  song's melody is marked skipped, like one over the length cap: the
+  service does not try it again on its own, and the settings page shows
+  "Skipped" with the reason in the song's note ("Extract melody" still
+  runs it). A sheet the song already has is kept, as after any failed
+  re-extraction. The settings page showed no reason for a skipped melody
+  before, also for the length cap.
 - **Words are re-timed to the lyrics on screen (owner, 2026-12-10).** The
   sheet's words are timed to the lyric set and offset in use when the
   melody was extracted. After choosing another set, or moving the lyrics

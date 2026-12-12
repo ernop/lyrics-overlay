@@ -9,11 +9,12 @@
 // gate. Checks `overseer pause-check` before each case and stops when paused.
 // Downloads start at least 20 s apart (the extractor tries a second format
 // once after an HTTP 403, so at most two requests a case). --keep-going
-// records a video that cannot be had (the extractor's code
-// "video-unavailable": removed, private, blocked) in its extract-error.json
-// and goes on; such a case is not tried again until the file is deleted, and
-// the run exits 1 when any case failed. Any other failure (a rate limit, a
-// missing model, the GPU) stops the run, as it would stop every case after.
+// records a recording that cannot be written down (the extractor's codes
+// "video-unavailable": removed, private, blocked; "no-singing": an
+// instrumental) in its extract-error.json and goes on; such a case is not
+// tried again until the file is deleted, and the run exits 1 when any case
+// failed. Any other failure (a rate limit, a missing model, the GPU) stops
+// the run, as it would stop every case after.
 // usage: node eval/extract-corpus.mjs <corpus-dir> [--device cpu|cuda] [--whisper-model NAME] [--keep-stems[=STEM,...]] [--keep-going]
 
 import {spawnSync} from 'node:child_process';
@@ -29,8 +30,8 @@ const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const STEMS = Object.freeze(['mix', 'instrumental', 'lead', 'vocals', 'backing']);
 const DOWNLOAD_GAP_MS = 20_000;
 const ERROR_FILE = 'extract-error.json';
-/** Extractor error codes that are one recording's fault, which --keep-going passes. */
-export const RECORDING_FAILURES = Object.freeze(['video-unavailable']);
+/** Extractor error codes about one recording, which --keep-going passes. */
+export const RECORDING_FAILURES = Object.freeze(['video-unavailable', 'no-singing']);
 
 /** An extractor failure with its error code (null when it gave none). */
 export class ExtractorFailure extends Error {

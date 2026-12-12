@@ -629,15 +629,23 @@ Active when `scoreGenerator` is configured in `settings.json` and either
      into a `TemporaryDirectory` that is always deleted on exit. A video
      that cannot be had (yt-dlp's ERROR line says removed, private,
      blocked or not available here) fails with `code: "video-unavailable"`
-     beside `error` in the `{ok: false}` answer; other failures carry no
-     code (eval/extract-corpus.mjs `--keep-going` passes only coded ones).
+     beside `error` in the `{ok: false}` answer; a recording without
+     singing (step 2) answers `{ok: false, skip: true, code: "no-singing",
+     error: "No singing found in this recording"}`, which the service
+     stores as `status: "skipped"` and does not start again on its own;
+     other failures carry no code (eval/extract-corpus.mjs `--keep-going`
+     passes only coded ones).
      The answer is the one JSON line on stdout: the analysis runs with
      stdout sent to /dev/null (`_analysis_answer`), in the gated worker and
      without a gate alike, so a library's print cannot come before it.
   2. Runs the GPU analysis child under the optional `gpuGate`:
      two-pass FP16 vocal isolation (`model_bs_roformer_ep_317_sdr_12.9755.ckpt`
      -> `mel_band_roformer_karaoke_becruily.ckpt` with `use_autocast=True`,
-     `overlap=2` standard or `overlap=4` HQ, adaptive RMS blend back to full
+     `overlap=2` standard or `overlap=4` HQ; between the passes, a vocal
+     stem whose loudest 5 % of 1 s windows is more than 20 dB under the
+     instrumental's median window is bleed, not singing, and the run stops
+     as `no-singing` (`_has_singing`; docs/benchmark.md, "No singing");
+     adaptive RMS blend back to full
      vocals where Karaoke over-suppresses quiet verses/duets, peak
      normalization to `-1 dBFS`), beat/downbeat tracking (`Beat This! final0`)
      with tempo-octave folding into `[62, 154]` BPM, then one run of beats a
@@ -793,7 +801,7 @@ Active when `scoreGenerator` is configured in `settings.json` and either
   second model does not download during live playback); a model counts as failed when it
   raises, returns no stem, an empty stem, one at another sample rate, or
   one silent throughout (every 1 s window under -80 dBFS) while the vocal
-  stem has sound. When both fail the run fails with both
+  stem has singing. When both fail the run fails with both
   reasons rather than taking the whole vocal stem, backing singers
   included, as the lead. The score generator
   writes the lyrics file inside its run, so a failed write fails the run;

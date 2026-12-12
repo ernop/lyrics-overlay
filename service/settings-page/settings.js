@@ -1800,7 +1800,7 @@ function buildSongDeck() {
         const bgScore = sc?.background ?? null;
         if (sc?.status === 'running' && sc.message)
             detail = detail ? `${detail} \u00b7 ${sc.message}` : sc.message;
-        else if (sc?.status === 'error' && sc.message)
+        else if ((sc?.status === 'error' || sc?.status === 'skipped') && sc.message)
             detail = detail ? `${detail} \u00b7 Melody: ${sc.message}` : `Melody: ${sc.message}`;
         else if (sc?.failure)
             detail = detail ? `${detail} \u00b7 ${sc.failure}` : sc.failure;
@@ -1891,6 +1891,9 @@ function buildSongDeck() {
             melodyInfo.textContent = sc.stage || 'Extracting\u2026';
         } else if (sc?.status === 'error') {
             melodyInfo.textContent = 'Error';
+        } else if (sc?.status === 'skipped') {
+            // The reason (no singing, too long) is in the song's status note.
+            melodyInfo.textContent = 'Skipped';
         } else {
             melodyInfo.textContent = state.active ? 'Not extracted' : 'Idle';
         }

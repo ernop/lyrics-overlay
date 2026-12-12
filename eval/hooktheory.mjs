@@ -505,6 +505,8 @@ export function exclusionKind(reason) {
         return 'recording length differs from the annotation';
     if (reason.includes('audio download failed'))
         return 'video unavailable';
+    if (reason.endsWith('No singing found in this recording'))
+        return 'no singing';
     if (reason === 'not extracted yet')
         return reason;
     return 'extraction failed';

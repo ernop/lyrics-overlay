@@ -164,10 +164,20 @@ def _yt_dlp_error(stderr: str, code: int) -> str:
     )
 
 
+class NoSingingError(RuntimeError):
+    """The recording has no singing to write down (an instrumental, game
+    music): the run is skipped with this plain reason, not failed, and the
+    service does not try it again on its own."""
+
+    code = "no-singing"
+
+
 def _error_payload(exc: Exception) -> dict:
     payload = {"ok": False, "error": str(exc)}
     if isinstance(exc, VideoUnavailableError):
         payload["code"] = exc.code
+    if isinstance(exc, NoSingingError):
+        payload.update(skip=True, code=exc.code)
     return payload
 
 
@@ -436,14 +446,42 @@ def _resolve_output_file(out_dir: Path, entry: str) -> Path:
     return p if p.is_absolute() else (out_dir / p)
 
 
-def _audio_rms(wav_path: Path) -> float:
+# 1 s windows every 0.5 s: long enough to span a sung syllable's gaps.
+_FRAME_HOP_SECONDS = 0.5
+_FRAME_WINDOW_SECONDS = 1.0
+# Below this a stem is silent (-80 dBFS).
+_SILENCE_RMS = 1e-4
+# Singing, on pass 1's stems: the vocal stem's loudest 5 % of frames within
+# 20 dB of the instrumental's median sounding frame. 60 recordings with
+# singing measured -11.9 dB or louder; three without, whose vocal stems held
+# only bleed, -33 to -69 dB (docs/benchmark.md, "No singing").
+_SINGING_OVER_INSTRUMENTAL = 0.1
+
+
+def _frame_rms(mono, sr: int):
+    """RMS of each 1 s window, every 0.5 s."""
+    import numpy as np
+
+    hop = max(1, int(sr * _FRAME_HOP_SECONDS))
+    win = max(1, int(sr * _FRAME_WINDOW_SECONDS))
+    n = mono.shape[0]
+    frames = max(1, (n + hop - 1) // hop)
+    return np.asarray([np.sqrt(np.mean(mono[i * hop : min(n, i * hop + win)] ** 2)) for i in range(frames)], dtype=np.float32)
+
+
+def _has_singing(vocals_wav: Path, instrumental_wav: Path) -> bool:
     import numpy as np
     import soundfile as sf
 
-    data, _sr = sf.read(str(wav_path), dtype="float32")
-    if data.size == 0:
-        return 0.0
-    return float(np.sqrt(np.mean(np.square(data))))
+    voc, sr = sf.read(str(vocals_wav), dtype="float32", always_2d=True)
+    inst, sr_i = sf.read(str(instrumental_wav), dtype="float32", always_2d=True)
+    if voc.shape[0] == 0 or inst.shape[0] == 0:
+        raise RuntimeError("vocal separation pass 1 wrote an empty stem")
+    loud = float(np.percentile(_frame_rms(voc.mean(axis=1), sr), 95))
+    inst_frames = _frame_rms(inst.mean(axis=1), sr_i)
+    sounding = inst_frames[inst_frames > _SILENCE_RMS]
+    bed = float(np.median(sounding)) if sounding.size else 0.0
+    return loud > _SILENCE_RMS and loud >= _SINGING_OVER_INSTRUMENTAL * bed
 
 
 def _blend_adaptive_lead_vocal(vocals_wav: Path, lead_wav: Path, out_wav: Path) -> Path:
@@ -465,25 +503,18 @@ def _blend_adaptive_lead_vocal(vocals_wav: Path, lead_wav: Path, out_wav: Path) 
     if lead.shape[1] != voc.shape[1]:
         lead = np.repeat(lead[:, :1], voc.shape[1], axis=1)
 
-    # Compute 0.5 s hop / 1.0 s window RMS envelopes to detect sections where
-    # Pass-2 karaoke cancelled a duet or soft passage that Pass-1 still kept.
-    hop = max(1, sr // 2)
-    win = max(1, sr)
-    n_frames = max(1, (n + hop - 1) // hop)
-    voc_mono = np.mean(voc, axis=1)
-    lead_mono = np.mean(lead, axis=1)
-    voc_rms = np.zeros(n_frames, dtype=np.float32)
-    lead_rms = np.zeros(n_frames, dtype=np.float32)
-    for idx in range(n_frames):
-        s = idx * hop
-        e = min(n, s + win)
-        voc_rms[idx] = float(np.sqrt(np.mean(voc_mono[s:e] ** 2)))
-        lead_rms[idx] = float(np.sqrt(np.mean(lead_mono[s:e] ** 2)))
+    # RMS envelopes to detect sections where Pass-2 karaoke cancelled a duet
+    # or soft passage that Pass-1 still kept.
+    hop = max(1, int(sr * _FRAME_HOP_SECONDS))
+    voc_rms = _frame_rms(np.mean(voc, axis=1), sr)
+    lead_rms = _frame_rms(np.mean(lead, axis=1), sr)
+    n_frames = voc_rms.shape[0]
 
-    # A karaoke model that returns silence has failed: blending would hand
-    # back the whole vocal stem as the lead (docs/product.md, "A failed
-    # lead-vocal split fails the run").
-    if np.any(voc_rms > 1e-4) and not np.any(lead_rms > 1e-4):
+    # A karaoke model that returns silence where there is singing (checked
+    # after pass 1) has failed: blending would hand back the whole vocal
+    # stem as the lead (docs/product.md, "A failed lead-vocal split fails
+    # the run").
+    if np.any(voc_rms > _SILENCE_RMS) and not np.any(lead_rms > _SILENCE_RMS):
         raise RuntimeError("lead vocal stem is silent where the vocal stem has sound")
     global_voc_rms = float(np.percentile(voc_rms[voc_rms > 1e-4], 70)) if np.any(voc_rms > 1e-4) else 0.0
     # Weight = 1.0 uses lead (karaoke), 0.0 falls back to Pass-1 vocals when lead collapses.
@@ -608,9 +639,11 @@ def _separate_lead_vocal(
     for stem in (vocals_wav, instrumental_wav):
         if not stem.is_file():
             raise RuntimeError(f"vocal separation pass 1 ({vocal_model}) wrote no {stem.stem.removeprefix('pass1_')} stem")
-    vocals_rms = _audio_rms(vocals_wav)
-    if vocals_rms < 1e-4:
-        return SeparatedStems(vocals_wav, vocals_wav, instrumental_wav, None, [])
+    # Before the karaoke pass: on bleed alone it either returns silence (a
+    # failed split) or a faint lead that peak normalization raises into a
+    # melody of noise.
+    if not _has_singing(vocals_wav, instrumental_wav):
+        raise NoSingingError("No singing found in this recording")
 
     # Pass 2: split lead vocals from backing harmonies on the isolated vocal stem.
     lead_dir = work_dir / "lead"
@@ -2474,7 +2507,7 @@ def main() -> int:
             print(json.dumps(result, ensure_ascii=False), flush=True)
             return 0
         except Exception as exc:
-            print(json.dumps({"ok": False, "error": str(exc)}), flush=True)
+            print(json.dumps(_error_payload(exc)), flush=True)
             return 1
 
     if not args.audio_file and not args.video_id:
