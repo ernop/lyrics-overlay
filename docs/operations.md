@@ -24,6 +24,8 @@ overlay, and the testing lessons behind the rules. What it is for:
   Add-on 1.0 reached the service that way; 1.1 and later use port 8792
   directly.
 - **Automatic lyric timing** (optional): `scripts/install-generator.sh`
+  (needs `uv`, as `scripts/install-score.sh` does; both make the venv only
+  when it is missing, so a re-run fills the existing one)
   creates a gitignored `.venv` in the repo root with `faster-whisper`,
   NVIDIA CUDA runtime libraries (`nvidia-cublas-cu12`, `nvidia-cudnn-cu12`),
   and `sudachipy` + `sudachidict-full`. Configure `lyricsGenerator` in
@@ -60,8 +62,9 @@ overlay, and the testing lessons behind the rules. What it is for:
 - **Japanese furigana** (optional): install `sudachipy` and
   `sudachidict-full` into `.venv` (`uv pip install --python .venv/bin/python sudachipy sudachidict-full`, also installed by `scripts/install-generator.sh`), or into system `python3`. Toggle **Furigana** under Settings -> Lyrics -> Typography.
 - **White-paper Piano Lead Sheet** (optional): `scripts/install-score.sh`
-  creates a separate gitignored `.venv-score` (Python 3.12) with PyTorch,
-  `audio-separator[gpu]`, `beat_this`, `faster-whisper`, NVIDIA CUDA 12
+  creates a separate gitignored `.venv-score` (Python 3.12, `uv venv`) with PyTorch,
+  `audio-separator[gpu]`, `beat_this` (pinned to a commit, so a re-run
+  installs nothing new), `faster-whisper`, NVIDIA CUDA 12
   runtime libraries (`nvidia-cublas-cu12`, `nvidia-cudnn-cu12`), and
   `openvpi/GAME` (`v1.0.3`), and pre-caches `BS-RoFormer`, `Mel-Band RoFormer
   Karaoke`, `Beat This! final0`, and `GAME-1.0-large` under

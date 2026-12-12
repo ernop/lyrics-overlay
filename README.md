@@ -134,6 +134,8 @@ powershell -ExecutionPolicy Bypass -File windows\install.ps1 -InstallAddon
 
 ### Optional extras
 
+- Both optional installers below need [uv](https://docs.astral.sh/uv/),
+  which makes and fills their Python environments.
 - **Local automatic lyric timing & offline Japanese furigana:** run
   `scripts/install-generator.sh` (creates a local `.venv` with `faster-whisper`
   and `sudachipy`), then enable `lyricsGenerator` in `settings.json` or toggle

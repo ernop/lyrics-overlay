@@ -10,7 +10,10 @@
 #   6. lv-chordia chord recognizer (MIT, Music X Lab; its 28 MB of weights
 #      come inside the package)
 #
-# Re-runnable; skips steps already present on disk.
+# Needs uv (https://docs.astral.sh/uv/), which makes and fills the venv.
+# Re-runnable; skips steps already present on disk, and installs nothing
+# that is already there (beat_this is pinned to a commit, so a re-run does
+# not fetch a newer one).
 
 set -euo pipefail
 
@@ -21,20 +24,19 @@ SEP_DIR="$CACHE_ROOT/audio-separator"
 GAME_DIR="$CACHE_ROOT/game/large"
 GAME_REPO="$VENV/GAME"
 
-PYTHON_BIN="${PYTHON_BIN:-python3.12}"
-if ! command -v "$PYTHON_BIN" >/dev/null 2>&1; then
-    PYTHON_BIN="python3"
-fi
+BEAT_THIS_COMMIT="b95c8ab0c58c2d9fcfd40508ae8dffbc05ac4f5c"
 
-echo "[score] Using Python: $($PYTHON_BIN --version)"
+if ! command -v uv >/dev/null 2>&1; then
+    echo "[score] uv is needed to make .venv-score: install it (https://docs.astral.sh/uv/getting-started/installation/) and run this again." >&2
+    exit 1
+fi
 if [[ ! -x "$VENV/bin/python" ]]; then
-    echo "[score] Creating $VENV ..."
-    "$PYTHON_BIN" -m venv "$VENV"
+    echo "[score] Creating $VENV (Python 3.12) ..."
+    uv venv --python 3.12 "$VENV"
 fi
 
-"$VENV/bin/pip" install --upgrade pip wheel setuptools
 echo "[score] Installing PyTorch + audio/MIDI pipeline packages ..."
-"$VENV/bin/pip" install \
+uv pip install --python "$VENV/bin/python" \
     torch torchaudio \
     numpy scipy librosa audioread soundfile \
     "audio-separator[gpu]" \
@@ -42,9 +44,9 @@ echo "[score] Installing PyTorch + audio/MIDI pipeline packages ..."
     sudachipy sudachidict-full pypinyin \
     nvidia-cublas-cu12 nvidia-cudnn-cu12 \
     einops rotary-embedding-torch soxr \
-    transformers lightning omegaconf click tqdm \
+    lightning omegaconf click tqdm \
     lv-chordia==1.1.0 \
-    git+https://github.com/CPJKU/beat_this.git
+    "beat_this @ git+https://github.com/CPJKU/beat_this.git@$BEAT_THIS_COMMIT"
 
 if [[ ! -d "$GAME_REPO/.git" ]]; then
     echo "[score] Cloning openvpi/GAME (v1.0.3) into $GAME_REPO ..."
@@ -64,7 +66,8 @@ if [[ ! -d "$GAME_DIR/GAME-1.0-large" ]]; then
 fi
 
 echo "[score] Pre-caching audio-separator & Beat This! checkpoints ..."
-"$VENV/bin/python" - <<'PY'
+# Downloads only: the GPU stays hidden (GPU work goes through the gate).
+CUDA_VISIBLE_DEVICES="" "$VENV/bin/python" - <<'PY'
 import os
 import pathlib
 from audio_separator.separator import Separator
@@ -87,6 +90,14 @@ print("Cached beat_this final0", flush=True)
 from torchaudio.pipelines import MMS_FA
 MMS_FA.get_model(with_star=True)
 print("Cached MMS_FA forced aligner", flush=True)
+
+# lv-chordia's weights come in the package; check they landed where it looks.
+from lv_chordia.chord_recognition import MODEL_NAMES
+from lv_chordia.mir.common import CACHE_DATA_PATH
+missing = [name for name in MODEL_NAMES if not pathlib.Path(CACHE_DATA_PATH, f"{name}.sdict").is_file()]
+if missing:
+    raise SystemExit(f"lv-chordia weights missing from {CACHE_DATA_PATH}: {missing}")
+print("Found lv-chordia weights", flush=True)
 PY
 
 echo "[score] Done! Configure scoreGenerator in settings.json to point at $VENV/bin/python and $ROOT/service/generate-score.py."

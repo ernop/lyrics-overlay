@@ -14,10 +14,11 @@ fi
 
 missing=()
 command -v python3 >/dev/null || missing+=("python3")
+command -v uv >/dev/null || missing+=("uv")
 command -v yt-dlp >/dev/null || missing+=("yt-dlp")
 command -v ffmpeg >/dev/null || missing+=("ffmpeg")
 if [ "${#missing[@]}" -gt 0 ]; then
-    echo "Missing: ${missing[*]}. Install them first (yt-dlp, ffmpeg, python3)." >&2
+    echo "Missing: ${missing[*]}. Install them first (yt-dlp, ffmpeg, python3, uv: https://docs.astral.sh/uv/)." >&2
     exit 1
 fi
 
@@ -26,14 +27,11 @@ if [ "$cpu_only" = 0 ] && command -v nvidia-smi >/dev/null 2>&1; then
     packages+=("nvidia-cublas-cu12" "nvidia-cudnn-cu12")
 fi
 
-if command -v uv >/dev/null 2>&1; then
+# Re-runnable: an existing .venv is filled, not made again.
+if [ ! -x "$repo/.venv/bin/python" ]; then
     uv venv "$repo/.venv"
-    uv pip install --python "$repo/.venv/bin/python" "${packages[@]}"
-else
-    python3 -m venv "$repo/.venv"
-    "$repo/.venv/bin/pip" install --upgrade pip
-    "$repo/.venv/bin/pip" install "${packages[@]}"
 fi
+uv pip install --python "$repo/.venv/bin/python" "${packages[@]}"
 
 if [ ! -f "$repo/settings.json" ]; then
     cp "$repo/settings.example.json" "$repo/settings.json"
