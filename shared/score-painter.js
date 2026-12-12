@@ -1,7 +1,6 @@
-// Pure Cairo/Pango rough sheet-music renderer shared between the standalone
-// desktop overlay (desktop/lyric-window.js) and standalone verification tools.
-// Draws a crisp 5-line musical staff directly below each lyric line, aligning
-// every note horizontally under its matching word's pixel anchor.
+// Cairo/Pango painter of the lead-sheet page for the desktop score window
+// (desktop/score-window.js) and verification tools: the melody staff, its
+// lyrics, and the harmony practice staff under them.
 
 import Cairo from 'cairo';
 import Pango from 'gi://Pango';

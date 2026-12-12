@@ -647,8 +647,11 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
                 // stops with it; it then stays off so triangle oscillators
                 // below are the song's own voices.
                 const triangles = () => scheduled.filter(r => r.type === 'triangle').length;
+                const bar2ForHarmony = barButton(2);
+                if (!bar2ForHarmony)
+                    return JSON.stringify({...seen, bar2Missing: true});
                 scheduled.length = 0;
-                barButton(2)?.dispatchEvent(new MouseEvent('click', {bubbles: true}));
+                bar2ForHarmony.dispatchEvent(new MouseEvent('click', {bubbles: true}));
                 await until(() => hasHz(523.25));
                 const withHarmony = triangles();
                 scheduled.length = 0;
