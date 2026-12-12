@@ -40,6 +40,16 @@ const MAX_RECORDING_SECONDS = 420;
 export const DURATION_TOLERANCE_SECONDS = 1.0;
 /** A section counts as sung when pass 1 heard singing for at least this share of it. */
 export const SUNG_SECTION_SHARE = 0.5;
+/**
+ * Recordings whose HookTheory alignment does not fit the audio YouTube
+ * serves now, found with eval/hooktheory-alignment.mjs, keyed by one of
+ * their section ids: the length check cannot see a shift under a second,
+ * and every measure of such a recording would score the shift.
+ */
+export const MISALIGNED_SECTIONS = Object.freeze({
+    _NgbnMnpgQA: 'the reference runs 0.33 s late: the singer agrees with it on 27 % of notes at its timing and 94 % 0.36 s earlier,'
+        + ' and the extractor\'s beats sit 0.19 s after its 0.52 s beats throughout',
+});
 /** Sheet Sage searches this many octaves either way for the reference's best shift. */
 const OCTAVE_RADIUS = 16;
 const MAJOR_STEPS = '2,2,1,2,2,2';
@@ -365,7 +375,7 @@ export function melodyBreakdown(ref, estMelody, octaveShift) {
 }
 
 /** Share of [start, end) inside the spans. */
-function coveredShare(spans, start, end) {
+export function coveredShare(spans, start, end) {
     const covered = spans.reduce((sum, span) => sum + Math.max(0, Math.min(end, span.end) - Math.max(start, span.start)), 0);
     return covered / (end - start);
 }
@@ -458,6 +468,9 @@ export function scoreSectionChords(ref, estChords) {
  * (another recognizer's, from chordsFromLabels).
  */
 export function scoreHooktheoryCase(sectionsFile, analysis, chords = null) {
+    const misaligned = sectionsFile.sections.map(section => MISALIGNED_SECTIONS[section.id]).find(Boolean);
+    if (misaligned)
+        return {excluded: {kind: 'annotation timing differs from the recording', reason: misaligned}};
     const gap = Math.abs(Number(analysis.duration) - sectionsFile.duration);
     if (!(gap <= DURATION_TOLERANCE_SECONDS))
         return {excluded: {kind: 'recording length differs from the annotation',

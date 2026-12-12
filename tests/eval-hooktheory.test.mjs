@@ -6,7 +6,7 @@ import test from 'node:test';
 
 import {ExtractorFailure, caseInput, extractAll, keepStemsOption, pruneStems} from '../eval/extract-corpus.mjs';
 import {
-    MAX_SECTIONS_PER_RECORDING, beatClock, chordClass, chordsFromLabels, eligibleSection, extractionFailureKind, melodyBreakdown, parseHarteLabel, poolScores, sampleSections,
+    MAX_SECTIONS_PER_RECORDING, MISALIGNED_SECTIONS, beatClock, chordClass, chordsFromLabels, eligibleSection, extractionFailureKind, melodyBreakdown, parseHarteLabel, poolScores, sampleSections,
     scoreCorpus, scoreHooktheoryCase, scoreSectionChords, scoreSectionMelody, sectionView,
 } from '../eval/hooktheory.mjs';
 import {CHORD_QUALITIES} from '../shared/lead-sheet.js';
@@ -231,6 +231,15 @@ test('the melody breakdown says where each note went, and only sections at least
     assert.deepEqual([sungFor([[10, 11.9]]).sungSections, sungFor([[10, 11.9]]).melodyF1Sung], [0, null]);
     assert.throws(() => scoreHooktheoryCase(sectionsFile, {...analysis({chords: [], notes: []}), singing: undefined}),
         /no singing list \(made by an older extractor; regenerate it\)/u);
+});
+
+test('a recording whose alignment is known not to fit its audio is left out with the evidence', () => {
+    const s = makeSection();
+    const est = analysis({chords: [[at(0), at(8), 0, 'major']], notes: [[at(0), 64]]});
+    const sectionsFile = id => ({duration: 200, sections: [{id, alignment: s.alignment.refined, annotations: s.annotations}]});
+    assert.deepEqual(scoreHooktheoryCase(sectionsFile('_NgbnMnpgQA'), est).excluded,
+        {kind: 'annotation timing differs from the recording', reason: MISALIGNED_SECTIONS._NgbnMnpgQA});
+    assert.equal(scoreHooktheoryCase(sectionsFile('x'), est).excluded, undefined);
 });
 
 test('a corpus case left out by a failed extraction is labelled by its saved code, not its wording', t => {

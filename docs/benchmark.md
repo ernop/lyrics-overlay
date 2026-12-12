@@ -648,8 +648,9 @@ never committed; only aggregate scores go into this file.
 
 ```
 node eval/hooktheory.mjs sample build/eval/hooktheory/Hooktheory.json.gz build/eval/hooktheory/<corpus> --sections 100 --seed N
-node eval/extract-corpus.mjs build/eval/hooktheory/<corpus> --device cuda --keep-stems=mix,instrumental --keep-going
+node eval/extract-corpus.mjs build/eval/hooktheory/<corpus> --device cuda --keep-stems=mix,instrumental,lead --keep-going
 node eval/hooktheory.mjs score build/eval/hooktheory/<corpus> [--json]
+node eval/hooktheory-alignment.mjs build/eval/hooktheory/<corpus>
 ```
 
 - **Sample:** sections of the `TEST` split (Sheet Sage's split, by
@@ -851,8 +852,83 @@ same way, over both channels: averaging them first made a voice in
 opposite phase look silent. On the 11 stored songs' kept stems the
 blend's weights moved by more than 0.05 on at most 1 % of frames.
 
-On HookTheory, ht-050 and ht-057 are now left out as "no singing": 67
-sections from 45 recordings. The chord scores do not change (extractor
-63 % / 59 % / 16 %; lv-chordia 77 % / 74 % / 64 % from the mix, 77 % /
-72 % / 62 % from the instrumental); downbeat F 76 %, plain triads written
-as sevenths 82 %, melody F1 27 % (31 % over 58 sections).
+On HookTheory six instrumentals are left out as "no singing" (four of
+them were scored before the check stopped their runs). The scores with
+today's extractor are in the next section.
+
+### Melody: where the notes go (2026-12-12)
+
+The question: does timing, pitch or note segmentation lose most of the
+melody score, and is the transcriber (GAME) the cause? All 44 extracted
+HookTheory recordings were extracted again with today's extractor
+(lv-chordia chords, the `singing` spans, the lead stem kept; gated
+backfill lane), scored, and checked with `eval/hooktheory-alignment.mjs`.
+That tool reads the singer's pitch from the lead stem with pYIN
+(`eval/sung-pitch.py`, CPU): an opinion independent of both HookTheory and
+GAME.
+
+**One reference does not fit its recording.** In one recording (3
+sections) the singer agrees with the reference on 27 % of notes at its
+timing and on 94 % with it 0.36 s earlier, and the extractor's beats sit
+0.19 s after the reference's 0.52 s beats on every beat: HookTheory's
+alignment runs 0.33 s late against the audio YouTube serves now, which
+the length check (within 1 s) cannot see. It is left out
+(`MISALIGNED_SECTIONS`, "annotation timing differs from the
+recording"); it alone cost 2.3 points of the sung-section melody F1, and
+4 of downbeat F. Every other recording's beats sit within 0.06 s of the
+reference's. Three single sections agree poorly at any shift or
+transposition (26 % to 65 % at best, beats in place): their annotated
+melody is not what is sung there.
+
+Today's scores, 58 sections from 40 of 65 recordings:
+
+| Measure | Result |
+|---------|--------|
+| Chord root / and triad / and seventh right | 78 % / 74 % / 64 % |
+| Plain triads written as sevenths | 3 % |
+| Chords a bar, reference / written | 1.11 / 0.91 |
+| Melody F1, all sections | 32 % |
+| Melody F1, 45 sections at least half sung, onsets within 50 / 100 / 200 ms | 40 % / 46 % / 50 % |
+| Downbeat F / key score | 83 % / 75 % |
+
+The reference notes of those sung sections (2,308, at 100 ms): hit 42 %,
+another pitch at their onset 26 %, held over by an earlier note 25 %
+(half at the same pitch: repeated syllables written as one note),
+unsung 7 %. Of the extractor's 2,023 notes there, 16 % split a reference
+note and 7 % fall in a rest.
+
+- **Timing costs little.** F1 gains 6 points from 50 to 100 ms and 10 to
+  200 ms; matched onsets sit within -33 to +30 ms of the reference's
+  (quartiles), centred on zero. The producer's quantized sheet scores as
+  the raw notes at 50 ms and drops short notes, a few points lower at
+  wider tolerances.
+- **Most wrong pitches are the reference's.** The singer's pitch class
+  is the reference's on 67 % of voiced notes (2,211), best at the
+  reference's own timing (48 % 0.1 s later); the rest are mostly one or
+  two semitones away. HookTheory's melody is a user's simplified
+  transcription, so this caps every transcriber. Where the singer and
+  the reference agree (1,486 notes, the pitch is not in doubt), the
+  extractor's note is right 76 %, starts at the note with another pitch
+  14 % (about half of these 3 to 5 semitones off, a harmony part's
+  intervals), ran on from an earlier note 6 %, starts late 1 % and is
+  missing 3 %. Giving each of GAME's notes pYIN's pitch instead changes
+  29 % of them but adds only 28 hits (F1 +0.6 points at 50 ms, +1.7 at
+  200 ms): GAME's pitch is as good as a separate pitch tracker's on the
+  same stem.
+- **Segmentation is the transcriber's largest loss.** A quarter of the
+  reference notes are held over by an earlier note and 16 % of GAME's
+  notes split one. Cutting GAME's notes where Whisper heard a word start
+  makes it worse (F1 34 % to 38 % at 50 ms for margins of 50 to 150 ms,
+  against 40 %): heard words are timed too loosely to cut on.
+
+Answer: the reference itself (a third of the sung notes not as written,
+and one misaligned recording) and GAME's note segmentation lose most of
+the score; timing and GAME's pitch little. Comparing transcribers is
+therefore worth doing only for segmentation, scored on the held-over and
+split counts. Licences, code / weights: GAME MIT / CC BY-NC-SA 4.0
+(release v1.0.0's notes); SOME, its predecessor, the same; ROSVOT MIT /
+none stated (checkpoint trained only on Mandarin singing, M4Singer);
+VOCANO MIT; basic-pitch Apache-2.0 for both (a general polyphonic model);
+RMVPE (Apache-2.0) and FCPE (MIT) give pitch frames only, so the
+segmentation would be ours. The word aligner MMS_FA's weights are CC
+BY-NC 4.0 too; Beat This! and lv-chordia are MIT, code and weights.
