@@ -285,7 +285,7 @@ export function sectionView(section) {
  * can: they are matched first, and an augmenting path never unmatches a
  * matched note. For each estimated note, the reference note it matched, or -1.
  */
-function maxMatching(ref, est, fits, preferred) {
+export function maxMatching(ref, est, fits, preferred) {
     const owner = new Array(est.length).fill(-1);
     const tryRef = (r, seen, allowed) => {
         for (let e = 0; e < est.length; e++) {

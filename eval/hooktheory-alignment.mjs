@@ -16,7 +16,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {DURATION_TOLERANCE_SECONDS, MISALIGNED_SECTIONS, SUNG_SECTION_SHARE, beatClock, coveredShare, sectionView} from './hooktheory.mjs';
+import {DURATION_TOLERANCE_SECONDS, MISALIGNED_SECTIONS, SUNG_SECTION_SHARE, beatClock, coveredShare, maxMatching, sectionView} from './hooktheory.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 /** Pitch is tracked this far beyond each section, so it can be shifted by up to SHIFT_RANGE. */
@@ -128,56 +128,96 @@ export function beatOffset(rawSections, beats) {
 
 /**
  * Over the reference notes the singer sings as written (same pitch class),
- * what the extractor wrote, onset first: a note of its starting within
- * 100 ms of the reference onset has the pitch class (right) or not
- * (otherPitch). Without one, a note started earlier still sounds at the
- * onset with the same pitch class (merged: two sung notes written as one)
- * or another (ranOn); or a note starts later inside the reference note
- * (late); or nothing (none). Order-free: any note in the list may serve.
+ * what the extractor wrote, onset first. Each extracted note serves one
+ * reference onset (within 100 ms), matched one-to-one: notes with the
+ * pitch class first (right), then any (otherPitch). A reference note left
+ * without one is covered by a note started before its onset, with the
+ * pitch class (merged: two sung notes written as one) or another (ranOn);
+ * else a note starts later inside it (late); else nothing (none).
  */
 export function extractorOnAgreedNotes(sections, tracks, tuningSemitones, notes) {
     const counts = {agreed: 0, right: 0, otherPitch: 0, merged: 0, ranOn: 0, late: 0, none: 0};
+    const samePitch = (note, n) => pitchClassStep(n.midi - note.midi) === 0;
+    const atOnset = (note, n) => Math.abs(n.start - note.start) <= ONSET_SECONDS;
+    const all = () => true;
     sections.forEach((ref, i) => {
-        for (const note of ref.melody) {
+        const agreed = ref.melody.filter(note => {
             const sung = sungPitch(tracks[i], note, tuningSemitones);
-            if (sung === null || pitchClassStep(Math.round(sung) - note.midi) !== 0)
-                continue;
-            counts.agreed++;
-            const samePitch = n => pitchClassStep(n.midi - note.midi) === 0;
-            const own = notes.filter(n => Math.abs(n.start - note.start) <= ONSET_SECONDS);
-            const sounding = notes.filter(n => n.start < note.start - ONSET_SECONDS && n.end > note.start + ONSET_SECONDS / 2);
-            if (own.length)
-                counts[own.some(samePitch) ? 'right' : 'otherPitch']++;
-            else if (sounding.length)
-                counts[sounding.some(samePitch) ? 'merged' : 'ranOn']++;
-            else if (notes.some(n => n.start > note.start + ONSET_SECONDS && n.start < note.end))
+            return sung !== null && pitchClassStep(Math.round(sung) - note.midi) === 0;
+        });
+        counts.agreed += agreed.length;
+        const near = notes.filter(n => agreed.some(note => atOnset(note, n)));
+        const rightOwner = maxMatching(agreed, near, (note, n) => atOnset(note, n) && samePitch(note, n), all);
+        const right = new Set(rightOwner.filter(r => r >= 0));
+        const leftRefs = agreed.filter((note, r) => !right.has(r));
+        const otherOwner = maxMatching(leftRefs, near.filter((n, e) => rightOwner[e] < 0), atOnset, all);
+        const other = new Set(otherOwner.filter(r => r >= 0));
+        counts.right += right.size;
+        counts.otherPitch += other.size;
+        leftRefs.forEach((note, r) => {
+            if (other.has(r))
+                return;
+            const sounding = notes.filter(n => n.start < note.start && n.end > note.start + ONSET_SECONDS / 2);
+            if (sounding.length)
+                counts[sounding.some(n => samePitch(note, n)) ? 'merged' : 'ranOn']++;
+            else if (notes.some(n => n.start >= note.start && n.start < note.end))
                 counts.late++;
             else
                 counts.none++;
-        }
+        });
     });
     return counts;
 }
 
-const sha256 = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
-
-/** pYIN tracks of the stem over the spans, cached by the stem's and the tracker's contents. */
-function trackPitch(caseDir, stem, spans) {
-    const tracker = path.join(repo, 'eval/sung-pitch.py');
-    const cacheFile = path.join(caseDir, 'sung-pitch.json');
-    const key = {stem: sha256(stem), tracker: sha256(tracker), spans};
-    if (fs.existsSync(cacheFile)) {
-        const cached = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
-        if (JSON.stringify(cached.key) === JSON.stringify(key))
-            return cached.tracks;
+/** Totals over the recordings checked, leaving out a recording the scorer leaves out (MISALIGNED_SECTIONS). */
+export function poolAlignment(rows) {
+    const pooled = {agree: 0, voiced: 0, notes: 0, written: {}};
+    for (const row of rows.filter(row => !row.misaligned)) {
+        pooled.agree += row.atOwnTiming.agree;
+        pooled.voiced += row.atOwnTiming.voiced;
+        pooled.notes += row.atOwnTiming.notes;
+        for (const [kind, count] of Object.entries(row.written))
+            pooled.written[kind] = (pooled.written[kind] ?? 0) + count;
     }
-    const tracks = JSON.parse(execFileSync(path.join(repo, '.venv-score/bin/python'),
-        ['-I', tracker, stem, JSON.stringify(spans)], {encoding: 'utf8', maxBuffer: 1 << 27}));
+    return pooled;
+}
+
+const sha256 = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+const TRACKER = path.join(repo, 'eval/sung-pitch.py');
+
+/** What a cached pitch track was made from: the stem's and the tracker's contents, and the spans. */
+export function pitchCacheKey(stem, spans) {
+    return {stem: sha256(stem), tracker: sha256(TRACKER), spans};
+}
+
+/** Throws unless there is one whole track per span, as eval/sung-pitch.py writes them. */
+export function checkTracks(where, tracks, spans) {
+    if (!Array.isArray(tracks) || tracks.length !== spans.length)
+        throw new Error(`${where}: ${Array.isArray(tracks) ? tracks.length : 'no'} pitch tracks for ${spans.length} spans`);
     tracks.forEach((track, i) => {
+        if (!(track?.start === spans[i][0] && Number.isFinite(track.hop) && track.hop > 0 && Array.isArray(track.midi)
+            && track.midi.every(midi => midi === null || Number.isFinite(midi))))
+            throw new Error(`${where}: pitch track ${i} is not a track of span ${JSON.stringify(spans[i])}`);
         const frames = Math.round((spans[i][1] - spans[i][0]) / track.hop);
         if (Math.abs(track.midi.length - frames) > 2)
-            throw new Error(`${caseDir}: pitch track ${i} has ${track.midi.length} frames for a span of ${frames}; is the stem shorter than the recording?`);
+            throw new Error(`${where}: pitch track ${i} has ${track.midi.length} frames for a span of ${frames}; is the stem shorter than the recording?`);
     });
+}
+
+/** pYIN tracks of the stem over the spans, cached by pitchCacheKey; cached or new, checked alike. */
+export function trackPitch(caseDir, stem, spans) {
+    const cacheFile = path.join(caseDir, 'sung-pitch.json');
+    const key = pitchCacheKey(stem, spans);
+    if (fs.existsSync(cacheFile)) {
+        const cached = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+        if (JSON.stringify(cached.key) === JSON.stringify(key)) {
+            checkTracks(`${cacheFile} (delete it to track again)`, cached.tracks, spans);
+            return cached.tracks;
+        }
+    }
+    const tracks = JSON.parse(execFileSync(path.join(repo, '.venv-score/bin/python'),
+        ['-I', TRACKER, stem, JSON.stringify(spans)], {encoding: 'utf8', maxBuffer: 1 << 27}));
+    checkTracks(caseDir, tracks, spans);
     fs.writeFileSync(cacheFile, `${JSON.stringify({key, tracks})}\n`);
     return tracks;
 }
@@ -220,7 +260,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
         console.error('usage: node eval/hooktheory-alignment.mjs <corpus-dir>');
         process.exit(2);
     }
-    const pooled = {agree: 0, voiced: 0, notes: 0, written: {}};
+    const rows = [];
     const signed = seconds => `${seconds >= 0 ? '+' : ''}${seconds.toFixed(2)} s`;
     for (const name of fs.readdirSync(dir).filter(n => fs.existsSync(path.join(dir, n, 'sections.json'))).sort()) {
         const row = checkCase(path.join(dir, name));
@@ -231,14 +271,9 @@ if (import.meta.url === `file://${process.argv[1]}`) {
             + ` (${pct(row.atOwnTiming.coverage)} voiced) at the reference's timing, ${pct(row.best.share)} (${pct(row.best.coverage)} voiced)`
             + ` at ${signed(row.best.shift)}; extractor's beats ${signed(row.beats.median)} from the reference's ${row.beats.beatSeconds.toFixed(2)} s beats`
             + (row.misaligned ? '; left out of the totals (MISALIGNED_SECTIONS)' : ''));
-        if (row.misaligned)
-            continue;
-        pooled.agree += row.atOwnTiming.agree;
-        pooled.voiced += row.atOwnTiming.voiced;
-        pooled.notes += row.atOwnTiming.notes;
-        for (const [kind, count] of Object.entries(row.written))
-            pooled.written[kind] = (pooled.written[kind] ?? 0) + count;
+        rows.push(row);
     }
+    const pooled = poolAlignment(rows);
     const w = pooled.written;
     const of = n => `${n} (${Math.round(100 * n / w.agreed)} %)`;
     console.log(`singer agrees with the reference on ${pooled.agree} of ${pooled.voiced} voiced notes`

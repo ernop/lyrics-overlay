@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 
-import {beatOffset, bestShift, extractorOnAgreedNotes, sungAgreement, sungPitch} from '../eval/hooktheory-alignment.mjs';
+import {
+    beatOffset, bestShift, checkTracks, extractorOnAgreedNotes, pitchCacheKey, poolAlignment, sungAgreement, sungPitch, trackPitch,
+} from '../eval/hooktheory-alignment.mjs';
 
 // A made-up melody: four half-second notes from 10 s.
 const ref = {melody: [[10, 62], [10.5, 64], [11, 66], [11.5, 67]].map(([start, midi]) => ({start, end: start + 0.5, midi}))};
@@ -37,6 +42,19 @@ test('the singer\'s agreement finds a reference running late, and the beats show
     assert.deepEqual([found.share, found.coverage], [1, 1]);
     assert.ok(Math.abs(found.shift + 0.3) <= 0.05, `found ${found.shift} s`);
     assert.ok(Math.abs(bestShift([ref], [track()], 0).shift) <= 0.05);
+    // Five notes 0.6 s apart, sung on time with the third wrong (4 of 5);
+    // two extra notes 0.95 s after the first two, so 0.9 s later only those
+    // two are voiced and both agree (2 of 2). The most notes agreeing wins,
+    // not the highest share of voiced ones.
+    const spaced = {melody: [60, 62, 64, 65, 67].map((midi, k) => ({start: 10 + 0.6 * k, end: 10.3 + 0.6 * k, midi}))};
+    const sung = [...spaced.melody.map((n, k) => ({...n, midi: k === 2 ? 63 : n.midi})),
+        ...spaced.melody.slice(0, 2).map(n => ({start: n.start + 0.95, end: n.start + 1.15, midi: n.midi}))];
+    const spacedTrack = {start: 8.9, hop: HOP, midi: Array.from({length: 600}, (_, k) =>
+        sung.find(n => 8.9 + k * HOP >= n.start && 8.9 + k * HOP < n.end)?.midi ?? null)};
+    assert.deepEqual(sungAgreement([spaced], [spacedTrack], 0, 0.9), {agree: 2, voiced: 2, notes: 5, share: 1, coverage: 0.4});
+    const best = bestShift([spaced], [spacedTrack], 0);
+    assert.ok(Math.abs(best.shift) <= 0.05, `found ${best.shift} s`);
+    assert.deepEqual([best.share, best.coverage], [0.8, 1]);
     // Reference beats every 0.5 s from 10 s; the extractor's 0.2 s after each.
     const section = {alignment: {beats: [0, 4], times: [10, 12]}, annotations: {num_beats: 4}};
     const beats = beatOffset([section], [10.2, 10.7, 11.2, 11.7]);
@@ -62,4 +80,36 @@ test('on notes sung as written, the extractor\'s note is judged by its onset fir
     // An overlapping note starting at the onset serves, wherever it sits in the list.
     const overlapping = [{start: 10, end: 11, midi: 60}, {start: 10.5, end: 10.9, midi: 62}];
     assert.equal(extractorOnAgreedNotes([repeated], [sungTwice], 0, overlapping).right, 1);
+    // Two Ds 80 ms apart, one D written: a note serves one onset, so the second is merged.
+    const rapid = {melody: [{start: 10, end: 10.08, midi: 62}, {start: 10.08, end: 10.5, midi: 62}]};
+    assert.deepEqual(extractorOnAgreedNotes([rapid], [sungTwice], 0, [{start: 10, end: 10.5, midi: 62}]),
+        {agreed: 2, right: 1, otherPitch: 0, merged: 1, ranOn: 0, late: 0, none: 0});
+});
+
+test('pitch tracks are checked alike from the cache and from the tracker', () => {
+    const spans = [[8.9, 13.9]];
+    const whole = {start: 8.9, hop: HOP, midi: Array.from({length: 500}, () => 70)};
+    checkTracks('case', [whole], spans);
+    assert.throws(() => checkTracks('case', [], spans), /0 pitch tracks for 1 spans/);
+    assert.throws(() => checkTracks('case', [{...whole, hop: 0}], spans), /not a track of span/);
+    assert.throws(() => checkTracks('case', [{...whole, midi: whole.midi.slice(0, 300)}], spans), /300 frames for a span of 500/);
+    const caseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'alignment-'));
+    try {
+        const stem = path.join(caseDir, 'made-up-lead.wav');
+        fs.writeFileSync(stem, 'not audio');
+        // A cache made from this stem and tracker, but cut short: refused, not read as unvoiced.
+        const cut = {...whole, midi: whole.midi.slice(0, 300)};
+        fs.writeFileSync(path.join(caseDir, 'sung-pitch.json'), JSON.stringify({key: pitchCacheKey(stem, spans), tracks: [cut]}));
+        assert.throws(() => trackPitch(caseDir, stem, spans), /delete it to track again/);
+        fs.writeFileSync(path.join(caseDir, 'sung-pitch.json'), JSON.stringify({key: pitchCacheKey(stem, spans), tracks: [whole]}));
+        assert.deepEqual(trackPitch(caseDir, stem, spans), [whole]);
+    } finally {
+        fs.rmSync(caseDir, {recursive: true, force: true});
+    }
+});
+
+test('the totals leave out a recording the scorer leaves out', () => {
+    const row = (misaligned, agree) => ({misaligned, atOwnTiming: {agree, voiced: 10, notes: 12}, written: {agreed: agree, right: agree}});
+    assert.deepEqual(poolAlignment([row(false, 7), row(true, 2), row(false, 5)]),
+        {agree: 12, voiced: 20, notes: 24, written: {agreed: 12, right: 12}});
 });
