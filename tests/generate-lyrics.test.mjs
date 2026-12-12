@@ -645,8 +645,8 @@ const lGen = createLyricGenerator({config: lCfg, projectDir: ${JSON.stringify(ro
 const sGen = createScoreGenerator({config: sCfg, projectDir: ${JSON.stringify(root)}, runtimeDir: ${JSON.stringify(tmp)}, ytarchiveUrl: null, log: () => {}});
 
 Promise.all([
-    lGen({videoId: '-Hyphen1234', identity: {title: 'Dash Song', durationSeconds: 12}, plainLyrics: '', force: true}).promise,
-    sGen({videoId: '-Hyphen1234', identity: {title: 'Dash Song', durationSeconds: 12}, plainLyrics: '', force: true}).promise,
+    lGen({videoId: '-Hyphen1234', identity: {title: 'Dash Song', durationSeconds: 12}, plainLyrics: '', overrideDurationCap: true}).promise,
+    sGen({videoId: '-Hyphen1234', identity: {title: 'Dash Song', durationSeconds: 12}, plainLyrics: '', overrideDurationCap: true}).promise,
 ]).then(([lyrics, score]) => {
     print(JSON.stringify({lyrics, score}));
     loop.quit();
@@ -813,13 +813,13 @@ const gatedCfg = validateScoreGeneratorConfig({command: [${JSON.stringify(fakeCm
 const gatedGen = createScoreGenerator({config: gatedCfg, projectDir: ${JSON.stringify(root)}, runtimeDir: ${JSON.stringify(tmp)}, ytarchiveUrl: null, log: () => {}});
 const ident = {artist: 'Acoustic Duo', title: 'Quiet Guitar Piece', durationSeconds: 10};
 Promise.all([
-    lGen({videoId: 'v1', identity: ident, plainLyrics: '', force: true}).promise,
-    sGen({videoId: 'v1', identity: ident, plainLyrics: '', force: true}).promise,
+    lGen({videoId: 'v1', identity: ident, plainLyrics: '', overrideDurationCap: true}).promise,
+    sGen({videoId: 'v1', identity: ident, plainLyrics: '', overrideDurationCap: true}).promise,
     lGen({videoId: 'v2', identity: ident, plainLyrics: 'Real line one\\nReal line two', force: true}).promise,
-    sGen({videoId: 'v2', identity: ident, plainLyrics: 'Real line one', lyricLines: [{time: 1.5, text: 'Real line one'}], leadVocalPath: '/kept/v2.flac', force: true}).promise,
+    sGen({videoId: 'v2', identity: ident, plainLyrics: 'Real line one', lyricLines: [{time: 1.5, text: 'Real line one'}], leadVocalPath: '/kept/v2.flac', overrideDurationCap: true}).promise,
     retimer({videoId: 'v2', leadVocalPath: '/kept/v2.flac', lyricLines: [{time: 1.5, text: 'Real line one'}], heardWords: [{start: 1.4, end: 2.1, word: 'Real'}], language: 'en'}).promise,
-    gatedGen({videoId: 'v5', identity: ident, force: true}).promise,
-    gatedGen({videoId: 'v6', identity: ident, force: true, backfill: true}).promise,
+    gatedGen({videoId: 'v5', identity: ident, overrideDurationCap: true}).promise,
+    gatedGen({videoId: 'v6', identity: ident, overrideDurationCap: true, backfill: true}).promise,
 ]).then(results => {
     print(JSON.stringify(results));
     loop.quit();
@@ -873,8 +873,8 @@ const ident = {artist: 'Acoustic Duo', title: 'Quiet Guitar Piece', durationSeco
 const exitGen = createScoreGenerator({config: validateScoreGeneratorConfig({command: [${JSON.stringify(exitThree)}]}, 's.json'), projectDir: ${JSON.stringify(root)}, runtimeDir: ${JSON.stringify(tmp)}, ytarchiveUrl: null, log: () => {}});
 const blockedGen = createScoreGenerator({config: validateScoreGeneratorConfig({command: [${JSON.stringify(fakeCmd)}]}, 's.json'), projectDir: ${JSON.stringify(root)}, runtimeDir: ${JSON.stringify(path.join(blocked, 'sub'))}, ytarchiveUrl: null, log: () => {}});
 Promise.all([
-    exitGen({videoId: 'v3', identity: ident, force: true}).promise,
-    blockedGen({videoId: 'v4', identity: ident, plainLyrics: 'Real line one', force: true}).promise,
+    exitGen({videoId: 'v3', identity: ident, overrideDurationCap: true}).promise,
+    blockedGen({videoId: 'v4', identity: ident, plainLyrics: 'Real line one', overrideDurationCap: true}).promise,
 ]).then(results => {
     print(JSON.stringify(results));
     loop.quit();
@@ -898,8 +898,9 @@ test('the extractor\'s reason code survives the service\'s adapter, and the YouT
         const standIn = path.join(tmp, 'stand-in.py');
         fs.writeFileSync(standIn, `#!/usr/bin/env python3
 import json, sys
-if "--search-youtube" in sys.argv:
-    print(json.dumps({"ok": True, "results": [{"videoId": "topicaudio1", "title": "Song", "channel": "Singer - Topic", "duration": 201.0}], "query": sys.argv[-1]}))
+searched = [a for a in sys.argv if a.startswith("--search-youtube=")]
+if searched:
+    print(json.dumps({"ok": True, "results": [{"videoId": "topicaudio1", "title": "Song", "channel": "Singer - Topic", "duration": 201.0}], "query": searched[0].split("=", 1)[1]}))
     sys.exit(0)
 print(json.dumps({"ok": False, "skip": True, "code": "no-singing", "error": "No singing found in this recording"}))
 sys.exit(1)
@@ -913,8 +914,8 @@ const cfg = validateScoreGeneratorConfig({command: [${JSON.stringify(standIn)}]}
 const gen = createScoreGenerator({config: cfg, projectDir: ${JSON.stringify(root)}, runtimeDir: ${JSON.stringify(tmp)}, ytarchiveUrl: null, log: () => {}});
 const search = createYoutubeSearch({config: cfg, projectDir: ${JSON.stringify(root)}, log: () => {}});
 Promise.all([
-    gen({videoId: 'v5', identity: {artist: 'A', title: 'B', durationSeconds: 10}, force: true}).promise,
-    search('Singer Song'),
+    gen({videoId: 'v5', identity: {artist: 'A', title: 'B', durationSeconds: 10}, overrideDurationCap: true}).promise,
+    search('--device=cpu Song').promise,
 ]).then(results => {
     print(JSON.stringify(results));
     loop.quit();
@@ -925,7 +926,7 @@ loop.run();
         const [skipped, searched] = JSON.parse(stdout);
         assert.deepEqual(skipped, {ok: false, skip: true, busy: false, error: 'No singing found in this recording', code: 'no-singing'});
         assert.equal(searched.ok, true);
-        assert.equal(searched.query, 'Singer Song');
+        assert.equal(searched.query, '--device=cpu Song', 'a query shaped like an option stays the query');
         assert.deepEqual(searched.results.map(r => r.videoId), ['topicaudio1']);
     } finally {
         fs.rmSync(tmp, {recursive: true, force: true});
@@ -957,7 +958,7 @@ import {createScoreGenerator, validateScoreGeneratorConfig} from ${JSON.stringif
 const loop = new GLib.MainLoop(null, false);
 const cfg = validateScoreGeneratorConfig({command: [${JSON.stringify(slowStop)}]}, 's.json');
 const gen = createScoreGenerator({config: cfg, projectDir: ${JSON.stringify(root)}, runtimeDir: ${JSON.stringify(tmp)}, ytarchiveUrl: null, log: () => {}});
-const run = gen({videoId: 'v1', identity: {artist: 'A', title: 'B', durationSeconds: 10}, force: true});
+const run = gen({videoId: 'v1', identity: {artist: 'A', title: 'B', durationSeconds: 10}, overrideDurationCap: true});
 GLib.timeout_add(GLib.PRIORITY_DEFAULT, 50, () => {
     if (!GLib.file_test(${JSON.stringify(started)}, GLib.FileTest.EXISTS))
         return GLib.SOURCE_CONTINUE;
@@ -990,7 +991,7 @@ const loop = new GLib.MainLoop(null, false);
 const cfg = validateScoreGeneratorConfig({command: [${JSON.stringify(standIn)}]}, 's.json');
 const gen = createScoreGenerator({config: cfg, projectDir: ${JSON.stringify(root)}, runtimeDir: ${JSON.stringify(tmp)}, ytarchiveUrl: null, log: () => {}});
 const started = GLib.get_monotonic_time();
-const run = gen({videoId: 'v1', identity: {artist: 'A', title: 'B', durationSeconds: 10}, force: true});
+const run = gen({videoId: 'v1', identity: {artist: 'A', title: 'B', durationSeconds: 10}, overrideDurationCap: true});
 const cancelOn = ${JSON.stringify(cancelOnFile)};
 if (cancelOn) {
     GLib.timeout_add(GLib.PRIORITY_DEFAULT, 50, () => {

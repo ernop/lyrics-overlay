@@ -55,7 +55,7 @@ const SAMPLE_SCORE = {
     ],
 };
 
-function makeHarness({generateScore, retimeWords, scoreEnabled = false, onSearch = null, lrclib = null, searchYoutube, budgetWindows} = {}) {
+function makeHarness({generateScore, retimeWords, scoreEnabled = false, onSearch = null, lrclib = null, searchYoutube, budgetWindows, maxScoreDurationSeconds} = {}) {
     let now = 1_700_000_000_000;
     // vocals: the kept lead-vocal files present, as `${videoId}.${run}`
     // failSaves: how many coming saveScore calls fail
@@ -127,6 +127,7 @@ function makeHarness({generateScore, retimeWords, scoreEnabled = false, onSearch
         scoreEnabled,
         searchYoutube,
         budgetWindows,
+        maxScoreDurationSeconds,
     });
     const flush = () => new Promise(resolve => setImmediate(resolve));
     const report = (mediaTime, playing = true, videoId = 'grace001') => core.report(1, {
@@ -406,7 +407,7 @@ test('stored songs are re-extracted in the backfill lane, one at a time, and ste
 
     assert.equal(h.core.command({op: 'reextractStored', videoId: 'nostored01'}).error, 'No stored sheet for this song');
     assert.deepEqual(h.core.command({op: 'reextractStored', videoId: 'grace001'}), {ok: true});
-    assert.deepEqual([calls[1].args.videoId, calls[1].args.backfill, calls[1].args.force], ['grace001', true, true]);
+    assert.deepEqual([calls[1].args.videoId, calls[1].args.backfill, calls[1].args.overrideDurationCap], ['grace001', true, true]);
     assert.equal(h.core.command({op: 'reextractStored', videoId: 'grace001'}).busy, true, 'one at a time');
     const listed = h.core.storedScores();
     assert.equal(listed.extracting, 'grace001');
@@ -1238,13 +1239,19 @@ const UPLOADS = [
     {videoId: 'topicaudio1', title: 'Amazing Grace', channel: 'Singer - Topic', duration: 201},
 ];
 
+// answers: each search's answer, or a function of the search returning its promise
 function youtube(answers) {
     const queries = [];
-    const search = async query => {
+    const cancelled = [];
+    const search = query => {
         queries.push(query);
-        return answers.shift();
+        const next = answers.shift();
+        return {
+            promise: typeof next === 'function' ? next() : Promise.resolve(next),
+            cancel: () => cancelled.push(query),
+        };
     };
-    return {queries, search};
+    return {queries, cancelled, search};
 }
 
 test('a song by name finds LRCLIB\'s song and the upload of its length, Topic first, from the caches the second time', async () => {
@@ -1347,7 +1354,7 @@ test('making a sheet by name extracts the chosen upload with LRCLIB\'s lyrics, o
     assert.equal(made.recording.videoId, 'fanupload01');
     assert.equal(extractions.length, 1);
     assert.equal(extractions[0].videoId, 'fanupload01');
-    assert.equal(extractions[0].force, true);
+    assert.equal(extractions[0].overrideDurationCap, false, 'the duration cap holds for a song by name');
     assert.deepEqual(extractions[0].lyricLines.map(line => line.time), [10, 16]);
     const record = h.saved.videos.get('fanupload01');
     assert.equal(record.identity.source, 'song-name');
@@ -1362,4 +1369,113 @@ test('making a sheet by name extracts the chosen upload with LRCLIB\'s lyrics, o
     await h.flush();
     assert.equal(h.saved.scores.get('fanupload01').status, 'ready');
     assert.equal(yt.queries.length, 1, 'the second step reads the first step\'s searches from the caches');
+});
+
+test('a song by name keeps the duration cap and does not extract a ready sheet or a song without singing again', async () => {
+    const extractions = [];
+    const harness = (answers, options = {}) => makeHarness({
+        searchYoutube: youtube(answers).search,
+        generateScore: request => {
+            extractions.push(request);
+            return {promise: new Promise(() => {}), cancel: () => {}};
+        },
+        ...options,
+    });
+    const short = harness([{ok: true, results: UPLOADS}], {maxScoreDurationSeconds: 180});
+    assert.deepEqual(await short.core.makeSheetByName({artist: 'Singer', title: 'Amazing Grace', videoId: 'fanupload01'}), {
+        ok: false, status: 422, code: 'too_long',
+        error: 'That upload is 3:20; sheets are made for songs up to 3:00 (scoreGenerator.maxDurationSeconds in settings.json)',
+    });
+
+    const ready = harness([{ok: true, results: UPLOADS}]);
+    ready.saved.scores.set('fanupload01', {...structuredClone(SAMPLE_SCORE), version: 2, videoId: 'fanupload01', status: 'ready', at: 1});
+    const answer = await ready.core.makeSheetByName({artist: 'Singer', title: 'Amazing Grace', videoId: 'fanupload01'});
+    assert.deepEqual([answer.ok, answer.ready, answer.videoId], [true, true, 'fanupload01']);
+
+    const silent = harness([{ok: true, results: UPLOADS}]);
+    silent.saved.scores.set('fanupload01', {version: 2, videoId: 'fanupload01', status: 'skipped', at: 1, code: 'no-singing', error: 'No singing found in this recording'});
+    assert.deepEqual(await silent.core.makeSheetByName({artist: 'Singer', title: 'Amazing Grace', videoId: 'fanupload01'}),
+        {ok: false, status: 422, code: 'no_singing', error: 'No singing found in this recording'});
+    assert.equal(extractions.length, 0);
+
+    const manual = harness([], {maxScoreDurationSeconds: 180});
+    manual.report(10.5, true);
+    await manual.flush();
+    manual.core.command({op: 'generateScore'});
+    assert.equal(extractions.at(-1).overrideDurationCap, true, 'a sheet asked for while the song plays may be any length');
+});
+
+test('a song by name fills in lyrics for a video it knew without any, and keeps lyrics chosen before', async () => {
+    const makeWith = record => {
+        const h = makeHarness({
+            searchYoutube: youtube([{ok: true, results: UPLOADS}]).search,
+            generateScore: () => ({promise: new Promise(() => {}), cancel: () => {}}),
+        });
+        h.saved.videos.set('fanupload01', record);
+        return h;
+    };
+    const identity = {videoTitle: 'Amazing Grace', channel: 'Fan Uploads', durationSeconds: 200, musical: true,
+        title: 'Amazing Grace', artist: 'Fan', album: '', year: '', source: 'metadata', reliable: false};
+    const bare = makeWith({videoId: 'fanupload01', identity, candidates: [], chosenId: null, offsetSeconds: 0,
+        lookup: {status: 'none', at: 1, queries: [], version: 1, duration: 200}});
+    assert.equal((await bare.core.makeSheetByName({artist: 'Singer', title: 'Amazing Grace', videoId: 'fanupload01'})).ok, true);
+    const filled = bare.saved.videos.get('fanupload01');
+    assert.equal(filled.identity.artist, 'Fan', 'the identity it had stays');
+    assert.equal(filled.lookup.status, 'timed');
+    assert.equal(filled.candidates[0].id, 1);
+
+    const typed = {id: 'custom-1', custom: true, timed: false, plainLyrics: 'Words the owner typed', syncedLyrics: null,
+        trackName: 'Amazing Grace', artistName: 'Fan', albumName: '', duration: 200, score: 0, matches: {}};
+    const chosen = makeWith({videoId: 'fanupload01', identity, candidates: [typed], chosenId: 'custom-1', offsetSeconds: 0,
+        lookup: {status: 'none', at: 1, queries: [], version: 1, duration: 200}});
+    assert.equal((await chosen.core.makeSheetByName({artist: 'Singer', title: 'Amazing Grace', videoId: 'fanupload01'})).ok, true);
+    const kept = chosen.saved.videos.get('fanupload01');
+    assert.deepEqual([kept.chosenId, kept.candidates.map(c => c.id)], ['custom-1', ['custom-1']], 'the owner\'s lyrics stay');
+});
+
+test('a song by name refuses a title with no words, and every failed YouTube search pauses searching', async () => {
+    const h = makeHarness({searchYoutube: youtube([]).search});
+    for (const title of ['\'\'', '[Official]']) {
+        assert.deepEqual(await h.core.findSongByName({artist: 'Singer', title}),
+            {ok: false, status: 400, code: 'bad_request', error: 'Name the song in words: the title and artist given have none to search for'});
+    }
+
+    const failures = [
+        () => Promise.reject(new Error('the extractor could not be started')),
+        {ok: true, results: [{...UPLOADS[0], channel: null}]},
+    ];
+    for (const failure of failures) {
+        const yt = youtube([failure]);
+        const failing = makeHarness({searchYoutube: yt.search});
+        const failed = await failing.core.findSongByName({artist: 'Singer', title: 'Amazing Grace'});
+        assert.deepEqual([failed.status, failed.code], [502, 'youtube_failed']);
+        assert.match(failed.error, /could not be started|lacks a video id, title, channel or length/u);
+        const paused = await failing.core.findSongByName({artist: 'Singer', title: 'Amazing Grace'});
+        assert.deepEqual([paused.status, paused.code], [503, 'youtube_wait']);
+        assert.match(paused.error, /try again in 600 s/u);
+    }
+});
+
+test('shutdown stops a running YouTube search and waits for it; the request it served starts nothing', async () => {
+    let settle;
+    const yt = youtube([() => new Promise(resolve => { settle = resolve; })]);
+    const extractions = [];
+    const h = makeHarness({
+        searchYoutube: yt.search,
+        generateScore: request => {
+            extractions.push(request);
+            return {promise: new Promise(() => {}), cancel: () => {}};
+        },
+    });
+    const asked = h.core.makeSheetByName({artist: 'Singer', title: 'Amazing Grace', videoId: 'fanupload01'});
+    await h.flush();
+    let stopped = false;
+    const stopping = h.core.shutdown().then(() => { stopped = true; });
+    assert.deepEqual(yt.cancelled, ['Singer Amazing Grace']);
+    await h.flush();
+    assert.equal(stopped, false, 'shutdown waits for the search to exit');
+    settle({ok: false, error: 'cancelled'});
+    await stopping;
+    assert.deepEqual(await asked, {ok: false, status: 503, code: 'stopping', error: 'The service is stopping; try again once it has started again'});
+    assert.equal(extractions.length, 0);
 });

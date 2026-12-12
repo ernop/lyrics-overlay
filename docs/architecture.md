@@ -829,29 +829,46 @@ Active when `scoreGenerator` is configured in `settings.json` and either
      search through `_searchLrclib`, the cache and request budget the
      playback lookup uses) and takes `chooseAutomatic`'s record. It then
      searches YouTube signed out for "artist title" (`generate-score.py
-     --search-youtube`: yt-dlp's flat search, ten uploads, no cookies,
-     live streams left out; answers cached seven days in the search
-     cache under a `youtube:` key, at most one search every 10 s, none
-     for 10 min after a failed one). `service/song-by-name.js` ranks the
+     --search-youtube=<query>`, one argument so a query shaped like an
+     option stays the query: yt-dlp's flat search, ten uploads, no
+     cookies, a result without an id, title, channel and length (a live
+     stream, a channel) left out; answers cached seven days in the
+     search cache under a `youtube:` key, at most one search every 10 s,
+     none for 10 min after a failed one). Every way a search fails (the
+     extractor's answer, a run that cannot start, results that break the
+     contract) is logged, starts the pause and answers 502
+     `youtube_failed`. Shutdown cancels a running search and waits for
+     it to exit. `service/song-by-name.js` ranks the
      uploads: within 3 s of LRCLIB's length fits; among those an
      "Artist - Topic" channel first, then the closest length, then
      YouTube's order. Answer: `{ok: true, song: {artist, title, album,
      duration, lyrics: "timed"|"plain", lrclibId}, picked, candidates:
      [{videoId, title, channel, duration, offBy, fits, topic}]}`.
-     Refusals: 400 `bad_request`, 404 `song_not_found`, 422
+     Refusals: 400 `bad_request` (also a title with no words to search
+     for, such as `[Official]`), 404 `song_not_found`, 422
      `instrumental` / `no_length` / `no_recording_of_that_length` (with
      `song` and `candidates`), 502 `lrclib_failed` / `youtube_failed`,
      503 `lrclib_wait` / `youtube_wait` (with `retryAt`) /
-     `not_configured`.
+     `not_configured` / `stopping` (the service is shutting down).
   2. `POST /api/song-by-name/sheet {artist, title, videoId}` runs the
      first step again from the caches and takes only a fitting candidate
-     (422 `not_a_match`). A video the service has no record of gets one as
-     if it had been played: identity `source: "song-name"` with the
-     upload's length, LRCLIB's records ranked against that length as
-     candidates. It then starts the usual extraction (`force`, the
-     interactive GPU lane), or answers 409 `busy` while another runs or
-     the song playing needs its melody. Progress is in
-     `GET /api/stored-scores`, the sheet at `GET /api/lead-sheet`.
+     (422 `not_a_match`). A song whose sheet is ready is answered
+     `{ok: true, ready: true}` and not extracted again; one skipped for
+     having no singing is refused (422 `no_singing`), and an upload
+     longer than `scoreGenerator.maxDurationSeconds` too (422
+     `too_long`): the cap holds as for a song played. A video the
+     service has no record of gets one as if it had been played:
+     identity `source: "song-name"` with the upload's length. A video
+     without reference lyrics takes LRCLIB's records ranked against
+     that length as candidates (lyrics the owner chose, typed or had
+     generated stay among them); one with lyrics keeps them, and a
+     known video keeps its identity. It then starts the usual
+     extraction (`force`: not cancelled by what plays; not
+     `overrideDurationCap`, which only a sheet asked for while the song
+     plays and stored-song re-extraction carry; the interactive GPU
+     lane), or answers 409 `busy` while another runs or the song
+     playing needs its melody. Progress is in `GET /api/stored-scores`,
+     the sheet at `GET /api/lead-sheet`.
   The settings-page box for it waits on the owner's yes; voice-wei, on
   another origin, cannot call these until a cross-origin rule is chosen.
 - **Decoupled D-Bus signal, vocal-fused lyrics, floating window & in-sheet

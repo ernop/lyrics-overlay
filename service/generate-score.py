@@ -178,8 +178,9 @@ _SEARCH_RESULTS = 10
 
 def _search_youtube(query: str, env: dict[str, str]) -> list[dict]:
     """A signed-out YouTube search (no cookies, whatever --cookies-from-browser
-    says): each upload's id, title, channel and length. Live streams, which
-    have no length, are left out."""
+    says): each upload's id, title, channel and length. A result without
+    all four (a live stream has no length; a channel or playlist is not an
+    upload) is left out: it cannot be matched to the song."""
     yt_dlp = shutil.which("yt-dlp", path=env["PATH"])
     if not yt_dlp:
         raise RuntimeError("yt-dlp is not installed")
@@ -187,11 +188,16 @@ def _search_youtube(query: str, env: dict[str, str]) -> list[dict]:
     proc = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=60)
     if proc.returncode != 0:
         raise RuntimeError(_yt_dlp_error(proc.stderr, proc.returncode)[:200])
+    entries = json.loads(proc.stdout).get("entries")
+    if not isinstance(entries, list):
+        raise RuntimeError("yt-dlp's search answer has no list of results")
     results = []
-    for entry in json.loads(proc.stdout)["entries"]:
-        if entry.get("duration") is None:
+    for entry in entries:
+        video_id, title, channel, duration = (entry.get(k) for k in ("id", "title", "channel", "duration"))
+        if not (isinstance(video_id, str) and isinstance(title, str) and isinstance(channel, str)
+                and isinstance(duration, (int, float)) and duration > 0):
             continue
-        results.append({"videoId": entry["id"], "title": entry["title"], "channel": entry["channel"], "duration": float(entry["duration"])})
+        results.append({"videoId": video_id, "title": title, "channel": channel, "duration": float(duration)})
     return results
 
 

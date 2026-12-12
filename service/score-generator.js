@@ -432,14 +432,14 @@ export function createScoreGenerator({config, projectDir, runtimeDir = null, yta
     let runSeq = 0;
     const lyricsDir = runtimeDir || GLib.build_filenamev([GLib.get_user_runtime_dir(), 'lyrics-overlay']);
 
-    return ({videoId, identity = null, plainLyrics = '', lyricLines = [], leadVocalPath = '', force = false, freshAudio = false, quality = 'standard', backfill = false, onStage}) => {
+    return ({videoId, identity = null, plainLyrics = '', lyricLines = [], leadVocalPath = '', overrideDurationCap = false, freshAudio = false, quality = 'standard', backfill = false, onStage}) => {
         const argv = extractorArgv(config, projectDir);
         argv.push(
             `--video-id=${videoId}`,
             '--device', config.device,
             '--whisper-model', config.whisperModel,
             '--quality', quality === 'high' ? 'high' : 'standard',
-            '--max-duration', String(force ? 0 : config.maxDurationSeconds),
+            '--max-duration', String(overrideDurationCap ? 0 : config.maxDurationSeconds),
         );
         if (leadVocalPath)
             argv.push('--keep-lead-vocal', leadVocalPath);
@@ -479,8 +479,9 @@ export function createScoreGenerator({config, projectDir, runtimeDir = null, yta
 
 /**
  * Searches YouTube signed out through the extractor, for a song by name
- * (docs/architecture.md, "Song by name"). Resolves to the extractor's
- * answer: `{ok: true, results}` or `{ok: false, error}`.
+ * (docs/architecture.md, "Song by name"). Returns `{promise, cancel}`; the
+ * promise resolves to the extractor's answer, `{ok: true, results}` or
+ * `{ok: false, error}`.
  * @param {{config: ReturnType<typeof validateScoreGeneratorConfig>, projectDir: string,
  *          log: (message: string) => void}} options
  */
@@ -488,7 +489,8 @@ export function createYoutubeSearch({config, projectDir, log}) {
     if (!config)
         return null;
     return query => runExtractor({
-        argv: [...extractorArgv(config, projectDir), '--search-youtube', query],
+        // One argument, so a query that looks like an option stays the query.
+        argv: [...extractorArgv(config, projectDir), `--search-youtube=${query}`],
         input: null,
         inputArg: '',
         inputDir: '',
@@ -498,7 +500,7 @@ export function createYoutubeSearch({config, projectDir, log}) {
         what: 'YouTube search',
         log,
         onStage: () => {},
-    }).promise;
+    });
 }
 
 /**

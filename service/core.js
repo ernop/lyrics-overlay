@@ -68,6 +68,7 @@ export const MAX_STORED_CANDIDATES = 20;
 export const YOUTUBE_SEARCH_GAP_MS = 10_000;
 export const YOUTUBE_PAUSE_MS = 10 * 60 * 1000;
 const MAX_SONG_NAME = 200;
+const STOPPING = Object.freeze({ok: false, status: 503, code: 'stopping', error: 'The service is stopping; try again once it has started again'});
 
 const LRC_META_TAG = /^\s*\[(ar|ti|al|length|by|re|ve|offset):([^\]]*)\]\s*$/iu;
 const KANJI_RE = /[\u4e00-\u9fff\u3400-\u4dbf\u3005]/u;
@@ -163,6 +164,16 @@ function exactDurationFor(session, identity) {
     if (mediaDur > 0 && Math.abs(mediaDur - metaDur) <= 2)
         return mediaDur;
     return metaDur;
+}
+
+/**
+ * A lookup's new candidates, with the lyrics the owner chose, typed or
+ * had generated kept after them.
+ */
+function withPinnedCandidates(kept, record) {
+    const pinned = (record.candidates ?? []).filter(candidate =>
+        (candidate.id === record.chosenId || candidate.generated || candidate.custom) && !kept.some(k => k.id === candidate.id));
+    return [...kept, ...pinned];
 }
 
 function storedCandidate(entry) {
@@ -530,6 +541,8 @@ export class LyricsCore {
         this._pendingRefreshAll = null; // {videoId, identity, quality} queued after fresh LRCLIB check
         this._waitingUntil = 0;
         this._youtubeSearching = false;
+        // The running YouTube search's {promise, cancel}, for shutdown.
+        this._youtubeSearch = null;
         this._youtubeNextAt = 0; // no YouTube search before this (the gap, or the pause after a failure)
         this._timers = {line: null, activity: null, budget: null};
         this._lastState = '';
@@ -554,6 +567,10 @@ export class LyricsCore {
         this._stopping = true;
         const running = [this._scoring, this._scoreCancelling, this._retiming, ...this._retimeCancelling]
             .filter(job => job?.handle?.promise).map(job => job.handle.promise);
+        if (this._youtubeSearch) {
+            running.push(this._youtubeSearch.promise);
+            this._youtubeSearch.cancel();
+        }
         this._cancelGeneration('service stopping');
         this._cancelScore('service stopping');
         this._cancelRetime('service stopping');
@@ -881,7 +898,7 @@ export class LyricsCore {
                 this._cancelScore('replaced by user request');
             record.userRequested = true;
             this._deps.store.saveVideo(record);
-            this._startScore(session.videoId, session.identity, {force: true, quality, freshAudio});
+            this._startScore(session.videoId, session.identity, {force: true, overrideDurationCap: true, quality, freshAudio});
             this._refresh();
             return {ok: true};
         }
@@ -1497,6 +1514,7 @@ export class LyricsCore {
             this._cancelScore('replaced by full refresh');
         this._startScore(pending.videoId, pending.identity, {
             force: true,
+            overrideDurationCap: true,
             quality: pending.quality,
             freshAudio: true,
             activateLyrics: true,
@@ -1595,13 +1613,8 @@ export class LyricsCore {
                 if (pinned || kept.length < MAX_STORED_CANDIDATES)
                     kept.push(existing);
             }
-        } else {
-            for (const extra of record.candidates.filter(candidate => candidate.id === record.chosenId || candidate.generated || candidate.custom)) {
-                if (!kept.some(candidate => candidate.id === extra.id))
-                    kept.push(extra);
-            }
         }
-        record.candidates = kept;
+        record.candidates = isCustom ? kept : withPinnedCandidates(kept, record);
         const rankedAll = kept.map(candidate => ({record: candidate, score: candidate.score, matches: candidate.matches, timed: candidate.timed}));
         const autoId = chooseAutomatic(isCustom ? rankedAll : ranked, []);
         const auto = kept.find(candidate => candidate.id === autoId);
@@ -1961,7 +1974,9 @@ export class LyricsCore {
             this._scoreAfterCancel = {videoId, identity, options};
             return;
         }
-        const {force, quality = 'standard', freshAudio = false, activateLyrics = false, backfill = false} = options;
+        // force: the run goes on whatever plays; overrideDurationCap: the
+        // owner asked for this song, so its length is not held against it.
+        const {force, overrideDurationCap = false, quality = 'standard', freshAudio = false, activateLyrics = false, backfill = false} = options;
         const startedAt = this._deps.clock.now();
         const record = this._video(videoId);
         const refPlain = referencePlainLyrics(this._referenceLyricsFor(record));
@@ -2009,7 +2024,7 @@ export class LyricsCore {
                 plainLyrics: refPlain,
                 lyricLines: alignedLines,
                 leadVocalPath: this._deps.store.leadVocalPath(videoId, job.vocalRun),
-                force: Boolean(force),
+                overrideDurationCap: Boolean(overrideDurationCap),
                 freshAudio: Boolean(freshAudio),
                 quality: job.quality,
                 backfill: job.backfill,
@@ -2188,7 +2203,7 @@ export class LyricsCore {
         const session = this._activeSession();
         if (session && session.videoId !== videoId && this._scoreWanted(session, this._video(session.videoId), this._deps.clock.now()))
             return {ok: false, busy: true, error: 'The song playing needs its melody first.'};
-        this._startScore(videoId, identity, {force: true, quality: score.quality === 'high' ? 'high' : 'standard', backfill: true});
+        this._startScore(videoId, identity, {force: true, overrideDurationCap: true, quality: score.quality === 'high' ? 'high' : 'standard', backfill: true});
         this._refresh();
         return {ok: true};
     }
@@ -2212,8 +2227,10 @@ export class LyricsCore {
     /**
      * The second step: extracts the sheet of the upload chosen from the
      * first step's fitting candidates, as if it had been played; the sheet
-     * is then at `GET /api/lead-sheet?videoId=`. A video this service knew
-     * before keeps its own lyrics.
+     * is then at `GET /api/lead-sheet?videoId=`. A song whose sheet is
+     * ready is not extracted again (`ready: true`), and the duration cap
+     * holds as for a song played. A video this service knew before keeps
+     * its identity and lyrics; one without reference lyrics takes LRCLIB's.
      */
     async makeSheetByName(request) {
         if (!this._deps.generateScore)
@@ -2222,6 +2239,8 @@ export class LyricsCore {
         if (typeof videoId !== 'string' || !isValidVideoId(videoId))
             return {ok: false, status: 400, code: 'bad_video_id', error: 'name the upload by its YouTube video id'};
         const found = await this._findSong(request);
+        if (this._stopping)
+            return STOPPING;
         if (!found.candidates)
             return found;
         const recording = found.candidates.find(candidate => candidate.videoId === videoId);
@@ -2229,6 +2248,16 @@ export class LyricsCore {
             return {ok: false, status: 422, code: 'not_a_match', error: recording
                 ? `That upload is ${Math.abs(recording.offBy)} s ${recording.offBy > 0 ? 'longer' : 'shorter'} than the song: another recording`
                 : 'That upload is not among the ones found for this song'};
+        }
+        const existing = this._score(videoId);
+        if (existing?.status === 'ready')
+            return {ok: true, videoId, song: found.song, recording, ready: true};
+        if (existing?.status === 'skipped' && existing.code === 'no-singing')
+            return {ok: false, status: 422, code: 'no_singing', error: existing.error};
+        const cap = this._maxScoreDurationSeconds;
+        if (cap > 0 && recording.duration > cap) {
+            return {ok: false, status: 422, code: 'too_long',
+                error: `That upload is ${formatDuration(recording.duration)}; sheets are made for songs up to ${formatDuration(cap)} (scoreGenerator.maxDurationSeconds in settings.json)`};
         }
         if (this._scoring || this._cancelledStillRunning())
             return {ok: false, status: 409, code: 'busy', busy: true, error: 'Another melody is being extracted; try again when it is done.'};
@@ -2243,16 +2272,20 @@ export class LyricsCore {
                 videoTitle: recording.title, channel: recording.channel, durationSeconds: recording.duration, musical: true,
                 title: song.title, artist: song.artist, album: song.album, year: '', source: 'song-name', reliable: true,
             };
+        }
+        if (!this._referenceLyricsFor(record)) {
             // Ranked against this upload's length, as a lookup while it
-            // played would: the timed lyrics must fit it.
+            // played would: the timed lyrics must fit it. Lyrics the owner
+            // chose, typed or had generated stay among the candidates.
             const ranked = rankRecords(found.answered, recording.duration);
             const auto = ranked.find(entry => entry.record.id === chooseAutomatic(ranked, []));
-            record.candidates = ranked.slice(0, MAX_STORED_CANDIDATES).map(storedCandidate);
+            record.candidates = withPinnedCandidates(ranked.slice(0, MAX_STORED_CANDIDATES).map(storedCandidate), record);
             record.lookup = {status: auto ? (auto.timed ? 'timed' : 'plain') : 'none', at: now, queries: found.queries,
                 version: SEARCH_VERSION, duration: recording.duration};
-            this._deps.store.saveVideo(record);
         }
+        this._deps.store.saveVideo(record);
         this._deps.log(`song by name: extracting ${videoId}`);
+        // Not cancelled by what plays; the duration cap holds (checked above, and by the extractor).
         this._startScore(videoId, record.identity, {force: true});
         this._refresh();
         return {ok: true, videoId, song: found.song, recording};
@@ -2268,6 +2301,8 @@ export class LyricsCore {
             return {ok: false, status: 400, code: 'bad_request', error: `A song or artist name is at most ${MAX_SONG_NAME} characters`};
 
         const candidates = buildLookupCandidates({reliable: true, artist, title, videoTitle: '', channel: ''});
+        if (!candidates.length)
+            return {ok: false, status: 400, code: 'bad_request', error: 'Name the song in words: the title and artist given have none to search for'};
         const answered = [];
         let failure = null;
         for (const candidate of candidates) {
@@ -2319,6 +2354,8 @@ export class LyricsCore {
         const {store, clock, log, searchYoutube} = this._deps;
         if (!searchYoutube)
             return {ok: false, status: 503, code: 'not_configured', error: 'Searching YouTube needs the melody extractor (scoreGenerator in settings.json)'};
+        if (this._stopping)
+            return STOPPING;
         const key = `youtube:${normalizeComparisonText(query)}`;
         const cached = store.loadSearch(key);
         if (cached && clock.now() - cached.at < SEARCH_CACHE_MS)
@@ -2330,19 +2367,32 @@ export class LyricsCore {
                 error: `YouTube was searched moments ago; try again in ${Math.ceil((retryAt - now) / 1000)} s`};
         }
         this._youtubeSearching = true;
-        let answer;
+        // Every way a search can fail (the extractor's answer, a run that
+        // could not start or be read, results that break the contract)
+        // takes the same path: logged, paused, answered as youtube_failed.
+        let failure = null;
+        let results = null;
         try {
-            answer = await searchYoutube(query);
+            this._youtubeSearch = searchYoutube(query);
+            const answer = await this._youtubeSearch.promise;
+            if (answer.ok)
+                results = checkedSearchResults(answer.results);
+            else
+                failure = answer.error;
+        } catch (error) {
+            failure = error.message;
         } finally {
             this._youtubeSearching = false;
+            this._youtubeSearch = null;
         }
-        if (!answer.ok) {
+        if (this._stopping)
+            return STOPPING;
+        if (failure !== null) {
             this._youtubeNextAt = clock.now() + YOUTUBE_PAUSE_MS;
-            log(`YouTube search failed: ${answer.error}; no search for ${YOUTUBE_PAUSE_MS / 60_000} min`);
-            return {ok: false, status: 502, code: 'youtube_failed', error: `YouTube search failed: ${answer.error}`};
+            log(`YouTube search failed: ${failure}; no search for ${YOUTUBE_PAUSE_MS / 60_000} min`);
+            return {ok: false, status: 502, code: 'youtube_failed', error: `YouTube search failed: ${failure}`};
         }
         this._youtubeNextAt = clock.now() + YOUTUBE_SEARCH_GAP_MS;
-        const results = checkedSearchResults(answer.results);
         store.saveSearch(key, {at: clock.now(), records: results});
         return {ok: true, results};
     }
