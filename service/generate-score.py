@@ -172,6 +172,29 @@ class NoSingingError(RuntimeError):
     code = "no-singing"
 
 
+# Uploads one search returns, for a song by name (core.js picks among them).
+_SEARCH_RESULTS = 10
+
+
+def _search_youtube(query: str, env: dict[str, str]) -> list[dict]:
+    """A signed-out YouTube search (no cookies, whatever --cookies-from-browser
+    says): each upload's id, title, channel and length. Live streams, which
+    have no length, are left out."""
+    yt_dlp = shutil.which("yt-dlp", path=env["PATH"])
+    if not yt_dlp:
+        raise RuntimeError("yt-dlp is not installed")
+    cmd = [yt_dlp, "--ignore-config", "--no-warnings", "--flat-playlist", "--dump-single-json", f"ytsearch{_SEARCH_RESULTS}:{query}"]
+    proc = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=60)
+    if proc.returncode != 0:
+        raise RuntimeError(_yt_dlp_error(proc.stderr, proc.returncode)[:200])
+    results = []
+    for entry in json.loads(proc.stdout)["entries"]:
+        if entry.get("duration") is None:
+            continue
+        results.append({"videoId": entry["id"], "title": entry["title"], "channel": entry["channel"], "duration": float(entry["duration"])})
+    return results
+
+
 def _error_payload(exc: Exception) -> dict:
     payload = {"ok": False, "error": str(exc)}
     if isinstance(exc, VideoUnavailableError):
@@ -2456,12 +2479,21 @@ def main() -> int:
     parser.add_argument("--keep-lead-vocal", default="", help="Where to keep the 16 kHz lead vocal (FLAC) for re-timing words")
     parser.add_argument("--retime-words", default="", help="Re-time words only: JSON {lines, heardWords} from the service; needs --lead-vocal")
     parser.add_argument("--lead-vocal", default="", help="The kept lead vocal that --retime-words aligns to")
+    parser.add_argument("--search-youtube", default="", help="Search YouTube signed out; print the uploads found (song by name)")
     args = parser.parse_args()
     _pin_device(args.device)
 
     env = _augmented_env()
     keep_stems = Path(args.keep_stems) if args.keep_stems else None
     keep_lead_vocal = Path(args.keep_lead_vocal) if args.keep_lead_vocal else None
+
+    if args.search_youtube:
+        try:
+            print(json.dumps({"ok": True, "results": _search_youtube(args.search_youtube, env)}, ensure_ascii=False), flush=True)
+            return 0
+        except Exception as exc:
+            print(json.dumps(_error_payload(exc)), flush=True)
+            return 1
 
     if args.retime_words:
         try:

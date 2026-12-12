@@ -218,3 +218,38 @@ print(gs._has_singing(sys.argv[2], sys.argv[3]))
         fs.rmSync(tmp, {recursive: true, force: true});
     }
 });
+
+// A stand-in yt-dlp that answers a search as YouTube's flat search does.
+async function searchWith(ytDlpBody) {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'score-search-test-'));
+    try {
+        fs.writeFileSync(path.join(tmp, 'yt-dlp'), `#!/usr/bin/env python3\nimport json, sys\n${ytDlpBody}\n`, {mode: 0o755});
+        fs.writeFileSync(path.join(tmp, 'argv.json'), '[]');
+        const env = {...process.env, PATH: `${tmp}${path.delimiter}${process.env.PATH}`};
+        const run = await execFileAsync('python3', [scriptPath, '--search-youtube', 'Singer Amazing Grace'], {env, timeout: 20_000, cwd: tmp})
+            .catch(err => err);
+        return {answer: JSON.parse(run.stdout), argv: JSON.parse(fs.readFileSync(path.join(tmp, 'argv.json'), 'utf8'))};
+    } finally {
+        fs.rmSync(tmp, {recursive: true, force: true});
+    }
+}
+
+test('the extractor searches YouTube signed out and answers each upload\'s id, title, channel and length', async () => {
+    const {answer, argv} = await searchWith(`
+json.dump(sys.argv[1:], open("argv.json", "w"))
+print(json.dumps({"_type": "playlist", "entries": [
+    {"id": "topicaudio1", "title": "Amazing Grace", "channel": "Singer - Topic", "duration": 201, "live_status": None},
+    {"id": "livestream1", "title": "Hymns all day", "channel": "Hymn Radio", "duration": None, "live_status": "is_live"},
+]}))`);
+    assert.deepEqual(answer, {ok: true, results: [{videoId: 'topicaudio1', title: 'Amazing Grace', channel: 'Singer - Topic', duration: 201}]});
+    assert.equal(argv.at(-1), 'ytsearch10:Singer Amazing Grace');
+    assert.ok(argv.includes('--ignore-config') && !argv.some(arg => arg.startsWith('--cookies')), 'signed out');
+});
+
+test('a failed YouTube search is answered with yt-dlp\'s reason', async () => {
+    const {answer} = await searchWith(`
+json.dump(sys.argv[1:], open("argv.json", "w"))
+sys.stderr.write("ERROR: [youtube] Sign in to confirm you're not a bot\\n")
+sys.exit(1)`);
+    assert.deepEqual(answer, {ok: false, error: 'ERROR: [youtube] Sign in to confirm you\'re not a bot'});
+});

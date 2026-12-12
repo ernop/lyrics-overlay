@@ -11,12 +11,13 @@ import {parseSyncedLyrics, plainLyricsFromSynced, shiftSyncedLyrics} from '../sh
 import {generateLrcFromTranscript} from '../shared/lyric-align.js';
 import {OFFSET_STEP_SECONDS, displayAt, nudgedOffset} from '../shared/lyric-display.js';
 import {
-    buildLookupCandidates, candidateKey, chooseAutomatic, rankRecords, recordHasTimed,
+    buildLookupCandidates, candidateKey, chooseAutomatic, normalizeComparisonText, rankRecords, recordHasTimed,
     searchSettlesLookup,
 } from '../shared/lyric-text.js';
 import {parseChordSymbol} from '../shared/lead-sheet.js';
 import {CHORD_OVERRIDE_KEY} from '../shared/lead-sheet-producer.js';
 import {isValidVideoId} from './report-schema.js';
+import {MAX_LENGTH_DIFF_SECONDS, checkedSearchResults, rankRecordings} from './song-by-name.js';
 import {SCALES} from '../shared/scales.js';
 import {deriveIdentity, deriveNextIdentity, describeIdentity} from '../shared/song-identity.js';
 import {countScoreVoices, projectAnalysisState} from './analyzer.js';
@@ -61,6 +62,12 @@ export const DEFAULT_MAX_GENERATE_DURATION_SECONDS = 900;
 // text, below strong LRCLIB timed matches so a later LRCLIB timed match wins.
 export const GENERATED_CANDIDATE_SCORE = 0.62;
 export const MAX_STORED_CANDIDATES = 20;
+// Song by name: YouTube searches (signed out, through the extractor) are
+// cached like LRCLIB's, at most one every YOUTUBE_SEARCH_GAP_MS; after a
+// failed one (a bot check, a network fault) none for YOUTUBE_PAUSE_MS.
+export const YOUTUBE_SEARCH_GAP_MS = 10_000;
+export const YOUTUBE_PAUSE_MS = 10 * 60 * 1000;
+const MAX_SONG_NAME = 200;
 
 const LRC_META_TAG = /^\s*\[(ar|ti|al|length|by|re|ve|offset):([^\]]*)\]\s*$/iu;
 const KANJI_RE = /[\u4e00-\u9fff\u3400-\u4dbf\u3005]/u;
@@ -522,6 +529,8 @@ export class LyricsCore {
         this._userRequestedNow = null;
         this._pendingRefreshAll = null; // {videoId, identity, quality} queued after fresh LRCLIB check
         this._waitingUntil = 0;
+        this._youtubeSearching = false;
+        this._youtubeNextAt = 0; // no YouTube search before this (the gap, or the pause after a failure)
         this._timers = {line: null, activity: null, budget: null};
         this._lastState = '';
         this._lastPresence = '';
@@ -1495,11 +1504,44 @@ export class LyricsCore {
     }
 
     /**
+     * One LRCLIB search, through the cache and the request budget (the only
+     * way this service asks LRCLIB anything).
+     * @returns {Promise<{records: object[], cached: boolean, error?: undefined, wait?: undefined}
+     *   | {wait: {retryAtMs: number, reason: string, outcome: string}}
+     *   | {error: Error, cached: false}>}
+     */
+    async _searchLrclib(candidate, {force}) {
+        const {store, search, clock, log} = this._deps;
+        const key = candidateKey(candidate);
+        const cached = store.loadSearch(key);
+        if (cached && !force && clock.now() - cached.at < SEARCH_CACHE_MS)
+            return {records: cached.records, cached: true};
+        const decision = takeBudget(this._budget, this._budgetWindows, clock.now());
+        this._budget = decision.state;
+        store.saveBudget(this._budget);
+        if (!decision.allowed)
+            return {wait: {retryAtMs: decision.retryAtMs, reason: 'LRCLIB request budget spent', outcome: 'waiting for the request budget'}};
+        try {
+            const records = await search(candidate);
+            store.saveSearch(key, {at: clock.now(), records});
+            return {records, cached: false};
+        } catch (error) {
+            if (error instanceof ProviderRateLimit) {
+                this._budget = pauseBudget(this._budget, error.retryAtMs);
+                store.saveBudget(this._budget);
+                return {wait: {retryAtMs: error.retryAtMs, reason: 'LRCLIB refused for its rate limit (HTTP 429)', outcome: 'paused by LRCLIB'}};
+            }
+            log(`LRCLIB search "${candidate.artist}" / "${candidate.title}" failed: ${error.message}`);
+            return {error, cached: false};
+        }
+    }
+
+    /**
      * Searches the job's queries in order until one settles the lookup.
      * @returns {Promise<{outcome: string, searched: number, cached: number}>}
      */
     async _runJob(job) {
-        const {store, search, clock, log} = this._deps;
+        const {store, clock} = this._deps;
         const isCustom = Array.isArray(job.customCandidates) && job.customCandidates.length > 0;
         const candidates = isCustom ? job.customCandidates : buildLookupCandidates(job.identity);
         const duration = job.duration > 0 ? job.duration : (Number(job.identity.durationSeconds) || 0);
@@ -1512,36 +1554,20 @@ export class LyricsCore {
             // record stays unlooked-up, so a later play finishes the lookup.
             if (!this._wantedVideos().has(job.videoId))
                 return {outcome: 'stopped, no longer playing', searched, cached: cachedCount};
-            const key = candidateKey(candidate);
-            const cached = store.loadSearch(key);
-            let records;
-            if (cached && !job.force && clock.now() - cached.at < SEARCH_CACHE_MS) {
-                records = cached.records;
-                cachedCount++;
-            } else {
-                const decision = takeBudget(this._budget, this._budgetWindows, clock.now());
-                this._budget = decision.state;
-                store.saveBudget(this._budget);
-                if (!decision.allowed) {
-                    this._waitFor(decision.retryAtMs, job, 'LRCLIB request budget spent');
-                    return {outcome: 'waiting for the request budget', searched, cached: cachedCount};
-                }
-                searched++;
-                try {
-                    records = await search(candidate);
-                } catch (error) {
-                    if (error instanceof ProviderRateLimit) {
-                        this._budget = pauseBudget(this._budget, error.retryAtMs);
-                        store.saveBudget(this._budget);
-                        this._waitFor(error.retryAtMs, job, 'LRCLIB refused for its rate limit (HTTP 429)');
-                        return {outcome: 'paused by LRCLIB', searched, cached: cachedCount};
-                    }
-                    failures++;
-                    log(`LRCLIB search "${candidate.artist}" / "${candidate.title}" failed: ${error.message}`);
-                    continue;
-                }
-                store.saveSearch(key, {at: clock.now(), records});
+            const searchedNow = await this._searchLrclib(candidate, {force: job.force});
+            if (searchedNow.wait) {
+                this._waitFor(searchedNow.wait.retryAtMs, job, searchedNow.wait.reason);
+                return {outcome: searchedNow.wait.outcome, searched, cached: cachedCount};
             }
+            if (searchedNow.cached)
+                cachedCount++;
+            else
+                searched++;
+            if (searchedNow.error) {
+                failures++;
+                continue;
+            }
+            const {records} = searchedNow;
             answered.push({candidate, records});
             if (!isCustom && searchSettlesLookup(records, candidate, duration))
                 break;
@@ -2165,6 +2191,160 @@ export class LyricsCore {
         this._startScore(videoId, identity, {force: true, quality: score.quality === 'high' ? 'high' : 'standard', backfill: true});
         this._refresh();
         return {ok: true};
+    }
+
+    // ----- a song by name (docs/product.md, "A song by name uses the recording of matching length")
+
+    /**
+     * The first step of a song by name: LRCLIB's song for an artist and
+     * title, and the YouTube uploads of its length, the one to use first.
+     * Answers `{ok: true, song, picked, candidates}`, or `{ok: false,
+     * status, code, error}` with `song` and `candidates` when the song was
+     * found but no upload has its length.
+     */
+    async findSongByName(request) {
+        const {answered: _answered, queries: _queries, ...answer} = await this._findSong(request);
+        if (answer.ok)
+            this._deps.log(`song by name: ${answer.candidates.filter(c => c.fits).length} of ${answer.candidates.length} uploads fit, picked ${answer.picked}`);
+        return answer;
+    }
+
+    /**
+     * The second step: extracts the sheet of the upload chosen from the
+     * first step's fitting candidates, as if it had been played; the sheet
+     * is then at `GET /api/lead-sheet?videoId=`. A video this service knew
+     * before keeps its own lyrics.
+     */
+    async makeSheetByName(request) {
+        if (!this._deps.generateScore)
+            return {ok: false, status: 503, code: 'not_configured', error: 'vocal sheet music extraction is not configured'};
+        const videoId = request?.videoId;
+        if (typeof videoId !== 'string' || !isValidVideoId(videoId))
+            return {ok: false, status: 400, code: 'bad_video_id', error: 'name the upload by its YouTube video id'};
+        const found = await this._findSong(request);
+        if (!found.candidates)
+            return found;
+        const recording = found.candidates.find(candidate => candidate.videoId === videoId);
+        if (!recording?.fits) {
+            return {ok: false, status: 422, code: 'not_a_match', error: recording
+                ? `That upload is ${Math.abs(recording.offBy)} s ${recording.offBy > 0 ? 'longer' : 'shorter'} than the song: another recording`
+                : 'That upload is not among the ones found for this song'};
+        }
+        if (this._scoring || this._cancelledStillRunning())
+            return {ok: false, status: 409, code: 'busy', busy: true, error: 'Another melody is being extracted; try again when it is done.'};
+        const now = this._deps.clock.now();
+        const session = this._activeSession();
+        if (session && session.videoId !== videoId && this._scoreWanted(session, this._video(session.videoId), now))
+            return {ok: false, status: 409, code: 'busy', busy: true, error: 'The song playing needs its melody first.'};
+        const record = this._video(videoId);
+        if (!record.identity) {
+            const {song} = found;
+            record.identity = {
+                videoTitle: recording.title, channel: recording.channel, durationSeconds: recording.duration, musical: true,
+                title: song.title, artist: song.artist, album: song.album, year: '', source: 'song-name', reliable: true,
+            };
+            // Ranked against this upload's length, as a lookup while it
+            // played would: the timed lyrics must fit it.
+            const ranked = rankRecords(found.answered, recording.duration);
+            const auto = ranked.find(entry => entry.record.id === chooseAutomatic(ranked, []));
+            record.candidates = ranked.slice(0, MAX_STORED_CANDIDATES).map(storedCandidate);
+            record.lookup = {status: auto ? (auto.timed ? 'timed' : 'plain') : 'none', at: now, queries: found.queries,
+                version: SEARCH_VERSION, duration: recording.duration};
+            this._deps.store.saveVideo(record);
+        }
+        this._deps.log(`song by name: extracting ${videoId}`);
+        this._startScore(videoId, record.identity, {force: true});
+        this._refresh();
+        return {ok: true, videoId, song: found.song, recording};
+    }
+
+    /** findSongByName, with the LRCLIB searches' answers (`answered`) and queries for makeSheetByName. */
+    async _findSong(request) {
+        const artist = String(request?.artist ?? '').trim();
+        const title = String(request?.title ?? '').trim();
+        if (!artist || !title)
+            return {ok: false, status: 400, code: 'bad_request', error: 'Name the song and its artist'};
+        if (artist.length > MAX_SONG_NAME || title.length > MAX_SONG_NAME)
+            return {ok: false, status: 400, code: 'bad_request', error: `A song or artist name is at most ${MAX_SONG_NAME} characters`};
+
+        const candidates = buildLookupCandidates({reliable: true, artist, title, videoTitle: '', channel: ''});
+        const answered = [];
+        let failure = null;
+        for (const candidate of candidates) {
+            const searched = await this._searchLrclib(candidate, {force: false});
+            if (searched.wait) {
+                const seconds = Math.max(1, Math.ceil((searched.wait.retryAtMs - this._deps.clock.now()) / 1000));
+                return {ok: false, status: 503, code: 'lrclib_wait', retryAt: searched.wait.retryAtMs,
+                    error: `${searched.wait.reason}; try again in ${seconds} s`};
+            }
+            if (searched.error) {
+                failure = searched.error;
+                continue;
+            }
+            answered.push({candidate, records: searched.records});
+            if (searchSettlesLookup(searched.records, candidate, 0))
+                break;
+        }
+        if (!answered.length)
+            return {ok: false, status: 502, code: 'lrclib_failed', error: `LRCLIB search failed: ${failure.message}`};
+        const ranked = rankRecords(answered, 0);
+        const chosenId = chooseAutomatic(ranked, []);
+        if (chosenId === null)
+            return {ok: false, status: 404, code: 'song_not_found', error: `LRCLIB has no song "${title}" by ${artist}`};
+        const entry = ranked.find(item => item.record.id === chosenId);
+        const {record} = entry;
+        const song = {
+            artist: record.artistName || '', title: record.trackName || '', album: record.albumName || '',
+            duration: Number(record.duration) || 0, lyrics: entry.timed ? 'timed' : 'plain', lrclibId: record.id,
+        };
+        if (record.instrumental)
+            return {ok: false, status: 422, code: 'instrumental', song, error: 'LRCLIB lists this song as an instrumental: there is no singing to write down'};
+        if (!(song.duration > 0))
+            return {ok: false, status: 422, code: 'no_length', song, error: 'LRCLIB has no length for this song, so no upload can be matched to it'};
+
+        const searched = await this._searchYoutube(`${song.artist} ${song.title}`);
+        if (!searched.ok)
+            return {...searched, song};
+        const recordings = rankRecordings(song.duration, searched.results);
+        const queries = candidates.map(candidateKey);
+        if (!recordings[0]?.fits) {
+            return {ok: false, status: 422, code: 'no_recording_of_that_length', song, candidates: recordings, answered, queries,
+                error: `No upload is within ${MAX_LENGTH_DIFF_SECONDS} s of the song's ${formatDuration(song.duration)}`};
+        }
+        return {ok: true, song, picked: recordings[0].videoId, candidates: recordings, answered, queries};
+    }
+
+    /** A signed-out YouTube search through the extractor, cached, spaced, paused after a failure. */
+    async _searchYoutube(query) {
+        const {store, clock, log, searchYoutube} = this._deps;
+        if (!searchYoutube)
+            return {ok: false, status: 503, code: 'not_configured', error: 'Searching YouTube needs the melody extractor (scoreGenerator in settings.json)'};
+        const key = `youtube:${normalizeComparisonText(query)}`;
+        const cached = store.loadSearch(key);
+        if (cached && clock.now() - cached.at < SEARCH_CACHE_MS)
+            return {ok: true, results: cached.records};
+        const now = clock.now();
+        if (this._youtubeSearching || now < this._youtubeNextAt) {
+            const retryAt = Math.max(this._youtubeNextAt, now + 1000);
+            return {ok: false, status: 503, code: 'youtube_wait', retryAt,
+                error: `YouTube was searched moments ago; try again in ${Math.ceil((retryAt - now) / 1000)} s`};
+        }
+        this._youtubeSearching = true;
+        let answer;
+        try {
+            answer = await searchYoutube(query);
+        } finally {
+            this._youtubeSearching = false;
+        }
+        if (!answer.ok) {
+            this._youtubeNextAt = clock.now() + YOUTUBE_PAUSE_MS;
+            log(`YouTube search failed: ${answer.error}; no search for ${YOUTUBE_PAUSE_MS / 60_000} min`);
+            return {ok: false, status: 502, code: 'youtube_failed', error: `YouTube search failed: ${answer.error}`};
+        }
+        this._youtubeNextAt = clock.now() + YOUTUBE_SEARCH_GAP_MS;
+        const results = checkedSearchResults(answer.results);
+        store.saveSearch(key, {at: clock.now(), records: results});
+        return {ok: true, results};
     }
 
     /**

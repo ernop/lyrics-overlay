@@ -901,7 +901,11 @@ from scratch when they are not.
   miss the right one, while live and extended versions differ by far
   more. It shows which recording it used, with a one-tap "use another",
   and refuses with the candidates listed when none matches. A playing
-  video is always its own source.
+  video is always its own source. Among uploads of the right length an
+  "Artist - Topic" upload (the label's audio of the album recording) wins
+  over a closer one from another channel. The service side and its HTTP
+  API are built (docs/architecture.md, "Song by name"); the settings-page
+  box waits on the owner's yes to its shape.
 - **Reference sheets come from public annotations first (owner,
   2026-12-11).** Accuracy is measured against published annotations of
   real recordings (HookTheory melodies and chords aligned to YouTube

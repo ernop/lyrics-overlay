@@ -55,7 +55,7 @@ const SAMPLE_SCORE = {
     ],
 };
 
-function makeHarness({generateScore, retimeWords, scoreEnabled = false, onSearch = null} = {}) {
+function makeHarness({generateScore, retimeWords, scoreEnabled = false, onSearch = null, lrclib = null, searchYoutube, budgetWindows} = {}) {
     let now = 1_700_000_000_000;
     // vocals: the kept lead-vocal files present, as `${videoId}.${run}`
     // failSaves: how many coming saveScore calls fail
@@ -105,6 +105,8 @@ function makeHarness({generateScore, retimeWords, scoreEnabled = false, onSearch
         store,
         search: async candidate => {
             onSearch?.(candidate);
+            if (lrclib)
+                return lrclib(candidate);
             return [{
                 id: 1, trackName: 'Amazing Grace', artistName: 'Singer', albumName: 'Hymns',
                 duration: 200, instrumental: false, plainLyrics: 'Amazing grace', syncedLyrics: LRC,
@@ -123,6 +125,8 @@ function makeHarness({generateScore, retimeWords, scoreEnabled = false, onSearch
         generateScore,
         retimeWords,
         scoreEnabled,
+        searchYoutube,
+        budgetWindows,
     });
     const flush = () => new Promise(resolve => setImmediate(resolve));
     const report = (mediaTime, playing = true, videoId = 'grace001') => core.report(1, {
@@ -1222,4 +1226,138 @@ test('a stored song whose re-timing is cancelled by its re-extraction is listed 
     await h.flush();
     assert.equal(gen.calls.length, 2, 'the re-extraction starts');
     assert.deepEqual([h.core.storedScores().extracting, h.core.storedScores().waiting], ['grace001', null]);
+});
+
+// ----- a song by name (docs/product.md, "A song by name uses the recording of matching length")
+
+const UPLOADS = [
+    {videoId: 'liveversion', title: 'Amazing Grace (Live)', channel: 'Singer', duration: 241},
+    {videoId: 'fanupload01', title: 'Amazing Grace', channel: 'Fan Uploads', duration: 200},
+    {videoId: 'topicaudio1', title: 'Amazing Grace', channel: 'Singer - Topic', duration: 201},
+];
+
+function youtube(answers) {
+    const queries = [];
+    const search = async query => {
+        queries.push(query);
+        return answers.shift();
+    };
+    return {queries, search};
+}
+
+test('a song by name finds LRCLIB\'s song and the upload of its length, Topic first, from the caches the second time', async () => {
+    const lrclibAsked = [];
+    const yt = youtube([{ok: true, results: UPLOADS}]);
+    const h = makeHarness({searchYoutube: yt.search, onSearch: candidate => lrclibAsked.push(candidate)});
+    const found = await h.core.findSongByName({artist: 'Singer', title: 'Amazing Grace'});
+    assert.equal(found.ok, true);
+    assert.deepEqual(found.song, {artist: 'Singer', title: 'Amazing Grace', album: 'Hymns', duration: 200, lyrics: 'timed', lrclibId: 1});
+    assert.equal(found.picked, 'topicaudio1');
+    assert.deepEqual(found.candidates.map(c => [c.videoId, c.fits, c.offBy]),
+        [['topicaudio1', true, 1], ['fanupload01', true, 0], ['liveversion', false, 41]]);
+    assert.equal(found.answered, undefined, 'the LRCLIB answers stay inside');
+    assert.deepEqual(yt.queries, ['Singer Amazing Grace']);
+    assert.equal(lrclibAsked.length, 1, 'an exact timed match settles the LRCLIB lookup');
+
+    const again = await h.core.findSongByName({artist: 'Singer', title: 'Amazing Grace'});
+    assert.equal(again.picked, 'topicaudio1');
+    assert.equal(yt.queries.length, 1, 'YouTube answered from the cache');
+    assert.equal(lrclibAsked.length, 1, 'LRCLIB answered from the cache');
+});
+
+test('a song by name refuses with the uploads it found when none has the song\'s length, and says why otherwise', async () => {
+    const yt = youtube([{ok: true, results: [UPLOADS[0]]}]);
+    const h = makeHarness({searchYoutube: yt.search});
+    const refused = await h.core.findSongByName({artist: 'Singer', title: 'Amazing Grace'});
+    assert.equal(refused.ok, false);
+    assert.equal(refused.status, 422);
+    assert.equal(refused.code, 'no_recording_of_that_length');
+    assert.equal(refused.error, 'No upload is within 3 s of the song\'s 3:20');
+    assert.deepEqual(refused.candidates.map(c => c.videoId), ['liveversion']);
+    assert.equal(refused.song.title, 'Amazing Grace');
+
+    assert.equal((await h.core.findSongByName({artist: 'Singer', title: ''})).code, 'bad_request');
+    const none = makeHarness({searchYoutube: yt.search, lrclib: () => []});
+    assert.deepEqual(await none.core.findSongByName({artist: 'Nobody', title: 'Unknown Tune'}),
+        {ok: false, status: 404, code: 'song_not_found', error: 'LRCLIB has no song "Unknown Tune" by Nobody'});
+    const instrumental = makeHarness({searchYoutube: yt.search, lrclib: () => [{
+        id: 5, trackName: 'Amazing Grace', artistName: 'Singer', albumName: 'Pipes', duration: 200, instrumental: true, plainLyrics: '', syncedLyrics: null,
+    }]});
+    const pipes = await instrumental.core.findSongByName({artist: 'Singer', title: 'Amazing Grace'});
+    assert.equal(pipes.code, 'instrumental');
+    assert.equal(pipes.status, 422);
+});
+
+test('YouTube is searched at most once every 10 s, and not for 10 min after a failed search', async () => {
+    const yt = youtube([
+        {ok: false, error: 'ERROR: [youtube] Sign in to confirm you\'re not a bot'},
+        {ok: true, results: UPLOADS},
+        {ok: true, results: UPLOADS},
+    ]);
+    const lrclib = candidate => [{id: candidate.title.length, trackName: candidate.title, artistName: 'Singer', albumName: '', duration: 200,
+        instrumental: false, plainLyrics: 'words', syncedLyrics: LRC}];
+    const h = makeHarness({searchYoutube: yt.search, lrclib});
+    const failed = await h.core.findSongByName({artist: 'Singer', title: 'Amazing Grace'});
+    assert.deepEqual([failed.status, failed.code], [502, 'youtube_failed']);
+    assert.match(failed.error, /not a bot/u);
+    const paused = await h.core.findSongByName({artist: 'Singer', title: 'Amazing Grace'});
+    assert.deepEqual([paused.status, paused.code], [503, 'youtube_wait']);
+    assert.match(paused.error, /try again in 600 s/u);
+    assert.equal(yt.queries.length, 1);
+
+    h.advance(10 * 60 * 1000);
+    assert.equal((await h.core.findSongByName({artist: 'Singer', title: 'Amazing Grace'})).ok, true);
+    const tooSoon = await h.core.findSongByName({artist: 'Singer', title: 'Wondrous Love'});
+    assert.deepEqual([tooSoon.status, tooSoon.code], [503, 'youtube_wait']);
+    h.advance(10_000);
+    assert.equal((await h.core.findSongByName({artist: 'Singer', title: 'Wondrous Love'})).ok, true);
+    assert.equal(yt.queries.length, 3);
+});
+
+test('LRCLIB searches for a song by name go through the request budget', async () => {
+    const yt = youtube([{ok: true, results: UPLOADS}]);
+    const lrclib = candidate => [{id: candidate.title.length, trackName: candidate.title, artistName: 'Singer', albumName: '', duration: 200,
+        instrumental: false, plainLyrics: 'words', syncedLyrics: LRC}];
+    const h = makeHarness({searchYoutube: yt.search, lrclib, budgetWindows: [{seconds: 3600, limit: 1}]});
+    assert.equal((await h.core.findSongByName({artist: 'Singer', title: 'Amazing Grace'})).ok, true);
+    const spent = await h.core.findSongByName({artist: 'Singer', title: 'Wondrous Love'});
+    assert.deepEqual([spent.status, spent.code], [503, 'lrclib_wait']);
+    assert.match(spent.error, /LRCLIB request budget spent; try again in \d+ s/u);
+});
+
+test('making a sheet by name extracts the chosen upload with LRCLIB\'s lyrics, only an upload of the song\'s length', async () => {
+    const extractions = [];
+    let finish;
+    const yt = youtube([{ok: true, results: UPLOADS}]);
+    const h = makeHarness({
+        searchYoutube: yt.search,
+        generateScore: request => {
+            extractions.push(request);
+            return {promise: new Promise(resolve => { finish = resolve; }), cancel: () => {}};
+        },
+    });
+    const live = await h.core.makeSheetByName({artist: 'Singer', title: 'Amazing Grace', videoId: 'liveversion'});
+    assert.deepEqual([live.status, live.code, live.error], [422, 'not_a_match', 'That upload is 41 s longer than the song: another recording']);
+    assert.equal((await h.core.makeSheetByName({artist: 'Singer', title: 'Amazing Grace', videoId: 'bad id'})).code, 'bad_video_id');
+
+    const made = await h.core.makeSheetByName({artist: 'Singer', title: 'Amazing Grace', videoId: 'fanupload01'});
+    assert.equal(made.ok, true);
+    assert.equal(made.recording.videoId, 'fanupload01');
+    assert.equal(extractions.length, 1);
+    assert.equal(extractions[0].videoId, 'fanupload01');
+    assert.equal(extractions[0].force, true);
+    assert.deepEqual(extractions[0].lyricLines.map(line => line.time), [10, 16]);
+    const record = h.saved.videos.get('fanupload01');
+    assert.equal(record.identity.source, 'song-name');
+    assert.equal(record.identity.durationSeconds, 200);
+    assert.deepEqual([record.identity.artist, record.identity.title], ['Singer', 'Amazing Grace']);
+    assert.equal(record.lookup.status, 'timed');
+    assert.equal(record.candidates[0].timed, true);
+
+    const busy = await h.core.makeSheetByName({artist: 'Singer', title: 'Amazing Grace', videoId: 'topicaudio1'});
+    assert.deepEqual([busy.status, busy.code], [409, 'busy']);
+    finish({...structuredClone(SAMPLE_SCORE), heardWords: []});
+    await h.flush();
+    assert.equal(h.saved.scores.get('fanupload01').status, 'ready');
+    assert.equal(yt.queries.length, 1, 'the second step reads the first step\'s searches from the caches');
 });

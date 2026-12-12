@@ -476,6 +476,30 @@ export function createScoreGenerator({config, projectDir, runtimeDir = null, yta
 }
 
 /**
+ * Searches YouTube signed out through the extractor, for a song by name
+ * (docs/architecture.md, "Song by name"). Resolves to the extractor's
+ * answer: `{ok: true, results}` or `{ok: false, error}`.
+ * @param {{config: ReturnType<typeof validateScoreGeneratorConfig>, projectDir: string,
+ *          log: (message: string) => void}} options
+ */
+export function createYoutubeSearch({config, projectDir, log}) {
+    if (!config)
+        return null;
+    return query => runExtractor({
+        argv: [...extractorArgv(config, projectDir), '--search-youtube', query],
+        input: null,
+        inputArg: '',
+        inputDir: '',
+        inputName: '',
+        projectDir,
+        videoId: 'a song by name',
+        what: 'YouTube search',
+        log,
+        onStage: () => {},
+    }).promise;
+}
+
+/**
  * Times a song's words again from its kept lead vocal: the aligner only, on
  * the GPU gate with a small reservation (docs/architecture.md, "Re-timing
  * words").

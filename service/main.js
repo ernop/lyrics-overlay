@@ -16,7 +16,7 @@ import {loadStaticFiles, startHttp} from './http.js';
 import {createLrclibPublisher, createLrclibSearch} from './lrclib.js';
 import {createLyricGenerator, validateGeneratorConfig} from './lyric-generator.js';
 import {PitchCapture} from './pitch-capture.js';
-import {createScoreGenerator, createWordRetimer, validateScoreGeneratorConfig} from './score-generator.js';
+import {createScoreGenerator, createWordRetimer, createYoutubeSearch, validateScoreGeneratorConfig} from './score-generator.js';
 import {SettingsStore} from './settings-store.js';
 import {SongKey} from './song-key.js';
 import {JsonStore} from './store.js';
@@ -99,6 +99,7 @@ const scoreGenerator = createScoreGenerator({
     log,
 });
 const wordRetimer = createWordRetimer({config: settings.scoreGenerator, projectDir, runtimeDir, log});
+const searchYoutube = createYoutubeSearch({config: settings.scoreGenerator, projectDir, log});
 const furigana = new FuriganaWorker({projectDir, log});
 const core = new LyricsCore({
     store,
@@ -108,6 +109,7 @@ const core = new LyricsCore({
     maxGenerateDurationSeconds: settings.lyricsGenerator?.maxDurationSeconds,
     generateScore: scoreGenerator ?? undefined,
     retimeWords: wordRetimer ?? undefined,
+    searchYoutube: searchYoutube ?? undefined,
     maxScoreDurationSeconds: settings.scoreGenerator?.maxDurationSeconds,
     scoreEnabled: look.get('score-enabled'),
     furigana,

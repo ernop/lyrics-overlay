@@ -28,6 +28,7 @@ const EXTENSION_PATHS = new Set(['/api/report', '/api/gone', '/api/commands', '/
 const PAGE_PATHS = new Set([
     '/api/settings', '/api/settings/reset', '/api/command', '/api/pitch/fit',
     '/api/publish-lrclib', '/api/score/edit', '/api/telemetry',
+    '/api/song-by-name/find', '/api/song-by-name/sheet',
 ]);
 // The song controls the settings page offers (exported alongside LyricsCore.command).
 const PAGE_COMMANDS = PAGE_COMMAND_OPS;
@@ -308,6 +309,26 @@ export function startHttp({port, hostname, files, core, browser, addon, settings
                 meta,
             });
             respondJson(message, 200, outcome);
+            return;
+        }
+        case '/api/song-by-name/find':
+        case '/api/song-by-name/sheet': {
+            // Answers carry their HTTP status; a refusal is logged with its
+            // code (never the song's name) like any other.
+            const asked = path.endsWith('/find') ? core.findSongByName(json) : core.makeSheetByName(json);
+            message.pause();
+            asked.then(answer => {
+                const {status = 200, ...body} = answer;
+                if (status >= 400) {
+                    log(`${path} (${status} ${body.code})`);
+                    telemetry?.record({source: 'service', action: 'http.reject', target: path, meta: {status, code: body.code}});
+                }
+                respondJson(message, status, body);
+            }, error => {
+                log(`${path} failed: ${error.message}`);
+                telemetry?.record({source: 'service', action: 'http.reject', target: path, meta: {status: 500, code: 'internal'}});
+                respondJson(message, 500, {ok: false, code: 'internal', error: error.message});
+            }).finally(() => message.unpause());
             return;
         }
         case '/api/publish-lrclib': {

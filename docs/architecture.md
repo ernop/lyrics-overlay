@@ -30,6 +30,7 @@ Firefox tab (YouTube)                         Standalone desktop frontend
           |  browser-commands.js (desktop -> extension: select the song's tab, show the settings tab)
           |  GET /api/score/midi -> shared/score-midi.js (SMF Type-1 multi-track MIDI export)
           |  GET /api/lead-sheet -> shared/lead-sheet-producer.js (any stored song's canonical sheet, L1/L2/L3)
+          |  POST /api/song-by-name/find, /sheet -> core.findSongByName / makeSheetByName (a song by name)
           |  settings-page/ (http://localhost:8792/settings) -> settings-store.js -> GSettings
 ```
 
@@ -816,6 +817,41 @@ Active when `scoreGenerator` is configured in `settings.json` and either
   also enforced by `LyricsCore` and `JsonStore` before any store path access)
   and serves it for any stored song (`core.leadSheetSource()`: the ready
   score, the synced lines on screen for that song, its title and artist).
+- **Song by name** (docs/product.md, "A song by name uses the recording of
+  matching length"): a sheet for a song and artist, with no video playing.
+  Two page-guarded POSTs (same origin as the settings page, JSON), each
+  answering with its HTTP status and `{ok, code, error}` on a refusal,
+  logged with the code only, never the song's name:
+  1. `POST /api/song-by-name/find {artist, title}` looks the song up on
+     LRCLIB (`buildLookupCandidates` as for a reliable identity, each
+     search through `_searchLrclib`, the cache and request budget the
+     playback lookup uses) and takes `chooseAutomatic`'s record. It then
+     searches YouTube signed out for "artist title" (`generate-score.py
+     --search-youtube`: yt-dlp's flat search, ten uploads, no cookies,
+     live streams left out; answers cached seven days in the search
+     cache under a `youtube:` key, at most one search every 10 s, none
+     for 10 min after a failed one). `service/song-by-name.js` ranks the
+     uploads: within 3 s of LRCLIB's length fits; among those an
+     "Artist - Topic" channel first, then the closest length, then
+     YouTube's order. Answer: `{ok: true, song: {artist, title, album,
+     duration, lyrics: "timed"|"plain", lrclibId}, picked, candidates:
+     [{videoId, title, channel, duration, offBy, fits, topic}]}`.
+     Refusals: 400 `bad_request`, 404 `song_not_found`, 422
+     `instrumental` / `no_length` / `no_recording_of_that_length` (with
+     `song` and `candidates`), 502 `lrclib_failed` / `youtube_failed`,
+     503 `lrclib_wait` / `youtube_wait` (with `retryAt`) /
+     `not_configured`.
+  2. `POST /api/song-by-name/sheet {artist, title, videoId}` runs the
+     first step again from the caches and takes only a fitting candidate
+     (422 `not_a_match`). A video the service has no record of gets one as
+     if it had been played: identity `source: "song-name"` with the
+     upload's length, LRCLIB's records ranked against that length as
+     candidates. It then starts the usual extraction (`force`, the
+     interactive GPU lane), or answers 409 `busy` while another runs or
+     the song playing needs its melody. Progress is in
+     `GET /api/stored-scores`, the sheet at `GET /api/lead-sheet`.
+  The settings-page box for it waits on the owner's yes; voice-wei, on
+  another origin, cannot call these until a cross-origin rule is chosen.
 - **Decoupled D-Bus signal, vocal-fused lyrics, floating window & in-sheet
   live config**: `LineChanged` stays pure `{text, key, ruby?}` for
   `desktop/lyric-window.js` (which renders constant-size wrapped lyrics inside
