@@ -171,6 +171,14 @@ that reason.
 
 - `npm test`: every unit suite plus the real gjs service against a stub
   LRCLIB, about 4 s. `npm run lint`: `web-ext lint` on the extension.
+- `package.json` `overrides` (2026-12-11): web-ext 10.10 pins multimatch
+  8 (minimatch ^10) and addons-linter's cheerio-select pins css-what ^6,
+  both with open advisories fixed only in minimatch 11.0.8 and css-what
+  8.1.0. The overrides force those versions; `npm run lint` (its HTML
+  scan finds inline and remote scripts) and `web-ext build` (hidden files
+  left out) were checked with them. Drop an override once web-ext or
+  cheerio-select requires the fixed version itself (`npm ls minimatch
+  css-what` shows no "overridden").
 - `npm run eval -- <corpus-dir>`: scores produced lead sheets against
   reference sheets, offline and CPU only (docs/benchmark.md). Not part of
   `npm test`; its own metric tests are.
