@@ -1409,18 +1409,26 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
             // Audit 264: a refused write of the song's marker is tried once,
             // not again on every draw, and "try again" saves it.
             const pageFetch = window.fetch;
+            const refusal = error => Promise.resolve(new Response(JSON.stringify({ok: false, error}),
+                {status: 500, headers: {'Content-Type': 'application/json'}}));
             let refusing = true;
+            let outage = false;
+            let readsDown = false;
             let markerWrites = 0;
             window.fetch = (url, opts) => {
-                if (opts?.method === 'POST' && String(url) === '/api/settings' && String(opts.body).includes('voice-range-notice-harmony')) {
+                const settings = String(url) === '/api/settings';
+                if (settings && opts?.method === 'POST' && String(opts.body).includes('voice-range-notice-harmony')) {
                     markerWrites++;
                     if (refusing) {
-                        return Promise.resolve(new Response(JSON.stringify({ok: false, error: 'probe refused the write'}),
-                            {status: 500, headers: {'Content-Type': 'application/json'}}));
+                        readsDown = outage;
+                        return refusal('probe refused the write');
                     }
                 }
+                if (settings && (opts?.method ?? 'GET') === 'GET' && readsDown)
+                    return refusal('probe refused the read');
                 return pageFetch(url, opts);
             };
+            const savedDirect = async () => (await (await pageFetch('/api/settings')).json()).values;
             try {
                 await pageFetch('/api/settings', {method: 'POST', headers: {'Content-Type': 'application/json'},
                     body: JSON.stringify({changes: {'voice-range-notice-harmony': ''}})});
@@ -1436,6 +1444,28 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
                 seen.refusalInBanner = Boolean(dismiss) && document.getElementById('banner').textContent.includes('probe refused the write');
                 if (dismiss)
                     dismiss.click();
+
+                // Audit 269: the save refused and every read after it too
+                // (the service down), so the page keeps the marker it wrote:
+                // "try again" still shows, and the save was tried once.
+                markerWrites = 0;
+                refusing = true;
+                outage = true;
+                await pageFetch('/api/settings', {method: 'POST', headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({changes: {'voice-range-notice-harmony': ''}})});
+                seen.outageOffersRetry = await until(() => readsDown && retry() && notice().includes('not saved'));
+                await new Promise(r => setTimeout(r, 1500));
+                seen.outageTriedOnce = markerWrites === 1 || 'wrote ' + markerWrites + ' times';
+                refusing = false;
+                outage = false;
+                readsDown = false;
+                if (seen.outageOffersRetry)
+                    retry().click();
+                seen.outageRetrySaves = await until(async () => (await savedDirect())['voice-range-notice-harmony'] === '${SHEET_VIDEO_ID}')
+                    && await until(() => !retry() && notice().startsWith('Harmony kept within your range'));
+                const dismissAgain = [...document.querySelectorAll('#banner button')].find(b => b.textContent === 'Dismiss');
+                if (dismissAgain)
+                    dismissAgain.click();
             } finally {
                 window.fetch = pageFetch;
             }
@@ -1450,7 +1480,7 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
     const rangeSteps = JSON.parse(voiceRes2.value);
     if (Object.values(rangeSteps).some(v => v !== true))
         throw new Error(`the Your voice section or its one-time sheet notice failed: ${voiceRes2.value}`);
-    console.log('settings page: Your voice sets the range from its note lists (other end kept a fifth away), Hear plays the note, and the sheet says once that the harmony part was kept within it, counts notes above it and links back; a refused save of that is tried once and offers "try again"');
+    console.log('settings page: Your voice sets the range from its note lists (other end kept a fifth away), Hear plays the note, and the sheet says once that the harmony part was kept within it, counts notes above it and links back; a refused save of that is tried once and offers "try again", also when the read after it fails');
 
     // 9. Accessibility & responsive layout checks (Audit #151/#153): all 11 switches
     // use aria-checked with real names, timing buttons explain direction visibly,

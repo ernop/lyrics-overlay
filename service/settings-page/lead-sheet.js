@@ -1945,11 +1945,12 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
         const attempt = `${notice.key} ${videoId}`;
         noticeWritesFailed.delete(attempt);
         trackEvent?.('lead_sheet.range_notice', {target: videoId, meta: {kind: notice.kind}});
+        // Drawn again either way: a save of the value the page already
+        // holds (kept from a refused one) changes nothing that redraws.
         set(notice.key, videoId).then(saved => {
-            if (!saved) {
+            if (!saved)
                 noticeWritesFailed.add(attempt);
-                drawNotices();
-            }
+            drawNotices();
         });
     }
 
@@ -1962,7 +1963,10 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
         if (!videoId || !leadSheet)
             return [];
         return rangeNoticesToShow(leadSheet, videoId, key => vals[key]).map(notice => {
-            const failed = notice.record && noticeWritesFailed.has(`${notice.key} ${videoId}`);
+            // Not tied to notice.record: when the read after a refused save
+            // fails too, the page keeps the marker it wrote, and the notice
+            // no longer asks to be recorded although nothing was saved.
+            const failed = noticeWritesFailed.has(`${notice.key} ${videoId}`);
             if (notice.record && open && !failed)
                 recordNotice(notice, videoId);
             const change = el('button', {type: 'button', class: 'link-button', onClick: showVoiceSection}, 'change');
