@@ -51,6 +51,16 @@ test('an L1 sheet writes plain chords: no sixth, seventh or slash bass, and no r
     ]});
     assert.deepEqual(symbols(reduceToLevel(repeats, 'L1')), ['1:0 C', `2:${2 * Q} Am`, '3:0 Bdim', '4:0 Gsus4']);
 
+    // C7 ending a verse, Cmaj7 opening the outro: the outro still opens with its chord.
+    const outro = validateLeadSheet({...sheet,
+        sections: [{bar: 1, label: 'Verse'}, {bar: 3, label: 'Outro'}],
+        chords: [
+            {bar: 1, tick: 0, root: 0, quality: 'dominant7', bass: null},
+            {bar: 3, tick: 0, root: 0, quality: 'major7', bass: null},
+            {bar: 3, tick: 2 * Q, root: 0, quality: 'major', bass: null},
+        ]});
+    assert.deepEqual(symbols(reduceToLevel(outro, 'L1')), ['1:0 C', '3:0 C']);
+
     // A plain form keeps only tones of the chord, at most three, and is its own plain form.
     for (const [quality, {intervals, plain}] of Object.entries(CHORD_QUALITIES)) {
         const kept = CHORD_QUALITIES[plain].intervals;

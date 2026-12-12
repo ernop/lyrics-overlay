@@ -52,7 +52,9 @@ chords"): `reduceToLevel(sheet, 'L1')` writes each chord as its quality's
 `plain` form in `CHORD_QUALITIES` (sixths and sevenths as their triad,
 half-diminished and diminished sevenths as diminished, sus and power
 chords as they are), drops a slash bass, and drops a chord that has
-become the one before it. L2 and L3 keep chords as stored. The
+become the one before it, except one on a section's first beat (a lead
+sheet states the chord again there, and a reader that finds sections by
+chord changes would lose the section). L2 and L3 keep chords as stored. The
 producer's own sheet keeps them as stored at every level, because the
 overlay's views draw and edit it; the service's L1 answer goes through
 `reduceToLevel`. The validator does not require plain chords at L1, so a

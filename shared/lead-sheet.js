@@ -498,15 +498,19 @@ function validateLevelLayers(sheet, tickIndex) {
  * Chords as an L1 sheet writes them (owner, 2026-12-11): each its plain
  * form without a slash bass (C7 -> C, Am7 -> Am, Gmaj7 -> G, D/F# -> D);
  * a chord that becomes the one before it is dropped, since it changes
- * nothing.
+ * nothing, except at a section's first beat, where a lead sheet states
+ * the chord again.
  * @param {any[]} chords
+ * @param {any[]} sections
  */
-function plainChords(chords) {
+function plainChords(chords, sections) {
+    const sectionStarts = new Set(sections.map(section => section.bar));
     const plain = [];
     for (const chord of chords) {
         const quality = CHORD_QUALITIES[chord.quality].plain;
         const last = plain.at(-1);
-        if (last && last.root === chord.root && last.quality === quality)
+        const startsSection = chord.tick === 0 && sectionStarts.has(chord.bar);
+        if (last && last.root === chord.root && last.quality === quality && !startsSection)
             continue;
         plain.push({bar: chord.bar, tick: chord.tick, root: chord.root, quality, bass: null});
     }
@@ -529,7 +533,7 @@ export function reduceToLevel(sheet, level) {
     return {
         ...sheet,
         level,
-        chords: target === 0 ? plainChords(sheet.chords) : sheet.chords,
+        chords: target === 0 ? plainChords(sheet.chords, sheet.sections) : sheet.chords,
         melody: target >= 1 ? sheet.melody : [],
         accompaniment: target >= 2 ? sheet.accompaniment : [],
     };
