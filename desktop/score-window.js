@@ -11,6 +11,7 @@
 import Gdk from 'gi://Gdk?version=3.0';
 import GLib from 'gi://GLib';
 import Gtk from 'gi://Gtk?version=3.0';
+import Pango from 'gi://Pango';
 
 import {
     boxFromGeometry, clampGeometry, geometryFromBox,
@@ -148,16 +149,18 @@ export class ScoreWindow {
      *   monitors: import('./monitors.js').Monitors,
      *   onOpenEditor: () => void,
      *   onContextMenu: () => void,
+     *   onOpenVoiceRange: () => void,
      *   onEditScore: (patch: object) => void,
      *   onEvent?: (event: object) => void,
      * }} opts
      */
-    constructor({settings, monitors, onOpenEditor, onContextMenu, onEditScore, onEvent = null}) {
+    constructor({settings, monitors, onOpenEditor, onContextMenu, onOpenVoiceRange, onEditScore, onEvent = null}) {
         ensureToolbarCss();
         this._settings = settings;
         this._monitors = monitors;
         this._onOpenEditor = onOpenEditor;
         this._onContextMenu = onContextMenu;
+        this._onOpenVoiceRange = onOpenVoiceRange;
         this._onEditScore = onEditScore;
         this._onEvent = onEvent;
 
@@ -409,17 +412,21 @@ export class ScoreWindow {
         this._wordsLbl.get_style_context().add_class('score-win-val');
         bar.pack_start(this._wordsLbl, false, false, 4);
 
-        // What happened to the harmony part: why there is none, or (once,
-        // on the first song it applies to) that the singer's range limited it.
-        this._sheetNoticeBtn = new Gtk.Button({label: '', relief: Gtk.ReliefStyle.NONE, no_show_all: true});
-        this._sheetNoticeBtn.get_style_context().add_class('score-tb-btn');
-        this._sheetNoticeBtn.connect('clicked', () => {
-            if (this._leadSheet?.harmonyError)
-                this.toggleConfigPanel();
-            else
-                this._onContextMenu?.();
-        });
-        bar.pack_start(this._sheetNoticeBtn, false, false, 4);
+        // What happened to the harmony part, in words on the toolbar: why
+        // there is none, or (once, on the first song it applies to) that the
+        // singer's range limited it; with a button to each place it changes.
+        this._sheetNoticeLbl = new Gtk.Label({label: '', xalign: 0, no_show_all: true, ellipsize: Pango.EllipsizeMode.END, max_width_chars: 90});
+        this._sheetNoticeLbl.get_style_context().add_class('score-win-val');
+        bar.pack_start(this._sheetNoticeLbl, false, true, 4);
+        this._harmonyOptionsBtn = new Gtk.Button({label: 'Harmony options', no_show_all: true});
+        this._harmonyOptionsBtn.get_style_context().add_class('score-tb-btn');
+        this._harmonyOptionsBtn.connect('clicked', () => this.toggleConfigPanel());
+        bar.pack_start(this._harmonyOptionsBtn, false, false, 2);
+        this._voiceRangeBtn = new Gtk.Button({label: 'Your range', no_show_all: true});
+        this._voiceRangeBtn.get_style_context().add_class('score-tb-btn');
+        this._voiceRangeBtn.set_tooltip_text('Opens the settings page at Your voice');
+        this._voiceRangeBtn.connect('clicked', () => this._onOpenVoiceRange());
+        bar.pack_start(this._voiceRangeBtn, false, false, 2);
 
         // Hidden on one-voice songs. "Top" shows only the main (black) line.
         this._voiceBtn = new Gtk.Button({label: '2nd voice', no_show_all: true});
@@ -517,10 +524,12 @@ export class ScoreWindow {
         const sheet = this._leadSheet;
         const videoId = this._payload?.videoId ?? null;
         let text = '';
-        let tooltip = null;
+        let harmonyOptions = false;
+        let voiceRange = false;
         if (sheet?.harmonyError) {
-            text = `No harmony part ${this._settings.get_string('score-harmony')} this melody \u00b7 change`;
-            tooltip = `${sheet.harmonyError}. Change Harmony in the sheet options${sheet.harmonyRangeLimited ? ', or your range on the settings page (Your voice)' : ''}.`;
+            text = `No harmony part: ${sheet.harmonyError}`;
+            harmonyOptions = true;
+            voiceRange = sheet.harmonyRangeLimited;
         } else if (sheet && videoId) {
             const [notice] = rangeNoticesToShow(sheet, videoId, key => this._settings.get_string(key));
             if (notice) {
@@ -528,13 +537,16 @@ export class ScoreWindow {
                     this._settings.set_string(notice.key, videoId);
                     this._onEvent?.({action: 'score.range_notice', meta: {kind: notice.kind}});
                 }
-                text = `${notice.text} \u00b7 change`;
-                tooltip = 'Your comfortable range is set on the settings page, under Your voice.';
+                text = notice.text;
+                voiceRange = true;
             }
         }
-        this._sheetNoticeBtn.set_label(text);
-        this._sheetNoticeBtn.set_tooltip_text(tooltip);
-        this._sheetNoticeBtn.set_visible(Boolean(text));
+        this._sheetNoticeLbl.set_label(text);
+        // The whole text when a narrow window cuts it short.
+        this._sheetNoticeLbl.set_tooltip_text(text || null);
+        this._sheetNoticeLbl.set_visible(Boolean(text));
+        this._harmonyOptionsBtn.set_visible(harmonyOptions);
+        this._voiceRangeBtn.set_visible(voiceRange);
     }
 
     _releasePinnedBarsIfNeeded(nextScale) {
@@ -801,6 +813,7 @@ export class ScoreWindow {
         let activeMeasureIndex = -1;
         let activeNoteId = null;
         let activeItemId = null;
+        let activeHarmonyItemId = null;
         let measureProgress = 0;
 
         if (this._leadSheet) {
@@ -810,6 +823,7 @@ export class ScoreWindow {
                 activeMeasureIndex = pos.measureIndex;
                 activeNoteId = pos.activeNoteId;
                 activeItemId = pos.activeItemId;
+                activeHarmonyItemId = pos.activeHarmonyItemId;
                 measureProgress = pos.measureProgress;
             }
         }
@@ -825,6 +839,7 @@ export class ScoreWindow {
             activeMeasureIndex,
             activeNoteId,
             activeItemId,
+            activeHarmonyItemId,
             measureProgress,
             noteNames: s.get_string('score-note-names'),
             paperOpacity: s.get_double('score-background-opacity'),

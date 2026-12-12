@@ -1451,6 +1451,14 @@ function buildScoreGrid() {
 // "Singability limits and the singer's range")
 
 let hearContext = null;
+// The tone playing, so a second Hear replaces it instead of sounding over it.
+let hearNodes = [];
+
+function stopHearing() {
+    // Started nodes may be stopped again: the latest stop time wins.
+    hearNodes.forEach(node => node.stop());
+    hearNodes = [];
+}
 
 function hearNote(midi) {
     const AudioCtor = window.AudioContext || window.webkitAudioContext;
@@ -1460,7 +1468,8 @@ function hearNote(midi) {
     }
     hearContext ??= new AudioCtor();
     hearContext.resume().catch(error => showBanner(`The note could not play: ${error.message}`));
-    schedulePianoVoice(hearContext, midi, hearContext.currentTime + 0.03, 1.2, 0.3, true);
+    stopHearing();
+    hearNodes = schedulePianoVoice(hearContext, midi, hearContext.currentTime + 0.03, 1.2, 0.3, true);
     trackEvent('voice.hear_note', {meta: {midi}});
 }
 
@@ -2468,6 +2477,11 @@ async function start() {
     createLeadSheetModal({model, call, command, set, view, trackEvent});
     buildWorkspace();
     render();
+    // The score window opens /settings#voice to show one section; the page
+    // is built after load, so the browser's own jump to it finds nothing.
+    const section = document.querySelector(`.settings-group[id="${CSS.escape(window.location.hash.slice(1))}"]`);
+    if (section)
+        section.scrollIntoView({block: 'start'});
     trackEvent('ui.page_open', {
         meta: {
             viewport: [window.innerWidth, window.innerHeight],
@@ -2476,6 +2490,9 @@ async function start() {
     });
     window.addEventListener('pagehide', () => {
         trackEvent('ui.page_close', {meta: {durationMs: Math.max(0, Date.now() - pageOpenedAtMs)}}, {immediate: true});
+        stopHearing();
+        hearContext?.close();
+        hearContext = null;
     });
     pollState();
     setInterval(() => {

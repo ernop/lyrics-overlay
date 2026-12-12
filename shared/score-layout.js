@@ -655,7 +655,7 @@ export function buildBeatTimeMap(beats, bpm, duration) {
  */
 export function findActiveLeadSheetPosition(leadSheet, mediaTime) {
     if (!leadSheet || !leadSheet.systems?.length || !Number.isFinite(mediaTime))
-        return {systemIndex: 0, measureIndex: -1, barNumber: null, activeNoteId: null, activeItemId: null, measureProgress: 0};
+        return {systemIndex: 0, measureIndex: -1, barNumber: null, activeNoteId: null, activeItemId: null, activeHarmonyItemId: null, measureProgress: 0};
     const t = mediaTime + 0.04;
     let sysIdx = 0;
     for (let i = 0; i < leadSheet.systems.length; i++) {
@@ -670,6 +670,9 @@ export function findActiveLeadSheetPosition(leadSheet, mediaTime) {
     let barNumber = null;
     let activeNoteId = null;
     let activeItemId = null;
+    // The harmony part's own sounding piece: a tied part note is one piece
+    // per bar or figure, and only the one sounding now lights up.
+    let activeHarmonyItemId = null;
     let measureProgress = 0;
     for (let mi = 0; mi < sys.measures.length; mi++) {
         const m = sys.measures[mi];
@@ -685,10 +688,16 @@ export function findActiveLeadSheetPosition(leadSheet, mediaTime) {
                     break;
                 }
             }
+            for (const it of m.harmonyItems ?? []) {
+                if (it.kind === 'note' && t >= it.start && t <= it.end) {
+                    activeHarmonyItemId = it.id;
+                    break;
+                }
+            }
             break;
         }
     }
-    return {systemIndex: sysIdx, measureIndex, barNumber, activeNoteId, activeItemId, measureProgress};
+    return {systemIndex: sysIdx, measureIndex, barNumber, activeNoteId, activeItemId, activeHarmonyItemId, measureProgress};
 }
 
 /**
@@ -857,23 +866,22 @@ function measureDensityMultiplier(leadSheet, showLyrics) {
     return clampNum(1.0 + Math.max(weightBump, lyricBump), 1.0, 1.38);
 }
 
+// How far the song's notes reach above and below the staff, in steps: the
+// furthest any bar reaches. Rows are all one height and the painter draws
+// each system to its own notes, so a row must hold the tallest system; the
+// 90th percentile this once took (capped at 7 steps) let 46 of 1682
+// systems in the stored songs run into the next (Codex audit 240).
 function measureVerticalExcursion(leadSheet, {minKey = 'minStep', maxKey = 'maxStep'} = {}) {
     const list = leadSheet?.measures?.length ? leadSheet.measures : (leadSheet?.systems ?? []);
-    if (!list.length)
-        return {extraHighSteps: 1.5, extraLowSteps: 1.5};
-    const highs = [];
-    const lows = [];
+    let extraHighSteps = 1.5;
+    let extraLowSteps = 1.5;
     for (const item of list) {
-        highs.push(Number.isFinite(item[maxKey]) ? Math.max(0, Math.min(7, item[maxKey] - STAFF_TOP_STEP)) : 0);
-        lows.push(Number.isFinite(item[minKey]) ? Math.max(0, Math.min(7, STAFF_BOTTOM_STEP - item[minKey])) : 0);
+        if (Number.isFinite(item[maxKey]))
+            extraHighSteps = Math.max(extraHighSteps, item[maxKey] - STAFF_TOP_STEP);
+        if (Number.isFinite(item[minKey]))
+            extraLowSteps = Math.max(extraLowSteps, STAFF_BOTTOM_STEP - item[minKey]);
     }
-    highs.sort((a, b) => a - b);
-    lows.sort((a, b) => a - b);
-    const p90 = arr => arr[Math.min(arr.length - 1, Math.floor(arr.length * 0.9))];
-    return {
-        extraHighSteps: Math.max(1.5, p90(highs)),
-        extraLowSteps: Math.max(1.5, p90(lows)),
-    };
+    return {extraHighSteps, extraLowSteps};
 }
 
 /**

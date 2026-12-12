@@ -593,7 +593,7 @@ function renderSystemSvg(leadSheet, sys, {
             const ny = yFor(it.writtenStep);
             const isSelected = !onHarmonyStaff && selectedNoteId !== null && it.noteId === selectedNoteId;
             const ng = onHarmonyStaff
-                ? svgEl('g', {class: 'ls-harmony-note', 'data-follows-note-id': it.followsNoteId})
+                ? svgEl('g', {class: 'ls-harmony-note', 'data-item-id': it.id})
                 : svgEl('g', {
                     class: `ls-note${isSelected ? ' ls-note-selected' : ''}${it.edited ? ' ls-note-edited' : ''}`,
                     'data-note-id': it.noteId,
@@ -1525,8 +1525,11 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
 
     // White sheet-music paper container
     const paperHeader = el('div', {class: 'ls-paper-head'});
+    // Outside the optional header: a one-time notice is recorded as shown,
+    // so it must show whether or not the header does.
+    const paperNotices = el('div', {class: 'ls-paper-notices'});
     const systemsWrap = el('div', {class: 'ls-systems-wrap'});
-    const paper = el('div', {class: 'ls-paper'}, paperHeader, systemsWrap);
+    const paper = el('div', {class: 'ls-paper'}, paperHeader, paperNotices, systemsWrap);
     const body = el('div', {class: 'ls-body'}, paper);
 
     const dialog = el('div', {
@@ -2027,9 +2030,9 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
                     vals['score-header-title'] !== false ? el('div', {class: 'ls-paper-title'}, titleEl.textContent) : el('div'),
                     el('div', {class: 'ls-paper-meta'}, parts.join(' \u00b7 ')),
                 ),
-                ...rangeNoticeLines(isSample ? null : payload?.videoId ?? null, vals),
             );
         }
+        paperNotices.replaceChildren(...rangeNoticeLines(isSample ? null : payload?.videoId ?? null, vals));
 
         systemsWrap.replaceChildren();
         if (payload?.status === 'running') {
@@ -2191,16 +2194,21 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
                 lastActiveBar = pos.barNumber;
             }
 
-            if (pos.activeItemId !== lastActiveItemId) {
+            // Both staves' sounding pieces: the harmony's changes on its own
+            // where the melody holds a note the part moves under.
+            const activeKey = pos.activeItemId || pos.activeHarmonyItemId ? `${pos.activeItemId}|${pos.activeHarmonyItemId}` : null;
+            if (activeKey !== lastActiveItemId) {
                 for (const h of systemsWrap.querySelectorAll('.ls-note-active-halo[visibility="visible"]'))
                     h.setAttribute('visibility', 'hidden');
                 if (pos.activeItemId) {
                     const noteG = systemsWrap.querySelector(`.ls-note[data-item-id="${CSS.escape(pos.activeItemId)}"] .ls-note-active-halo`);
                     noteG?.setAttribute('visibility', 'visible');
-                    for (const h of systemsWrap.querySelectorAll(`.ls-harmony-note[data-follows-note-id="${CSS.escape(pos.activeNoteId)}"] .ls-note-active-halo`))
-                        h.setAttribute('visibility', 'visible');
                 }
-                lastActiveItemId = pos.activeItemId;
+                if (pos.activeHarmonyItemId) {
+                    const harmonyG = systemsWrap.querySelector(`.ls-harmony-note[data-item-id="${CSS.escape(pos.activeHarmonyItemId)}"] .ls-note-active-halo`);
+                    harmonyG?.setAttribute('visibility', 'visible');
+                }
+                lastActiveItemId = activeKey;
             }
         }
 

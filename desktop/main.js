@@ -115,6 +115,7 @@ class DesktopApp {
             monitors: this._monitors,
             onOpenEditor: () => this._openScoreEditor(),
             onContextMenu: () => this._openSettings('score'),
+            onOpenVoiceRange: () => this._openPage(`${SETTINGS_URI}#voice`, 'voice_range'),
             onEditScore: patch => this._client.command({op: 'editScore', patch}),
             onEvent: event => this._recordEvent(event),
         });
@@ -393,11 +394,16 @@ class DesktopApp {
     }
 
     _openScoreEditor() {
-        const uri = `${SETTINGS_URI}?score=1`;
+        this._openPage(`${SETTINGS_URI}?score=1`, 'score_editor');
+    }
+
+    /** Opens one of the settings page's addresses in the default browser; says so when it cannot. */
+    _openPage(uri, what) {
         try {
             Gio.AppInfo.launch_default_for_uri(uri, null);
-        } catch {
-            this._openSettings();
+        } catch (error) {
+            this._recordEvent({action: 'page.open_failed', meta: {what, error: error.message}});
+            notify('Lyrics overlay page did not open', `${error.message}. The page is ${uri}`);
         }
     }
 }

@@ -305,17 +305,21 @@ function harmonyPart(sheet, mode, range) {
         ? {low: Math.max(near.low, range.low), high: Math.min(near.high, range.high)}
         : near;
     const limited = allowed.low !== near.low || allowed.high !== near.high;
-    if (allowed.high - allowed.low < MIN_VOICE_RANGE) {
-        const names = pitchClassNames(null);
-        const reason = range
-            ? `your range, ${noteLabel(range.low, names)} to ${noteLabel(range.high, names)}, leaves no room for a part ${mode} this melody`
-            : `there is no room for a part ${mode} this melody`;
-        return {part: null, error: reason, limited};
-    }
+    const names = pitchClassNames(null);
+    const noRoom = range
+        ? `your range, ${noteLabel(range.low, names)} to ${noteLabel(range.high, names)}, leaves no room for a part ${mode} this melody`
+        : `there is no room for a part ${mode} this melody`;
+    if (allowed.high - allowed.low < MIN_VOICE_RANGE)
+        return {part: null, error: noRoom, limited};
     const part = {name: 'Harmony', ...allowed};
     const voices = mode === 'below' ? [{name: 'Melody', melody: true}, part] : [part, {name: 'Melody', melody: true}];
     try {
-        return {part: harmonize(sheet, {voices}).parts[0], error: null, limited};
+        const written = harmonize(sheet, {voices}).parts[0];
+        // A part that rests throughout (every melody note too far from the
+        // window to take a note within an octave of it) is no part.
+        if (!written.notes.length)
+            return {part: null, error: noRoom, limited};
+        return {part: written, error: null, limited};
     } catch (error) {
         if (!isHarmonyError(error))
             throw error;

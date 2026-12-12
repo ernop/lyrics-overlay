@@ -601,3 +601,41 @@ test('a range notice shows on the first song it applies to, for as long as that 
     assert.deepEqual(outsideRangeParts(sheet.voiceRange), ['1 note above your range']);
     assert.deepEqual(outsideRangeParts(null), []);
 });
+
+// Codex audit 240: the planner reserved the 90th percentile of the bars'
+// reach above the staff (capped at 7 steps) while the painter draws each
+// system to its own notes, so a system with one high bar ran into the next.
+test('rows reserve the reach of the song\'s highest bar, not a percentile of the bars', () => {
+    const beats = Array.from({length: 81}, (_, i) => i * 0.5);
+    const downbeats = beats.filter((_, i) => i % 4 === 0);
+    // Twenty bars on the staff (E4 to C5), one with a run up to F6 (the
+    // producer folds a lone far note by an octave; a run keeps its height).
+    const notes = downbeats.slice(0, 20).flatMap((t, i) => (i === 13
+        ? [84, 86, 88, 89].map((pitch, k) => ({start: t + k * 0.5, end: t + k * 0.5 + 0.4, pitch}))
+        : [{start: t, end: t + 1.5, pitch: 64 + (i % 9)}]));
+    const sheet = buildLeadSheet({bpm: 120, meter: [4, 4], key: {root: 0, type: 'major'}, beats, downbeats, notes}, {barsPerSystem: 4});
+    const highBar = Math.max(...sheet.measures.map(m => m.maxStep));
+    const plan = planLeadSheetPage(sheet, {width: 1040, height: 760, scale: 1});
+    const sp = 8.4 * plan.effectiveScale;
+    const reach = (highBar - 38) * sp * 0.52 + sp * 1.45; // the painter's room above the staff (F5 is step 38)
+    assert.ok(highBar - 38 > 7, `the high bar reaches past the old cap: ${highBar - 38} steps`);
+    assert.ok(plan.aboveExcursion >= reach - 0.01, `room above ${plan.aboveExcursion.toFixed(1)} for a reach of ${reach.toFixed(1)}`);
+});
+
+// Codex audit 240: every piece of a tied harmony note lit up at once (both
+// painters matched the melody note it follows, on any system).
+test('only the sounding piece of a tied harmony note is active', () => {
+    const beats = Array.from({length: 33}, (_, i) => i * 0.5);
+    const downbeats = beats.filter((_, i) => i % 4 === 0);
+    // A held A4 across the first bar line: tied in the melody and in the part.
+    const notes = [{start: 0, end: 1, pitch: 67}, {start: 1, end: 3, pitch: 69}, {start: 3, end: 4, pitch: 67}];
+    const sheet = buildLeadSheet({bpm: 120, meter: [4, 4], key: {root: 0, type: 'major'}, beats, downbeats, notes,
+        chords: [{start: 0, end: 4, root: 0, quality: 'major'}]}, {barsPerSystem: 4, harmony: 'below'});
+    const pieces = sheet.measures.flatMap(m => m.harmonyItems).filter(it => it.kind === 'note' && it.followsNoteId === '2');
+    assert.equal(pieces.length, 2, 'the part note is tied over the bar line');
+    for (const piece of pieces) {
+        const pos = findActiveLeadSheetPosition(sheet, (piece.start + piece.end) / 2);
+        assert.equal(pos.activeHarmonyItemId, piece.id);
+    }
+    assert.equal(findActiveLeadSheetPosition(sheet, 60).activeHarmonyItemId, null, 'after the song');
+});

@@ -661,10 +661,14 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
                 bar2ForHarmony.dispatchEvent(new MouseEvent('click', {bubbles: true}));
                 await until(() => hasHz(523.25));
                 const withHarmony = triangles();
+                // Audit 240: fewer oscillators after the switch is not enough;
+                // every one scheduled with the part must be stopped at once.
+                const batchWithHarmony = scheduled.filter(r => r.type === 'triangle');
                 scheduled.length = 0;
                 harmonyBtn.click();
                 await until(() => hasHz(523.25));
                 seen.harmonySounds = harmonyBtn.getAttribute('aria-pressed') === 'false' && withHarmony > triangles();
+                seen.harmonyNodesStopped = batchWithHarmony.length > 0 && batchWithHarmony.every(r => r.immediateStop);
                 // Turn on 2nd voice and start MIDI from bar 2 (voice 1 = C5 ~523 Hz, voice 2 = G4 ~392 Hz, 1.33 s sustained).
                 if (midiVoice.getAttribute('aria-pressed') !== 'true')
                     midiVoice.click();
@@ -933,7 +937,7 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
         })()`,
     });
     const voiceSteps = JSON.parse(voices.value);
-    if (!voiceSteps.shown || !voiceSteps.harmonyShown || !voiceSteps.harmonySounds
+    if (!voiceSteps.shown || !voiceSteps.harmonyShown || !voiceSteps.harmonySounds || !voiceSteps.harmonyNodesStopped
         || !voiceSteps.initialVoice2Audio || !voiceSteps.hidden
         || !voiceSteps.usableWhileHidden || !voiceSteps.oldOscsStoppedOnMute
         || !voiceSteps.resumedDurationShortened || !voiceSteps.liveMuteDroppedVoice2
@@ -1319,6 +1323,7 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
             const proto = (window.AudioContext || window.webkitAudioContext).prototype;
             const origCreateOsc = proto.createOscillator;
             const freqs = [];
+            const oscs = [];
             proto.createOscillator = function (...args) {
                 const osc = origCreateOsc.apply(this, args);
                 const origSet = osc.frequency.setValueAtTime.bind(osc.frequency);
@@ -1326,18 +1331,37 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
                     freqs.push(v);
                     return origSet(v, t);
                 };
+                const origStop = osc.stop.bind(osc);
+                osc.stops = 0;
+                osc.stop = when => {
+                    osc.stops += 1;
+                    return origStop(when);
+                };
+                oscs.push(osc);
                 return osc;
             };
             try {
                 hearLow.click();
                 seen.hearPlaysG3 = await until(() => freqs.some(f => Math.abs(f - 196.0) < 1));
+                // Audit 254: a second Hear stops the first tone (its own end
+                // was scheduled once; the replacement stops it again now).
+                const first = oscs.slice();
+                hearLow.click();
+                seen.secondHearStopsFirst = first.length > 0 && first.every(osc => osc.stops === 2) && oscs.length === first.length * 2;
             } finally {
                 proto.createOscillator = origCreateOsc;
             }
+            // Audit 254: the notice is not part of the optional header, so it
+            // shows (and is recorded) with the header off too.
+            await post({'score-show-header': false});
 
             [...document.querySelectorAll('#topbar button')].find(b => b.textContent.trim() === 'Lead sheet').click();
             const notice = () => document.querySelector('.ls-paper-notice')?.textContent ?? '';
             seen.noticeShown = await until(() => notice().startsWith('Harmony kept within your range, G3 to G4'));
+            seen.noticeShownWithoutHeader = await until(() => document.querySelector('.ls-paper-head').hidden
+                && document.querySelector('.ls-paper-notice')?.getBoundingClientRect().height > 0);
+            await post({'score-show-header': true});
+            await until(() => !document.querySelector('.ls-paper-head').hidden);
             seen.notesAboveCounted = /\\d+ notes? above your range/u.test(document.querySelector('.ls-paper-meta')?.textContent ?? '');
             seen.songRecorded = await until(async () => (await saved())['voice-range-notice-harmony'] === '${SHEET_VIDEO_ID}');
             seen.staysForItsSong = notice() !== '';
@@ -2170,6 +2194,31 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
     if (Object.values(mapSeen).some(v => v !== true))
         throw new Error(`a screen-map drag was ended by another pointer, outlived its capture or its box, or kept its hold: ${JSON.stringify({...mapSeen, at: mapAt})}`);
     console.log(`settings page: real-mouse screen-map drags (${mapAt.stage} map) keep their pointer and keep writing, end when capture is lost or a setting they did not write changes (box off, dock, font size), and let go of their hold`);
+
+    // 12. The score window's "Your range" opens /settings#voice: the page,
+    // built after load, shows that section (last: it loads the page again).
+    await session.send('browsingContext.navigate', {context, url: 'about:blank', wait: 'complete'});
+    await session.send('browsingContext.navigate', {context, url: `http://localhost:${port}/settings#voice`, wait: 'complete'});
+    const {result: hashRes} = await session.send('script.evaluate', {
+        target: {context},
+        awaitPromise: true,
+        expression: `(async () => {
+            for (let i = 0; i < 100 && !document.getElementById('voice'); i++)
+                await new Promise(r => setTimeout(r, 50));
+            await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+            const section = document.getElementById('voice');
+            // Built far down the page (after Lyrics and Lead sheet): scrolled to
+            // means at the top, or as far as the page goes with it in view.
+            const page = document.scrollingElement;
+            const top = section ? Math.round(section.getBoundingClientRect().top) : null;
+            const atEnd = page.scrollTop > 0 && page.scrollTop + page.clientHeight >= page.scrollHeight - 2;
+            const ok = top !== null && (Math.abs(top) < 160 || (atEnd && top >= 0 && top < page.clientHeight / 2));
+            return JSON.stringify({ok, top, scrollTop: page.scrollTop, atEnd});
+        })()`,
+    });
+    if (JSON.parse(hashRes.value).ok !== true)
+        throw new Error(`/settings#voice did not open at the Your voice section: ${hashRes.value}`);
+    console.log('settings page: /settings#voice opens at Your voice');
 
     await session.send('session.end', {});
     session.close();

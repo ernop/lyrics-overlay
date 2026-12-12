@@ -14,6 +14,54 @@ function readU32(bytes, offset) {
         | bytes[offset + 3];
 }
 
+/** Each track's name and its notes as {pitch, on, off} in ticks (note-on with velocity 0 ends a note too). */
+function decodeTracks(bytes) {
+    const tracks = [];
+    let pos = 14;
+    while (pos < bytes.length) {
+        const end = pos + 8 + readU32(bytes, pos + 4);
+        let p = pos + 8;
+        let tick = 0;
+        let status = 0;
+        const track = {name: null, notes: []};
+        const sounding = new Map();
+        const varlen = () => {
+            let value = 0;
+            let byte;
+            do {
+                byte = bytes[p++];
+                value = (value << 7) | (byte & 0x7f);
+            } while (byte & 0x80);
+            return value;
+        };
+        while (p < end) {
+            tick += varlen();
+            if (bytes[p] & 0x80)
+                status = bytes[p++];
+            if (status === 0xff) {
+                const type = bytes[p++];
+                const length = varlen();
+                if (type === 0x03)
+                    track.name = new TextDecoder('latin1').decode(bytes.slice(p, p + length));
+                p += length;
+                continue;
+            }
+            const kind = status & 0xf0;
+            const key = bytes[p++];
+            const velocity = kind === 0xc0 || kind === 0xd0 ? null : bytes[p++];
+            if (kind === 0x90 && velocity > 0) {
+                sounding.set(key, tick);
+            } else if (kind === 0x80 || (kind === 0x90 && velocity === 0)) {
+                track.notes.push({pitch: key, on: sounding.get(key), off: tick});
+                sounding.delete(key);
+            }
+        }
+        tracks.push(track);
+        pos = end;
+    }
+    return tracks;
+}
+
 function readU16(bytes, offset) {
     return (bytes[offset] << 8) | bytes[offset + 1];
 }
@@ -344,4 +392,23 @@ test('the harmony practice part plays from its staff and is its own MIDI track',
     const without = text(encodeLeadSheetMidi(sampleLeadSheetForPreview({harmony: 'off'}), {title: 'Sample'}));
     assert.equal(withPart.match(/MTrk/gu).length, without.match(/MTrk/gu).length + 1);
     assert.ok(withPart.includes('Harmony') && !without.includes('Harmony'));
+});
+
+// Codex audit 240: the track's presence was checked, not when its notes
+// sound. Each part note starts and ends on the ticks of the melody note it
+// follows, at the pitch the plan gives it.
+test('the harmony track sounds each part note with the melody note it follows', () => {
+    const sheet = sampleLeadSheetForPreview({harmony: 'below'});
+    const plan = buildMidiPlaybackPlan(sheet);
+    const tracks = decodeTracks(encodeLeadSheetMidi(sheet, {title: 'Sample'}));
+    const melody = tracks.find(track => track.name === 'Melody').notes;
+    const harmony = tracks.find(track => track.name === 'Harmony').notes;
+    assert.equal(harmony.length, plan.harmony.length);
+    assert.deepEqual(harmony.map(note => note.pitch), plan.harmony.map(note => note.midi));
+    harmony.forEach((note, i) => {
+        const followed = melody.find(m => m.on === note.on);
+        assert.ok(followed, `part note ${i} starts with a melody note (tick ${note.on})`);
+        assert.equal(note.off, followed.off, `part note ${i} ends with it`);
+        assert.ok(note.pitch < followed.pitch, `part note ${i} sounds below it`);
+    });
 });

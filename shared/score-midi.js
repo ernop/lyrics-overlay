@@ -94,6 +94,19 @@ export function parseChordSymbolToMidi(symbol, baseOctaveMidi = 48) {
 }
 
 /**
+ * Ends each note of one voice 15 ms before the next starts (never under
+ * 40 ms long), so a repeated note sounds again and no two overlap.
+ * @param {{start: number, end: number}[]} stream
+ */
+function endBeforeNext(stream) {
+    stream.sort((a, b) => a.start - b.start);
+    for (let i = 0; i + 1 < stream.length; i++) {
+        if (stream[i].end > stream[i + 1].start - 0.015)
+            stream[i].end = Math.max(stream[i].start + 0.04, stream[i + 1].start - 0.015);
+    }
+}
+
+/**
  * Builds a clean, edit-aware playback plan from an engraved `leadSheet`
  * (`buildLeadSheet()`), reconstructing tied notes into single sustained notes
  * and computing exact chord spans so both the `.mid` file and the browser
@@ -147,15 +160,8 @@ export function buildMidiPlaybackPlan(leadSheet) {
         }
     }
 
-    // Prevent slight accidental overlap independently within each vocal voice.
-    for (const v of [1, 2]) {
-        const stream = melody.filter(n => n.voice === v);
-        stream.sort((a, b) => a.start - b.start);
-        for (let i = 0; i + 1 < stream.length; i++) {
-            if (stream[i].end > stream[i + 1].start - 0.015)
-                stream[i].end = Math.max(stream[i].start + 0.04, stream[i + 1].start - 0.015);
-        }
-    }
+    for (const v of [1, 2])
+        endBeforeNext(melody.filter(n => n.voice === v));
     melody.sort((a, b) => a.start - b.start || a.voice - b.voice);
     const hasMultipleVoices = melody.some(n => n.voice === 2);
 
@@ -174,6 +180,8 @@ export function buildMidiPlaybackPlan(leadSheet) {
                 harmony.push({noteId: it.noteId, followsNoteId: it.followsNoteId, barNumber: m.barNumber, start: it.start, end: it.end, midi: it.midi});
         }
     }
+    // Sung on the melody's rhythm, so on its articulation too.
+    endBeforeNext(harmony);
 
     // 2. Collect chord change events across measures with clean sustained spans.
     const rawChords = [];

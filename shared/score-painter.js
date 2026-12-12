@@ -418,6 +418,7 @@ function paintLeadSheetSystem(cr, leadSheet, sys, {
     activeMeasureIndex,
     activeNoteId,
     activeItemId,
+    activeHarmonyItemId,
     measureProgress,
     noteNames,
     showMeasureNumbers = true,
@@ -812,7 +813,7 @@ function paintLeadSheetSystem(cr, leadSheet, sys, {
     };
 
     // One staff's notes and rests in a measure; placed notes go to `out` for ties.
-    // A harmony note lights up with the melody note it follows.
+    // A harmony note lights up while it sounds (findActiveLeadSheetPosition).
     const drawNotes = (entries, {yFor, tips, labelY, out, mx0, mx1, onHarmonyStaff}) => {
         let lastNoteLabelRightX = -Infinity;
         for (const p of entries) {
@@ -826,7 +827,7 @@ function paintLeadSheetSystem(cr, leadSheet, sys, {
 
             const ny = yFor(it.writtenStep);
             const isActive = showActiveMeasure && (onHarmonyStaff
-                ? activeNoteId !== null && it.followsNoteId === activeNoteId
+                ? activeHarmonyItemId !== null && it.id === activeHarmonyItemId
                 : (activeItemId !== null && it.id === activeItemId)
                     || (activeItemId === null && activeNoteId !== null && it.noteId === activeNoteId));
 
@@ -1107,6 +1108,7 @@ export function paintLeadSheetPage(cr, leadSheet, {
     activeMeasureIndex = -1,
     activeNoteId = null,
     activeItemId = null,
+    activeHarmonyItemId = null,
     measureProgress = 0,
     noteNames = 'letters',
     paperOpacity = 0.96,
@@ -1335,6 +1337,7 @@ export function paintLeadSheetPage(cr, leadSheet, {
                 activeMeasureIndex: isCurrent ? activeMeasureIndex : -1,
                 activeNoteId: isCurrent ? activeNoteId : null,
                 activeItemId: isCurrent ? activeItemId : null,
+                activeHarmonyItemId: isCurrent ? activeHarmonyItemId : null,
                 measureProgress: isCurrent ? measureProgress : 0,
                 noteNames,
                 showMeasureNumbers,

@@ -2040,9 +2040,16 @@ kbd {
     gap: 1rem;
 }
 
-/* A one-time line under the title: what the singer's range changed. */
+/* A one-time line above the staves: what the singer's range changed. */
+.ls-paper-notices:empty {
+    display: none;
+}
+
+.ls-paper-notices {
+    padding: 0 0.5rem 0.4rem;
+}
+
 .ls-paper-notice {
-    margin-top: 0.2rem;
     font-size: 0.85rem;
     color: #374151;
 }

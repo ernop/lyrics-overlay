@@ -870,9 +870,13 @@ from scratch when they are not.
   page's sheet and the score window. The notice line is shown on the
   first song whose sheet the range changes, for as long as that song's
   sheet is shown, and never on another song (the song is kept in
-  `voice-range-notice-harmony`); in the score window it sits in the
-  toolbar. A range that leaves no room for the part says so where the
-  part would be, with "Change your range".
+  `voice-range-notice-harmony`), outside the sheet's optional header so
+  it shows whether or not the header does. In the score window the line
+  sits in the toolbar, in words, with a "Your range" button that opens
+  the settings page at Your voice (`/settings#voice`). A range that
+  leaves no room for the part says so where the part would be, with
+  "Change your range" (in the score window: the reason, "Harmony
+  options" and "Your range").
 - **A song by name uses the recording of matching length (owner,
   2026-12-11).** Asked for a song by name and artist with no video
   playing, the service searches YouTube signed out and takes the upload

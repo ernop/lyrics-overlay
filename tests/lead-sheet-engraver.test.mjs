@@ -160,3 +160,15 @@ test('a note\'s length for editing counts its pieces hidden by the voice mode', 
     assert.equal(writtenTicks(bottom, 1), 96);
     assert.equal(writtenTicks(bottom, 3), 48);
 });
+
+// Audit 254: a part that rests throughout was taken as a part, and the sheet
+// said the harmony was kept within the range while drawing none.
+test('a harmony part that would rest throughout is refused with the reason', () => {
+    // C4 and C6: every note of a window C#4..G#4 is over an octave from C6
+    // and above C4, so no melody note can take a part note below it.
+    const sheet = engrave(record({notes: [[0, 2, 60], [2, 4, 84]]}), {harmony: 'below', voiceRange: {low: 61, high: 68}});
+    assert.equal(sheet.harmonyStaff, null);
+    assert.equal(sheet.harmonyError, 'your range, C♯4 to G♯4, leaves no room for a part below this melody');
+    assert.equal(sheet.harmonyRangeLimited, true);
+    assert.deepEqual(sheet.rangeNotices, []);
+});

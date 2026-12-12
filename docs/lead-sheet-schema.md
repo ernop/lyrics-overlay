@@ -262,11 +262,17 @@ octave of the melody's range, and engraves it as a second staff:
 clef chosen like the melody's), each measure's `harmonyItems` (notes,
 rests, ties and beams like `items`), the systems' and measures'
 `harmonyMinStep`/`harmonyMaxStep`, and each harmony note's `followsNoteId`
-(the melody note it sounds with, which lights it during playback). A
-`HarmonyError` leaves `harmonyStaff` null and its reason in
-`layout.harmonyError`; the sheet is drawn without the part. The page
-planner counts the staff's band (`harmonyH`), and every painter draws it
-under the lyrics, aligned beat for beat with the melody.
+(the melody note it sounds with). During playback
+`findActiveLeadSheetPosition` names the piece sounding now
+(`activeHarmonyItemId`), so a tied part note lights one piece at a time.
+A `HarmonyError`, or a part that would rest throughout, leaves
+`harmonyStaff` null and its reason in `layout.harmonyError`; the sheet is
+drawn without the part. The page planner counts the staff's band
+(`harmonyH`) from the bar that reaches furthest from the staff, as it does
+for the melody (rows are one height and every system must fit its row),
+and every painter draws it under the lyrics, aligned beat for beat with
+the melody. In MIDI the part has the melody's articulation: each note
+ends 15 ms before the next starts.
 
 With the singer's range set (`voiceRange: {low, high}` from
 `shared/voice-range.js` `voiceRangeOf(settings)`), the part's window is
