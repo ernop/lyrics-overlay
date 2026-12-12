@@ -280,33 +280,85 @@ export function sectionView(section) {
 }
 
 /**
- * Largest one-to-one matching of reference to estimated notes (augmenting
- * paths), using as many `preferred` estimated notes as any largest matching
- * can: they are matched first, and an augmenting path never unmatches a
- * matched note. For each estimated note, the reference note it matched, or -1.
+ * The one-to-one matching of reference to estimated notes with the largest
+ * total weight (the Hungarian method); `weight(r, e)` is a non-negative
+ * integer, 0 where the pair may not match. For each estimated note, the
+ * reference note it matched, or -1. A caller ranks what it wants most by
+ * giving it a weight above the sum of everything below (`levelWeight`), so
+ * the matching is the same whatever order the notes come in.
  */
-export function maxMatching(ref, est, fits, preferred) {
+export function bestMatching(ref, est, weight) {
     const owner = new Array(est.length).fill(-1);
-    const tryRef = (r, seen, allowed) => {
-        for (let e = 0; e < est.length; e++) {
-            if (seen[e] || !allowed(e) || !fits(ref[r], est[e]))
-                continue;
-            seen[e] = true;
-            if (owner[e] < 0 || tryRef(owner[e], seen, allowed)) {
-                owner[e] = r;
-                return true;
+    const rows = ref.map((r, i) => i).filter(i => est.some(e => weight(ref[i], e) > 0));
+    const cols = est.map((e, j) => j).filter(j => rows.some(i => weight(ref[i], est[j]) > 0));
+    if (!rows.length)
+        return owner;
+    // Rows no more than columns; a pair of weight 0 in the assignment is no match.
+    const flip = rows.length > cols.length;
+    const [a, b] = flip ? [cols, rows] : [rows, cols];
+    const table = a.map(x => b.map(y => (flip ? weight(ref[y], est[x]) : weight(ref[x], est[y]))));
+    const n = a.length;
+    const m = b.length;
+    const u = new Array(n + 1).fill(0);
+    const v = new Array(m + 1).fill(0);
+    const p = new Array(m + 1).fill(0);
+    const way = new Array(m + 1).fill(0);
+    for (let i = 1; i <= n; i++) {
+        p[0] = i;
+        let j0 = 0;
+        const minv = new Array(m + 1).fill(Infinity);
+        const used = new Array(m + 1).fill(false);
+        do {
+            used[j0] = true;
+            const i0 = p[j0];
+            let delta = Infinity;
+            let j1 = 0;
+            for (let j = 1; j <= m; j++) {
+                if (used[j])
+                    continue;
+                const cur = -table[i0 - 1][j - 1] - u[i0] - v[j];
+                if (cur < minv[j]) {
+                    minv[j] = cur;
+                    way[j] = j0;
+                }
+                if (minv[j] < delta) {
+                    delta = minv[j];
+                    j1 = j;
+                }
             }
-        }
-        return false;
-    };
-    for (const allowed of [e => preferred(est[e]), () => true]) {
-        const matched = new Set(owner);
-        for (let r = 0; r < ref.length; r++) {
-            if (!matched.has(r))
-                tryRef(r, new Array(est.length).fill(false), allowed);
-        }
+            for (let j = 0; j <= m; j++) {
+                if (used[j]) {
+                    u[p[j]] += delta;
+                    v[j] -= delta;
+                } else {
+                    minv[j] -= delta;
+                }
+            }
+            j0 = j1;
+        } while (p[j0] !== 0);
+        do {
+            const j1 = way[j0];
+            p[j0] = p[j1];
+            j0 = j1;
+        } while (j0);
+    }
+    for (let j = 1; j <= m; j++) {
+        if (!p[j] || table[p[j] - 1][j - 1] <= 0)
+            continue;
+        const [r, e] = flip ? [b[j - 1], a[p[j] - 1]] : [a[p[j] - 1], b[j - 1]];
+        owner[e] = r;
     }
     return owner;
+}
+
+/**
+ * Weights that rank wishes: `levelWeight(count)(first, second, ...)` adds
+ * each wish met, the first worth more than all the later ones over any
+ * matching of at most `count` pairs, the second more than all after it.
+ */
+export function levelWeight(count) {
+    const unit = count + 1;
+    return (...wishes) => wishes.reduce((sum, met, k) => sum + (met ? unit ** (wishes.length - 1 - k) : 0), 0);
 }
 
 /**
@@ -320,10 +372,12 @@ export function scoreSectionMelody(ref, estMelody, tol = ONSET_TOLERANCE_SECONDS
     const inside = note => note.start >= ref.start && note.start < ref.end;
     let best = {f1: 0, precision: 0, recall: 0, octaveShift: 0, estNotes: est.filter(inside).length};
     for (let shift = -OCTAVE_RADIUS; shift <= OCTAVE_RADIUS; shift++) {
-        // Inside notes first: matching a note outside the section when one
-        // inside would do leaves the inside one counted as wrong.
-        const owner = maxMatching(ref.melody, est,
-            (r, e) => Math.abs(r.start - e.start) <= tol && r.midi + 12 * shift === e.midi, inside);
+        // As many matches as can be, then inside notes first: matching a note
+        // outside the section when one inside would do leaves the inside one
+        // counted as wrong.
+        const level = levelWeight(est.length);
+        const owner = bestMatching(ref.melody, est,
+            (r, e) => (Math.abs(r.start - e.start) <= tol && r.midi + 12 * shift === e.midi ? level(true, inside(e)) : 0));
         const matched = owner.filter(r => r >= 0).length;
         const estNotes = est.filter((note, e) => inside(note) || owner[e] >= 0).length;
         const precision = estNotes ? matched / estNotes : 0;
@@ -340,10 +394,11 @@ const BREAKDOWN_TOLERANCE_SECONDS = 0.1;
 
 /**
  * Where a section's melody is lost (docs/benchmark.md, "Melody: where the
- * notes go"), at 100 ms with the octave shift of the 100 ms score. The hits
- * are the score's own matching (onset and pitch); the reference and
- * estimated notes left over are then matched on onset alone, so a right
- * note is never spent on a wrong one. Each reference note is hit, given
+ * notes go"), at 100 ms with the octave shift of the 100 ms score. One
+ * matching on onset: as many hits (onset and pitch) as the score finds,
+ * then as many onsets as can be, so a right note is never spent on a
+ * wrong one and no note is left over for want of trying another pairing.
+ * Each reference note is hit, given
  * another pitch at its onset, held over (no onset of its own, but an
  * estimated note started before it, in this section or before, still
  * sounds), or unsung. Each estimated note inside the section is matched,
@@ -354,13 +409,13 @@ export function melodyBreakdown(ref, estMelody, octaveShift) {
     const est = estMelody.filter(note => note.start >= ref.start - tol && note.start < ref.end + tol);
     const inside = note => note.start >= ref.start && note.start < ref.end;
     const onset = (r, e) => Math.abs(r.start - e.start) <= tol;
-    const hits = maxMatching(ref.melody, est, (r, e) => onset(r, e) && r.midi + 12 * octaveShift === e.midi, inside);
-    const hitRefs = new Set(hits.filter(r => r >= 0));
-    const leftRefs = ref.melody.map((note, r) => r).filter(r => !hitRefs.has(r));
-    const leftEst = est.map((note, e) => e).filter(e => hits[e] < 0);
-    const others = maxMatching(leftRefs.map(r => ref.melody[r]), leftEst.map(e => est[e]), onset, inside);
-    const otherRefs = new Set(others.filter(k => k >= 0).map(k => leftRefs[k]));
-    const matchedEst = new Set([...hits.flatMap((r, e) => (r >= 0 ? [e] : [])), ...others.flatMap((k, i) => (k >= 0 ? [leftEst[i]] : []))]);
+    const right = (r, e) => r.midi + 12 * octaveShift === e.midi;
+    const level = levelWeight(est.length);
+    // Most hits, then most onsets matched, then inside notes first.
+    const owner = bestMatching(ref.melody, est, (r, e) => (onset(r, e) ? level(right(r, e), true, inside(e)) : 0));
+    const hitRefs = new Set(owner.filter((r, e) => r >= 0 && right(ref.melody[r], est[e])));
+    const otherRefs = new Set(owner.filter((r, e) => r >= 0 && !right(ref.melody[r], est[e])));
+    const matchedEst = new Set(owner.flatMap((r, e) => (r >= 0 ? [e] : [])));
     const counts = {hit: hitRefs.size, wrongPitch: otherRefs.size, heldOver: 0, unsung: 0, matched: 0, split: 0, inRest: 0};
     ref.melody.forEach((note, r) => {
         if (hitRefs.has(r) || otherRefs.has(r))

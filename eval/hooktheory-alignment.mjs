@@ -16,7 +16,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {DURATION_TOLERANCE_SECONDS, MISALIGNED_SECTIONS, SUNG_SECTION_SHARE, beatClock, coveredShare, maxMatching, sectionView} from './hooktheory.mjs';
+import {DURATION_TOLERANCE_SECONDS, MISALIGNED_SECTIONS, SUNG_SECTION_SHARE, beatClock, bestMatching, coveredShare, levelWeight, sectionView} from './hooktheory.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 /** Pitch is tracked this far beyond each section, so it can be shifted by up to SHIFT_RANGE. */
@@ -25,6 +25,8 @@ const SHIFT_RANGE_SECONDS = 1.0;
 const SHIFT_STEP_SECONDS = 0.02;
 /** An extractor note starting this close to a reference note's onset is that note's own. */
 const ONSET_SECONDS = 0.1;
+/** eval/sung-pitch.py's hop: 160 samples at 16 kHz. */
+export const TRACK_HOP_SECONDS = 0.01;
 
 /** -6..5: pitch-class difference. */
 const pitchClassStep = semitones => ((((semitones % 12) + 18) % 12) - 6);
@@ -129,17 +131,17 @@ export function beatOffset(rawSections, beats) {
 /**
  * Over the reference notes the singer sings as written (same pitch class),
  * what the extractor wrote, onset first. Each extracted note serves one
- * reference onset (within 100 ms), matched one-to-one: notes with the
- * pitch class first (right), then any (otherPitch). A reference note left
- * without one is covered by a note started before its onset, with the
- * pitch class (merged: two sung notes written as one) or another (ranOn);
- * else a note starts later inside it (late); else nothing (none).
+ * reference onset (within 100 ms), in the one-to-one matching with the
+ * most notes of the pitch class (right), then the most onsets (the rest
+ * otherPitch). A reference note left without one is covered by a note
+ * started before its onset, with the pitch class (merged: two sung notes
+ * written as one) or another (ranOn); else a note no onset took starts
+ * later inside it (late); else nothing (none).
  */
 export function extractorOnAgreedNotes(sections, tracks, tuningSemitones, notes) {
     const counts = {agreed: 0, right: 0, otherPitch: 0, merged: 0, ranOn: 0, late: 0, none: 0};
     const samePitch = (note, n) => pitchClassStep(n.midi - note.midi) === 0;
     const atOnset = (note, n) => Math.abs(n.start - note.start) <= ONSET_SECONDS;
-    const all = () => true;
     sections.forEach((ref, i) => {
         const agreed = ref.melody.filter(note => {
             const sung = sungPitch(tracks[i], note, tuningSemitones);
@@ -147,20 +149,21 @@ export function extractorOnAgreedNotes(sections, tracks, tuningSemitones, notes)
         });
         counts.agreed += agreed.length;
         const near = notes.filter(n => agreed.some(note => atOnset(note, n)));
-        const rightOwner = maxMatching(agreed, near, (note, n) => atOnset(note, n) && samePitch(note, n), all);
-        const right = new Set(rightOwner.filter(r => r >= 0));
-        const leftRefs = agreed.filter((note, r) => !right.has(r));
-        const otherOwner = maxMatching(leftRefs, near.filter((n, e) => rightOwner[e] < 0), atOnset, all);
-        const other = new Set(otherOwner.filter(r => r >= 0));
-        counts.right += right.size;
-        counts.otherPitch += other.size;
-        leftRefs.forEach((note, r) => {
-            if (other.has(r))
+        const level = levelWeight(near.length);
+        const owner = bestMatching(agreed, near, (note, n) => (atOnset(note, n) ? level(samePitch(note, n), true) : 0));
+        const taken = new Set(near.filter((n, e) => owner[e] >= 0));
+        const matched = new Set(owner.filter(r => r >= 0));
+        owner.forEach((r, e) => {
+            if (r >= 0)
+                counts[samePitch(agreed[r], near[e]) ? 'right' : 'otherPitch']++;
+        });
+        agreed.forEach((note, r) => {
+            if (matched.has(r))
                 return;
             const sounding = notes.filter(n => n.start < note.start && n.end > note.start + ONSET_SECONDS / 2);
             if (sounding.length)
                 counts[sounding.some(n => samePitch(note, n)) ? 'merged' : 'ranOn']++;
-            else if (notes.some(n => n.start >= note.start && n.start < note.end))
+            else if (notes.some(n => !taken.has(n) && n.start >= note.start && n.start < note.end))
                 counts.late++;
             else
                 counts.none++;
@@ -195,7 +198,7 @@ export function checkTracks(where, tracks, spans) {
     if (!Array.isArray(tracks) || tracks.length !== spans.length)
         throw new Error(`${where}: ${Array.isArray(tracks) ? tracks.length : 'no'} pitch tracks for ${spans.length} spans`);
     tracks.forEach((track, i) => {
-        if (!(track?.start === spans[i][0] && Number.isFinite(track.hop) && track.hop > 0 && Array.isArray(track.midi)
+        if (!(track?.start === spans[i][0] && track.hop === TRACK_HOP_SECONDS && Array.isArray(track.midi)
             && track.midi.every(midi => midi === null || Number.isFinite(midi))))
             throw new Error(`${where}: pitch track ${i} is not a track of span ${JSON.stringify(spans[i])}`);
         const frames = Math.round((spans[i][1] - spans[i][0]) / track.hop);

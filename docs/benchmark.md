@@ -971,10 +971,13 @@ steps after GAME lost the difference:
   heard words are rarely that close, so the merge rejoined 3,031 of
   them. On GAME's raw notes it costs 6.2 points at 50 ms (48.4 %) and
   more than doubles held-over notes (27 %). It is deleted. Extracting
-  all 44 recordings again without it: sung-section melody F1 39.6 / 46.0
-  / 49.6 % to 43.8 / 50.7 / 54.1 %, held over 25 % to 12 %, split 16 %
-  either way, all sections 32 % to 35 %; chords and downbeats are
-  unchanged. On the certain notes of the alignment check (singer and
+  all 44 recordings again without it, the extractor's record (the notes
+  the scorer reads, before the sheet producer simplifies them) scores
+  sung-section melody F1 39.6 / 46.0 / 49.6 % to 43.8 / 50.7 / 54.1 %,
+  held over 25 % to 11 %, split 16 % either way, all sections 32 % to
+  35 %; chords and downbeats are unchanged. The producer still keeps one
+  note a tick, so a repeat quicker than its grid can still vanish from
+  the simplified sheet. On the certain notes of the alignment check (singer and
   reference agree, 1,453), GAME's note at the onset has the pitch for
   71 % (58 % before), another pitch 19 % (16 %), and an earlier note runs
   over the onset 9 % (24 %).
@@ -986,11 +989,14 @@ steps after GAME lost the difference:
   second note under 37 % of the lead's notes and puts 3,063 of them
   (21 %) above the lead, mostly 2 to 5 and 10 to 11 semitones up; the
   melody falls from 54.6 / 63.0 / 67.2 % to 44.2 / 51.0 / 54.5 %. With
-  voice 1 kept as the lead's notes nothing is lost. All 33 recordings
-  with sung sections came out with two voices. Which line is the melody
-  is the owner's decision (product.md says "voice 1 upper melody"), asked
-  as summon 183; the remaining "another pitch" share above is mostly
-  this.
+  voice 1 kept as the lead's notes nothing is lost. That 10 points is an
+  estimate from the CQT source alone, on GAME's notes. On the real
+  records (both sources), of the 281 certain notes where voice 1 starts
+  another pitch at the onset, 215 have the right pitch class starting in
+  voice 2 there: the lead's note, made voice 2. All 33 recordings with
+  sung sections came out with two voices. Which line is the melody is
+  the owner's decision (product.md says "voice 1 upper melody"), asked
+  as summon 186.
 
 **GAME stays the segmenter.** On the same raw-note footing:
 
@@ -1019,9 +1025,17 @@ note (start, end and pitch) for 60 % of notes; pooled F1 moves 0.7
 points (54.6 / 53.9 % at 50 ms). Five recordings changed key between
 the two extractions above, all with key margins of 0.04 or less (key
 reads GAME's notes): key score 75 % to 70 %, a run-to-run flip, not the
-merge's (it runs after the key is chosen). A difference under a point
-between two extractions is noise.
+merge's (it runs after the key is chosen). Two runs alone differ by
+0.7 points, so a difference of that size between two single extractions
+cannot be told from it; the merge's 4.2 points can.
 
 Answer: no segmenter tried beats GAME's; the loss was the extractor's.
-The merge is gone (+4.2 points at 50 ms end to end); making voice 1 the
-lead's notes would recover about 10 more, pending summon 183.
+The merge is gone (+4.2 points at 50 ms on the extractor's record);
+making voice 1 the lead's notes would recover an estimated 10 more,
+pending summon 186.
+
+The breakdown and the alignment check match notes in one weighted
+matching (`bestMatching`: most right notes, then most onsets, then notes
+inside the section), so their counts do not depend on the order notes
+are listed in; the first two-step matching could leave a note unpaired
+(Codex audit 302). On today's records the counts moved by one note.

@@ -84,6 +84,14 @@ test('on notes sung as written, the extractor\'s note is judged by its onset fir
     const rapid = {melody: [{start: 10, end: 10.08, midi: 62}, {start: 10.08, end: 10.5, midi: 62}]};
     assert.deepEqual(extractorOnAgreedNotes([rapid], [sungTwice], 0, [{start: 10, end: 10.5, midi: 62}]),
         {agreed: 2, right: 1, otherPitch: 0, merged: 1, ranOn: 0, late: 0, none: 0});
+    // D then E 80 ms apart, Es written at 10.02 and 10.15 s: the E at 10.15
+    // is the E's, the one at 10.02 the D's onset, in either list order.
+    const dThenE = {melody: [{start: 10, end: 10.08, midi: 62}, {start: 10.08, end: 10.5, midi: 64}]};
+    const sungDThenE = {start: 9.9, hop: HOP, midi: Array.from({length: 70}, (_, k) => (9.9 + k * HOP < 10.08 ? 74 : 76))};
+    const twoEs = [{start: 10.02, end: 10.15, midi: 64}, {start: 10.15, end: 10.5, midi: 64}];
+    const both = {agreed: 2, right: 1, otherPitch: 1, merged: 0, ranOn: 0, late: 0, none: 0};
+    assert.deepEqual(extractorOnAgreedNotes([dThenE], [sungDThenE], 0, twoEs), both);
+    assert.deepEqual(extractorOnAgreedNotes([dThenE], [sungDThenE], 0, [...twoEs].reverse()), both);
 });
 
 test('pitch tracks are checked alike from the cache and from the tracker', () => {
@@ -92,6 +100,8 @@ test('pitch tracks are checked alike from the cache and from the tracker', () =>
     checkTracks('case', [whole], spans);
     assert.throws(() => checkTracks('case', [], spans), /0 pitch tracks for 1 spans/);
     assert.throws(() => checkTracks('case', [{...whole, hop: 0}], spans), /not a track of span/);
+    // A hop other than the tracker's would make any length look whole.
+    assert.throws(() => checkTracks('case', [{start: 8.9, hop: 5, midi: []}], spans), /not a track of span/);
     assert.throws(() => checkTracks('case', [{...whole, midi: whole.midi.slice(0, 300)}], spans), /300 frames for a span of 500/);
     const caseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'alignment-'));
     try {

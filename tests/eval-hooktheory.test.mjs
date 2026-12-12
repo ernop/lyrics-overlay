@@ -6,8 +6,8 @@ import test from 'node:test';
 
 import {ExtractorFailure, caseInput, extractAll, keepStemsOption, pruneStems} from '../eval/extract-corpus.mjs';
 import {
-    MAX_SECTIONS_PER_RECORDING, MISALIGNED_SECTIONS, beatClock, chordClass, chordsFromLabels, eligibleSection, extractionFailureKind, melodyBreakdown, parseHarteLabel, poolScores, sampleSections,
-    scoreCorpus, scoreHooktheoryCase, scoreSectionChords, scoreSectionMelody, sectionView,
+    MAX_SECTIONS_PER_RECORDING, MISALIGNED_SECTIONS, beatClock, bestMatching, chordClass, chordsFromLabels, eligibleSection, extractionFailureKind, melodyBreakdown, parseHarteLabel, poolScores, sampleSections,
+    levelWeight, scoreCorpus, scoreHooktheoryCase, scoreSectionChords, scoreSectionMelody, sectionView,
 } from '../eval/hooktheory.mjs';
 import {CHORD_QUALITIES} from '../shared/lead-sheet.js';
 
@@ -225,6 +225,13 @@ test('the melody breakdown says where each note went, and only sections at least
     // Two right notes 80 ms apart are both hits, not swapped into two wrong pitches.
     const close = {...ref, melody: [{start: at(0), end: at(0) + 0.08, midi: 64}, {start: at(0) + 0.08, end: at(1), midi: 67}]};
     assert.deepEqual(melodyBreakdown(close, close.melody, 0), {hit: 2, wrongPitch: 0, heldOver: 0, unsung: 0, matched: 2, split: 0, inRest: 0});
+    // D then E 80 ms apart, two Es written 20 ms and 70 ms after the D: one
+    // hit and one other pitch, whichever order the notes are listed in.
+    const quick = {...ref, melody: [{start: at(0), end: at(0) + 0.08, midi: 62}, {start: at(0) + 0.08, end: at(1), midi: 64}]};
+    const twoEs = [{start: at(0) + 0.02, end: at(0) + 0.15, midi: 64}, {start: at(0) + 0.15, end: at(1), midi: 64}];
+    const expected = {hit: 1, wrongPitch: 1, heldOver: 0, unsung: 0, matched: 2, split: 0, inRest: 0};
+    assert.deepEqual(melodyBreakdown(quick, twoEs, 0), expected);
+    assert.deepEqual(melodyBreakdown(quick, [...twoEs].reverse(), 0), expected);
     // A note sounding from before the section is held over, not unsung.
     const before = melodyBreakdown(ref, [{start: at(0) - 0.5, end: at(0) + 0.6, midi: 64}], 0);
     assert.deepEqual([before.heldOver, before.unsung], [1, 3]);
@@ -388,4 +395,26 @@ test('another recognizer\'s Harte labels are read as root and quality, its no-ch
     const {time} = scoreSectionChords(ref, chords);
     assert.equal(time.rootHit, 4, 'the A sus4 has the Am7\'s root');
     assert.equal(time.triadHit, 2, 'but not its triad');
+});
+
+test('the best matching ranks its wishes and does not depend on the order of the notes', () => {
+    const near = (r, e) => Math.abs(r.at - e.at) <= 1;
+    const level = levelWeight(3);
+    const weight = (r, e) => (near(r, e) ? level(r.pitch === e.pitch, true) : 0);
+    const ref = [{at: 0, pitch: 1}, {at: 1, pitch: 2}];
+    // One right pair beats two other pairs.
+    const est = [{at: 0.5, pitch: 2}, {at: 1.8, pitch: 9}];
+    assert.deepEqual(bestMatching(ref, est, weight), [1, -1]);
+    assert.deepEqual(bestMatching(ref, [...est].reverse(), weight), [-1, 1]);
+    // With the right pairs as many as can be, then the most pairs, in either order.
+    const two = [{at: 0.9, pitch: 2}, {at: 0.1, pitch: 2}];
+    for (const list of [two, [...two].reverse()]) {
+        const owner = bestMatching(ref, list, weight);
+        assert.deepEqual([owner.filter(r => r >= 0).length, owner.filter((r, e) => r === 1).length], [2, 1]);
+    }
+    // More reference notes than estimated ones, and pairs that may not match.
+    assert.deepEqual(bestMatching([{at: 0}, {at: 5}, {at: 10}], [{at: 9.5}], (r, e) => (near(r, e) ? 1 : 0)), [2]);
+    assert.deepEqual(bestMatching([{at: 0}], [{at: 3}], (r, e) => (near(r, e) ? 1 : 0)), [-1]);
+    // With at most 3 pairs: a first wish is worth 4 of two, a second 4 and a third 1 of three.
+    assert.deepEqual([level(true, false), level(false, true, true), level(true, false, false)], [4, 5, 16]);
 });
