@@ -1336,7 +1336,7 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
         const width = [...document.querySelectorAll('input[type="range"]')].find(i => i.getAttribute('aria-label') === 'Ring width');
         const realFetch = window.fetch;
         const probe = {realFetch, posts: 0, polls: 0, width, cellOf: width.closest('.cell-slider'),
-            writes: [], writesDone: 0, gate: null, slowGet: null, failNext: ''};
+            writes: [], writesDone: 0, commands: 0, gate: null, slowGet: null, failNext: ''};
         const WRITE_PATHS = ['/api/settings', '/api/settings/reset', '/api/pitch/fit'];
         const opened = () => {
             let open;
@@ -1379,6 +1379,10 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
                 slow.state = 'asked';
             const answer = await realFetch(url, init);
             if (slow) {
+                // The answer is in hand (its values read) before the probe lets
+                // the page write, so it is certainly older than the write.
+                slow.values = (await answer.clone().json()).values;
+                slow.state = 'captured';
                 await slow.promise;
                 slow.state = 'answered';
             }
@@ -1386,6 +1390,8 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
                 probe.writesDone++;
             if (settings && init?.method === 'GET')
                 probe.polls++;
+            if (path === '/api/command' && answer.ok)
+                probe.commands++;
             return answer;
         };
         probe.until = async test => {
@@ -1571,7 +1577,7 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
 
             seen.lateSetup = await custom();
             const slow = p.slowNextGet();
-            seen.pollAsked = await p.until(() => slow.state === 'asked');
+            seen.oldAnswerCaptured = await p.until(() => slow.state === 'captured') && slow.values['text-border-2-width'] === 0.2;
             const done = p.writesDone;
             thicker.click();
             seen.writeDone = await p.until(() => p.writesDone > done);
@@ -1607,6 +1613,15 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
             seen.serviceValueBack = await p.until(() => p.chips()[1].textContent.includes('20%'));
             thicker.click();
             seen.writeAfterFailure = await p.until(async () => await ring2() === 0.21);
+            // The page has handled that write's answer once it polls again.
+            seen.writeHandled = await settled();
+            const tooFast = [...document.querySelectorAll('button')].find(b => b.textContent.startsWith('Too fast'));
+            const tooSlow = [...document.querySelectorAll('button')].find(b => b.textContent.startsWith('Too slow'));
+            const commandsBefore = p.commands;
+            tooFast.click();
+            seen.commandAnswered = await p.until(() => p.commands > commandsBefore) && await settled();
+            tooSlow.click();
+            seen.commandUndone = await p.until(() => p.commands > commandsBefore + 1) && await settled();
             seen.failureStays = !banner.hidden && banner.textContent.includes('Not reset');
             // A missing Dismiss (the banner already gone) is a failed check, not a skipped one.
             const dismiss = () => {
@@ -1616,6 +1631,23 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
                 return Boolean(button) && banner.hidden;
             };
             seen.dismissed = dismiss();
+
+            // A drag's own write refused: the drag ends and the page shows the
+            // service's value while the pointer is still down.
+            seen.refusedDragSetup = await custom();
+            p.chips()[1].click();
+            p.pointer('pointerdown', p.width);
+            p.failNext = '/api/settings';
+            p.move('900');
+            seen.refusedDragBanner = await p.until(() => !banner.hidden && banner.textContent.includes('Not saved'));
+            seen.refusedDragShowsService = await p.until(() => p.chips()[1].textContent.includes('20%') && p.thumbAgrees());
+            await p.afterPolls(1);
+            p.posts = 0;
+            p.move('950');
+            await p.afterPolls(2);
+            seen.refusedDragEnded = p.posts === 0 && await ring2() === 0.2;
+            p.pointer('pointerup', document.body);
+            seen.refusedDismissed = dismiss();
 
             const fit = [...document.querySelectorAll('button')].find(b => b.textContent === 'Fit to last 30 s');
             const gate2 = p.gatePosts();
@@ -1652,7 +1684,7 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
     delete ringSeen.pos;
     if (Object.values(ringSeen).some(v => v !== true))
         throw new Error(`a ring or border chosen on this page mid-drag did not cancel the drag, or arrow keys did not edit the ring shown: ${JSON.stringify(ringSeen)}`);
-    console.log('settings page: a ring chip, Double, Glow, None, Auto or Reset rings chosen on this page mid-drag cancels the drag; real arrow keys then edit the ring shown; one write at a time, in order: a reset wins over a queued write, Fit waits behind a write; a poll answered after a write is dropped; a Reset that changes nothing ends a drag; a failed reset shows the service value and stays up until dismissed');
+    console.log('settings page: a ring chip, Double, Glow, None, Auto or Reset rings chosen on this page mid-drag cancels the drag; real arrow keys then edit the ring shown; one write at a time, in order: a reset wins over a queued write, Fit waits behind a write; a poll answered after a write is dropped; a Reset that changes nothing ends a drag; a failed reset shows the service value and stays up, through a later write and a command, until dismissed; a refused drag write ends the drag');
 
     // 11. Screen-map drags with a real mouse (WebDriver input actions, so
     // pointer capture is real), on the score box placed where nothing else

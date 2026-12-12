@@ -288,11 +288,18 @@ test('browser probes click and dispatch on elements they found, never through op
 test('the settings page writes settings only through its ordered queue', () => {
     // A write sent around the queue (Fit once posted directly) can land
     // before an older queued one and be overwritten, and a poll asked before
-    // it is not dropped. flush() posts op.path; nothing posts a settings path.
+    // it is not dropped. All HTTP goes through call() (telemetry aside), and
+    // the paths that write settings appear only as queued operations.
     const dir = path.join(ROOT, 'service', 'settings-page');
-    const direct = fs.readdirSync(dir).filter(name => name.endsWith('.js')).flatMap(name =>
-        fs.readFileSync(path.join(dir, name), 'utf8').split('\n')
-            .map((text, i) => ({where: `${name}:${i + 1}`, text}))
-            .filter(({text}) => /(call\('POST',|post\()\s*'\/api\/(settings|pitch\/fit)/.test(text)));
-    assert.deepEqual(direct.map(({where}) => where), []);
+    const lines = fs.readdirSync(dir).filter(name => name.endsWith('.js')).flatMap(name =>
+        fs.readFileSync(path.join(dir, name), 'utf8').split('\n').map((text, i) => ({where: `${name}:${i + 1}`, text})));
+    const outside = (pattern, allowed) => lines
+        .filter(({text}) => pattern.test(text) && !allowed.some(ok => ok.test(text)))
+        .map(({where, text}) => `${where}: ${text.trim()}`);
+    assert.deepEqual(outside(/\bfetch\(/u, [/await fetch\(path, \{/u, /fetch\('\/api\/telemetry'/u]), [],
+        'only call() and the telemetry sender may fetch');
+    assert.deepEqual(outside(/'\/api\/(settings\/reset|pitch\/fit)'/u, [/enqueue\(\{path: '/u]), [],
+        'reset and Fit paths may appear only as queued operations');
+    assert.deepEqual(outside(/'\/api\/settings'/u, [/enqueue\(\{path: '\/api\/settings'/u, /call\('GET', '\/api\/settings'\)/u, /=== '\/api\/settings'/u]), [],
+        'the settings path may appear only as a queued change, a read, or the queue merging changes');
 });

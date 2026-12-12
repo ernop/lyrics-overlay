@@ -404,8 +404,10 @@ async function flush() {
         model.sending = false;
     }
     // What the page showed for a failed write never reached the service:
-    // show what it has instead.
+    // show what it has instead. A drag on those keys ends first, since
+    // holding them would keep the failed value up until it is let go.
     if (failed) {
+        endDragsOn(op.keys, null);
         try {
             await readSettings();
         } catch {
@@ -416,13 +418,13 @@ async function flush() {
 }
 
 // Commands act on the song, never on settings (those go through enqueue).
+// An error banner stays until dismissed: a command succeeding does not undo
+// an earlier failure.
 async function post(path, body) {
     try {
         const answer = await call('POST', path, body);
         if (answer?.ok === false && answer.error)
             showBanner(answer.error);
-        else
-            showBanner('');
         await pollState();
     } catch (error) {
         showBanner(error.message);
