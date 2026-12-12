@@ -818,3 +818,10 @@ from scratch when they are not.
   settings page says why the new run failed. A failed run used to replace
   the sheet with the error, which in a batch of sixty would have taken
   sheets away for a passing download or GPU failure.
+- **Settings-page race work is finished (owner, 2026-12-11).** After
+  twelve audit rounds on settings writes and drags (one ordered write
+  queue, failures shown until dismissed, drags ending on changes they did
+  not make), the owner ended the work: faults that need a refused write
+  or a lost service plus a second action timed inside it are not worth
+  more changes. A settings-page fault reachable with one pointer and a
+  working service is still fixed.
