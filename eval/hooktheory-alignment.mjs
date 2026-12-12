@@ -16,7 +16,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {DURATION_TOLERANCE_SECONDS, MISALIGNED_SECTIONS, SUNG_SECTION_SHARE, beatClock, bestMatching, coveredShare, levelWeight, sectionView} from './hooktheory.mjs';
+import {DURATION_TOLERANCE_SECONDS, MISALIGNED_SECTIONS, SUNG_SECTION_SHARE, beatClock, bestMatching, byTime, coveredShare, levelWeight, nearness, sectionView} from './hooktheory.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 /** Pitch is tracked this far beyond each section, so it can be shifted by up to SHIFT_RANGE. */
@@ -133,7 +133,8 @@ export function beatOffset(rawSections, beats) {
  * what the extractor wrote, onset first. Each extracted note serves one
  * reference onset (within 100 ms), in the one-to-one matching with the
  * most notes of the pitch class (right), then the most onsets (the rest
- * otherPitch). A reference note left without one is covered by a note
+ * otherPitch), then the nearer onset; notes are put in time order first,
+ * so the counts do not depend on how they were listed. A reference note left without one is covered by a note
  * started before its onset, with the pitch class (merged: two sung notes
  * written as one) or another (ranOn); else a note no onset took starts
  * later inside it (late); else nothing (none).
@@ -146,11 +147,12 @@ export function extractorOnAgreedNotes(sections, tracks, tuningSemitones, notes)
         const agreed = ref.melody.filter(note => {
             const sung = sungPitch(tracks[i], note, tuningSemitones);
             return sung !== null && pitchClassStep(Math.round(sung) - note.midi) === 0;
-        });
+        }).sort(byTime);
         counts.agreed += agreed.length;
-        const near = notes.filter(n => agreed.some(note => atOnset(note, n)));
-        const level = levelWeight(near.length);
-        const owner = bestMatching(agreed, near, (note, n) => (atOnset(note, n) ? level(samePitch(note, n), true) : 0));
+        const near = notes.filter(n => agreed.some(note => atOnset(note, n))).sort(byTime);
+        const level = levelWeight(near.length, [1, 1, Math.round(ONSET_SECONDS * 1000)]);
+        const owner = bestMatching(agreed, near,
+            (note, n) => (atOnset(note, n) ? level(samePitch(note, n), true, nearness(note, n, ONSET_SECONDS)) : 0));
         const taken = new Set(near.filter((n, e) => owner[e] >= 0));
         const matched = new Set(owner.filter(r => r >= 0));
         owner.forEach((r, e) => {
@@ -193,16 +195,23 @@ export function pitchCacheKey(stem, spans) {
     return {stem: sha256(stem), tracker: sha256(TRACKER), spans};
 }
 
-/** Throws unless there is one whole track per span, as eval/sung-pitch.py writes them. */
+/**
+ * Throws unless there is one whole track per span, as eval/sung-pitch.py
+ * writes them: pYIN's centred frames, one more than the span holds hops,
+ * give or take one where the decoder seeks to the nearest sample.
+ */
 export function checkTracks(where, tracks, spans) {
     if (!Array.isArray(tracks) || tracks.length !== spans.length)
         throw new Error(`${where}: ${Array.isArray(tracks) ? tracks.length : 'no'} pitch tracks for ${spans.length} spans`);
     tracks.forEach((track, i) => {
-        if (!(track?.start === spans[i][0] && track.hop === TRACK_HOP_SECONDS && Array.isArray(track.midi)
+        const [from, to] = spans[i];
+        if (!(Number.isFinite(from) && from >= 0 && Number.isFinite(to) && to > from))
+            throw new Error(`${where}: span ${i} ${JSON.stringify(spans[i])} is not a stretch of the recording`);
+        if (!(track?.start === from && track.hop === TRACK_HOP_SECONDS && Array.isArray(track.midi)
             && track.midi.every(midi => midi === null || Number.isFinite(midi))))
             throw new Error(`${where}: pitch track ${i} is not a track of span ${JSON.stringify(spans[i])}`);
-        const frames = Math.round((spans[i][1] - spans[i][0]) / track.hop);
-        if (Math.abs(track.midi.length - frames) > 2)
+        const frames = 1 + Math.floor((to - from) / track.hop + 1e-6);
+        if (Math.abs(track.midi.length - frames) > 1)
             throw new Error(`${where}: pitch track ${i} has ${track.midi.length} frames for a span of ${frames}; is the stem shorter than the recording?`);
     });
 }

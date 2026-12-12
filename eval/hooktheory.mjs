@@ -352,14 +352,35 @@ export function bestMatching(ref, est, weight) {
 }
 
 /**
- * Weights that rank wishes: `levelWeight(count)(first, second, ...)` adds
- * each wish met, the first worth more than all the later ones over any
- * matching of at most `count` pairs, the second more than all after it.
+ * Weights that rank wishes for bestMatching: `levelWeight(count, tops)`
+ * gives a function of one value a wish, each a whole number from 0 to its
+ * top (1, or true and false, for a yes-or-no wish). Over any matching of
+ * at most `count` pairs, one more of a wish outweighs all that the later
+ * wishes can add. Throws when the weights would leave exact integers.
  */
-export function levelWeight(count) {
-    const unit = count + 1;
-    return (...wishes) => wishes.reduce((sum, met, k) => sum + (met ? unit ** (wishes.length - 1 - k) : 0), 0);
+export function levelWeight(count, tops) {
+    const bases = [];
+    let total = 1;
+    for (let k = tops.length - 1; k >= 0; k--) {
+        bases[k] = total;
+        total *= count * tops[k] + 1;
+    }
+    // `total` exceeds any matching's weight; the method's potentials stay within a few of it.
+    if (!(4 * total <= Number.MAX_SAFE_INTEGER))
+        throw new Error(`levelWeight: ${count} pairs with wishes up to ${tops.join(', ')} leave exact integers`);
+    return (...values) => values.reduce((sum, value, k) => {
+        const amount = Number(value);
+        if (!(Number.isInteger(amount) && amount >= 0 && amount <= tops[k]))
+            throw new Error(`levelWeight: wish ${k} is ${value}, not a whole number from 0 to ${tops[k]}`);
+        return sum + amount * bases[k];
+    }, 0);
 }
+
+/** Notes in time order (start, end, pitch), so a matching's ties fall the same way however the notes were listed. */
+export const byTime = (a, b) => a.start - b.start || a.end - b.end || a.midi - b.midi;
+
+/** Whole milliseconds an onset is within the tolerance: a matching's last wish, the nearer onset. */
+export const nearness = (a, b, tol) => Math.max(0, Math.round((tol - Math.abs(a.start - b.start)) * 1000));
 
 /**
  * Sheet Sage's melody score: onset within 50 ms at the same pitch, for the
@@ -375,7 +396,7 @@ export function scoreSectionMelody(ref, estMelody, tol = ONSET_TOLERANCE_SECONDS
         // As many matches as can be, then inside notes first: matching a note
         // outside the section when one inside would do leaves the inside one
         // counted as wrong.
-        const level = levelWeight(est.length);
+        const level = levelWeight(est.length, [1, 1]);
         const owner = bestMatching(ref.melody, est,
             (r, e) => (Math.abs(r.start - e.start) <= tol && r.midi + 12 * shift === e.midi ? level(true, inside(e)) : 0));
         const matched = owner.filter(r => r >= 0).length;
@@ -406,18 +427,19 @@ const BREAKDOWN_TOLERANCE_SECONDS = 0.1;
  */
 export function melodyBreakdown(ref, estMelody, octaveShift) {
     const tol = BREAKDOWN_TOLERANCE_SECONDS;
-    const est = estMelody.filter(note => note.start >= ref.start - tol && note.start < ref.end + tol);
+    const est = estMelody.filter(note => note.start >= ref.start - tol && note.start < ref.end + tol).sort(byTime);
+    const refs = [...ref.melody].sort(byTime);
     const inside = note => note.start >= ref.start && note.start < ref.end;
     const onset = (r, e) => Math.abs(r.start - e.start) <= tol;
     const right = (r, e) => r.midi + 12 * octaveShift === e.midi;
-    const level = levelWeight(est.length);
-    // Most hits, then most onsets matched, then inside notes first.
-    const owner = bestMatching(ref.melody, est, (r, e) => (onset(r, e) ? level(right(r, e), true, inside(e)) : 0));
-    const hitRefs = new Set(owner.filter((r, e) => r >= 0 && right(ref.melody[r], est[e])));
-    const otherRefs = new Set(owner.filter((r, e) => r >= 0 && !right(ref.melody[r], est[e])));
+    const level = levelWeight(est.length, [1, 1, 1, Math.round(tol * 1000)]);
+    // Most hits, then most onsets matched, then inside notes, then the nearer onset.
+    const owner = bestMatching(refs, est, (r, e) => (onset(r, e) ? level(right(r, e), true, inside(e), nearness(r, e, tol)) : 0));
+    const hitRefs = new Set(owner.filter((r, e) => r >= 0 && right(refs[r], est[e])));
+    const otherRefs = new Set(owner.filter((r, e) => r >= 0 && !right(refs[r], est[e])));
     const matchedEst = new Set(owner.flatMap((r, e) => (r >= 0 ? [e] : [])));
     const counts = {hit: hitRefs.size, wrongPitch: otherRefs.size, heldOver: 0, unsung: 0, matched: 0, split: 0, inRest: 0};
-    ref.melody.forEach((note, r) => {
+    refs.forEach((note, r) => {
         if (hitRefs.has(r) || otherRefs.has(r))
             return;
         if (estMelody.some(other => other.start < note.start && other.end > note.start + tol / 2))
@@ -430,7 +452,7 @@ export function melodyBreakdown(ref, estMelody, octaveShift) {
             return;
         if (matchedEst.has(e))
             counts.matched++;
-        else if (ref.melody.some(r => note.start > r.start && note.start < r.end))
+        else if (refs.some(r => note.start > r.start && note.start < r.end))
             counts.split++;
         else
             counts.inRest++;

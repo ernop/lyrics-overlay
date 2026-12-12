@@ -1035,7 +1035,10 @@ making voice 1 the lead's notes would recover an estimated 10 more,
 pending summon 186.
 
 The breakdown and the alignment check match notes in one weighted
-matching (`bestMatching`: most right notes, then most onsets, then notes
-inside the section), so their counts do not depend on the order notes
-are listed in; the first two-step matching could leave a note unpaired
-(Codex audit 302). On today's records the counts moved by one note.
+matching (`bestMatching`): most right notes, then most onsets, then (the
+breakdown) notes inside the section, then the nearer onset. Both put the
+notes in time order first, so a tie left after all of that falls the
+same way however the notes were listed. The first two-step matching
+could leave a note unpaired (Codex audit 302), and ties then followed
+list order (audit 306). On today's records the counts moved by one
+note.

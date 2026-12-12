@@ -232,6 +232,11 @@ test('the melody breakdown says where each note went, and only sections at least
     const expected = {hit: 1, wrongPitch: 1, heldOver: 0, unsung: 0, matched: 2, split: 0, inRest: 0};
     assert.deepEqual(melodyBreakdown(quick, twoEs, 0), expected);
     assert.deepEqual(melodyBreakdown(quick, [...twoEs].reverse(), 0), expected);
+    assert.deepEqual(melodyBreakdown({...quick, melody: [...quick.melody].reverse()}, twoEs, 0), expected);
+    // Two Ds 40 ms either side of one: a tie, settled the same way in either order.
+    const oneD = {...ref, melody: [{start: at(1), end: at(1) + 0.5, midi: 62}]};
+    const twoDs = [{start: at(1) - 0.04, end: at(1) + 0.02, midi: 62}, {start: at(1) + 0.04, end: at(1) + 0.5, midi: 62}];
+    assert.deepEqual(melodyBreakdown(oneD, twoDs, 0), melodyBreakdown(oneD, [...twoDs].reverse(), 0));
     // A note sounding from before the section is held over, not unsung.
     const before = melodyBreakdown(ref, [{start: at(0) - 0.5, end: at(0) + 0.6, midi: 64}], 0);
     assert.deepEqual([before.heldOver, before.unsung], [1, 3]);
@@ -399,7 +404,7 @@ test('another recognizer\'s Harte labels are read as root and quality, its no-ch
 
 test('the best matching ranks its wishes and does not depend on the order of the notes', () => {
     const near = (r, e) => Math.abs(r.at - e.at) <= 1;
-    const level = levelWeight(3);
+    const level = levelWeight(3, [1, 1]);
     const weight = (r, e) => (near(r, e) ? level(r.pitch === e.pitch, true) : 0);
     const ref = [{at: 0, pitch: 1}, {at: 1, pitch: 2}];
     // One right pair beats two other pairs.
@@ -415,6 +420,11 @@ test('the best matching ranks its wishes and does not depend on the order of the
     // More reference notes than estimated ones, and pairs that may not match.
     assert.deepEqual(bestMatching([{at: 0}, {at: 5}, {at: 10}], [{at: 9.5}], (r, e) => (near(r, e) ? 1 : 0)), [2]);
     assert.deepEqual(bestMatching([{at: 0}], [{at: 3}], (r, e) => (near(r, e) ? 1 : 0)), [-1]);
-    // With at most 3 pairs: a first wish is worth 4 of two, a second 4 and a third 1 of three.
-    assert.deepEqual([level(true, false), level(false, true, true), level(true, false, false)], [4, 5, 16]);
+    // With at most 3 pairs: a yes on the first of two wishes is worth 4; a
+    // third wish up to 100 is worth 1 a unit, the second 301, the first 1,204.
+    assert.deepEqual([level(true, false), level(false, true)], [4, 1]);
+    assert.deepEqual(levelWeight(3, [1, 1, 100])(1, 1, 7), 1204 + 301 + 7);
+    assert.throws(() => level(2, 0), /wish 0 is 2, not a whole number from 0 to 1/);
+    // Weights past exact integers are refused, not rounded.
+    assert.throws(() => levelWeight(2 ** 27 - 1, [1, 1, 1]), /leave exact integers/);
 });

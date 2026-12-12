@@ -82,8 +82,19 @@ test('on notes sung as written, the extractor\'s note is judged by its onset fir
     assert.equal(extractorOnAgreedNotes([repeated], [sungTwice], 0, overlapping).right, 1);
     // Two Ds 80 ms apart, one D written: a note serves one onset, so the second is merged.
     const rapid = {melody: [{start: 10, end: 10.08, midi: 62}, {start: 10.08, end: 10.5, midi: 62}]};
-    assert.deepEqual(extractorOnAgreedNotes([rapid], [sungTwice], 0, [{start: 10, end: 10.5, midi: 62}]),
-        {agreed: 2, right: 1, otherPitch: 0, merged: 1, ranOn: 0, late: 0, none: 0});
+    for (const melody of [rapid.melody, [...rapid.melody].reverse()]) {
+        assert.deepEqual(extractorOnAgreedNotes([{melody}], [sungTwice], 0, [{start: 10, end: 10.5, midi: 62}]),
+            {agreed: 2, right: 1, otherPitch: 0, merged: 1, ranOn: 0, late: 0, none: 0});
+    }
+    // D then E 200 ms apart, Es written at 10.12 and 10.24 s: the nearer E is
+    // the E's own, and the other starts late inside the D, in either order.
+    const slower = {melody: [{start: 10, end: 10.2, midi: 62}, {start: 10.2, end: 10.5, midi: 64}]};
+    const sungSlower = {start: 9.9, hop: HOP, midi: Array.from({length: 70}, (_, k) => (9.9 + k * HOP < 10.2 ? 74 : 76))};
+    const lateEs = [{start: 10.12, end: 10.24, midi: 64}, {start: 10.24, end: 10.5, midi: 64}];
+    for (const notes of [lateEs, [...lateEs].reverse()]) {
+        assert.deepEqual(extractorOnAgreedNotes([slower], [sungSlower], 0, notes),
+            {agreed: 2, right: 1, otherPitch: 0, merged: 0, ranOn: 0, late: 1, none: 0});
+    }
     // D then E 80 ms apart, Es written at 10.02 and 10.15 s: the E at 10.15
     // is the E's, the one at 10.02 the D's onset, in either list order.
     const dThenE = {melody: [{start: 10, end: 10.08, midi: 62}, {start: 10.08, end: 10.5, midi: 64}]};
@@ -102,7 +113,10 @@ test('pitch tracks are checked alike from the cache and from the tracker', () =>
     assert.throws(() => checkTracks('case', [{...whole, hop: 0}], spans), /not a track of span/);
     // A hop other than the tracker's would make any length look whole.
     assert.throws(() => checkTracks('case', [{start: 8.9, hop: 5, midi: []}], spans), /not a track of span/);
-    assert.throws(() => checkTracks('case', [{...whole, midi: whole.midi.slice(0, 300)}], spans), /300 frames for a span of 500/);
+    assert.throws(() => checkTracks('case', [{...whole, midi: whole.midi.slice(0, 300)}], spans), /300 frames for a span of 501/);
+    // An empty track for a short span, and a span that runs backwards.
+    assert.throws(() => checkTracks('case', [{start: 1, hop: HOP, midi: []}], [[1, 1.02]]), /0 frames for a span of 3/);
+    assert.throws(() => checkTracks('case', [{start: 2, hop: HOP, midi: []}], [[2, 1]]), /not a stretch of the recording/);
     const caseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'alignment-'));
     try {
         const stem = path.join(caseDir, 'made-up-lead.wav');
