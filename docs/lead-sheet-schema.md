@@ -40,12 +40,23 @@ the layers of its level.
 
 | Level | Adds | Required layers |
 |-------|------|-----------------|
-| L1 | chords, lyrics, bar grid | `bars`; `melody` and `accompaniment` empty |
+| L1 | chords (plain), lyrics, bar grid | `bars`; `melody` and `accompaniment` empty |
 | L2 | singable vocal melody | `melody` non-empty; `accompaniment` empty |
 | L3 | simple piano accompaniment | `melody` and `accompaniment` non-empty |
 
 `chords` and `lyrics` may be empty at any level (an instrumental has no
 lyrics; an a cappella song has no chords).
+
+An L1 sheet's chords are plain (docs/product.md, "L1 shows plain
+chords"): `reduceToLevel(sheet, 'L1')` writes each chord as its quality's
+`plain` form in `CHORD_QUALITIES` (sixths and sevenths as their triad,
+half-diminished and diminished sevenths as diminished, sus and power
+chords as they are), drops a slash bass, and drops a chord that has
+become the one before it. L2 and L3 keep chords as stored. The
+producer's own sheet keeps them as stored at every level, because the
+overlay's views draw and edit it; the service's L1 answer goes through
+`reduceToLevel`. The validator does not require plain chords at L1, so a
+sheet written elsewhere at L1 with sevenths still reads.
 
 ## Time
 
@@ -127,8 +138,9 @@ so the document never stores both a symbol string and its parts.
 
 - **One document, cumulative layers, not one document per level.** Chords
   and lyrics are stored once; switching levels is instant and needs no
-  service call. Cost: the producer must always build the lower layers
-  first, which it must anyway.
+  service call (L1's plain chords are made from them on the way down).
+  Cost: the producer must always build the lower layers first, which it
+  must anyway.
 - **Bars and ticks, not seconds or float beats.** A lead sheet is notation;
   whole ticks make "same position" exact (the lyric–melody join and
   sorting depend on it). Recording time lives only on bars.

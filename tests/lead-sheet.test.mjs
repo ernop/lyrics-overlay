@@ -24,11 +24,40 @@ test('reducing to L2 and L1 drops the upper layers and still validates', () => {
     const l2 = validateLeadSheet(reduceToLevel(sheet, 'L2'));
     assert.equal(l2.accompaniment.length, 0);
     assert.equal(l2.melody.length, sheet.melody.length);
+    assert.deepEqual(l2.chords, sheet.chords, 'L2 keeps the chords as stored');
     const l1 = validateLeadSheet(reduceToLevel(sheet, 'L1'));
     assert.deepEqual([l1.melody.length, l1.accompaniment.length], [0, 0]);
-    assert.deepEqual(l1.chords, sheet.chords);
     assert.deepEqual(l1.lyrics, sheet.lyrics);
     assert.throws(() => reduceToLevel(l1, 'L2'), /above this sheet's L1/u);
+});
+
+test('an L1 sheet writes plain chords: no sixth, seventh or slash bass, and no repeat that makes', () => {
+    const names = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'];
+    const sheet = validateLeadSheet(l3Sheet());
+    const symbols = s => s.chords.map(chord => `${chord.bar}:${chord.tick} ${chordSymbol(chord, pc => names[pc])}`);
+    assert.deepEqual(symbols(sheet), ['1:0 G', '2:0 Cmaj7', '3:0 D7/F#', `4:${2 * Q} N.C.`]);
+    const l1 = validateLeadSheet(reduceToLevel(sheet, 'L1'));
+    assert.deepEqual(symbols(l1), ['1:0 G', '2:0 C', '3:0 D', `4:${2 * Q} N.C.`]);
+    assert.deepEqual(reduceToLevel(l1, 'L1'), l1, 'an L1 sheet reduces to itself');
+
+    // C7 after C, and C/E after that, say nothing new at L1.
+    const repeats = validateLeadSheet({...sheet, chords: [
+        {bar: 1, tick: 0, root: 0, quality: 'major', bass: null},
+        {bar: 1, tick: 2 * Q, root: 0, quality: 'dominant7', bass: null},
+        {bar: 2, tick: 0, root: 0, quality: 'major', bass: 4},
+        {bar: 2, tick: 2 * Q, root: 9, quality: 'minor7', bass: null},
+        {bar: 3, tick: 0, root: 11, quality: 'half-diminished7', bass: null},
+        {bar: 4, tick: 0, root: 7, quality: 'sus4', bass: null},
+    ]});
+    assert.deepEqual(symbols(reduceToLevel(repeats, 'L1')), ['1:0 C', `2:${2 * Q} Am`, '3:0 Bdim', '4:0 Gsus4']);
+
+    // A plain form keeps only tones of the chord, at most three, and is its own plain form.
+    for (const [quality, {intervals, plain}] of Object.entries(CHORD_QUALITIES)) {
+        const kept = CHORD_QUALITIES[plain].intervals;
+        assert.ok(kept.every(step => intervals.includes(step)), `${quality} -> ${plain} adds no tone`);
+        assert.ok(kept.length <= 3, `${quality} -> ${plain} is three tones or fewer`);
+        assert.equal(CHORD_QUALITIES[plain].plain, plain, `${plain} is plain`);
+    }
 });
 
 test('a song-artist sheet has no recording times', () => {

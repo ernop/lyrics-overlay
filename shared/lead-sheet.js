@@ -16,23 +16,27 @@ export const KEY_TYPES = Object.freeze(['major', 'minor']);
 
 export const SOURCE_KINDS = Object.freeze(['youtube', 'audio-file', 'song-artist']);
 
-/** Chord quality ids, with intervals above the root and the display suffix. */
+/**
+ * Chord quality ids, with intervals above the root, the display suffix,
+ * and the plain form an L1 sheet writes (`reduceToLevel`): the chord's
+ * three-note core, without its sixth or seventh.
+ */
 export const CHORD_QUALITIES = Object.freeze({
-    'major': Object.freeze({intervals: Object.freeze([0, 4, 7]), suffix: ''}),
-    'minor': Object.freeze({intervals: Object.freeze([0, 3, 7]), suffix: 'm'}),
-    'diminished': Object.freeze({intervals: Object.freeze([0, 3, 6]), suffix: 'dim'}),
-    'augmented': Object.freeze({intervals: Object.freeze([0, 4, 8]), suffix: 'aug'}),
-    'sus2': Object.freeze({intervals: Object.freeze([0, 2, 7]), suffix: 'sus2'}),
-    'sus4': Object.freeze({intervals: Object.freeze([0, 5, 7]), suffix: 'sus4'}),
-    'power': Object.freeze({intervals: Object.freeze([0, 7]), suffix: '5'}),
-    'major6': Object.freeze({intervals: Object.freeze([0, 4, 7, 9]), suffix: '6'}),
-    'minor6': Object.freeze({intervals: Object.freeze([0, 3, 7, 9]), suffix: 'm6'}),
-    'dominant7': Object.freeze({intervals: Object.freeze([0, 4, 7, 10]), suffix: '7'}),
-    'major7': Object.freeze({intervals: Object.freeze([0, 4, 7, 11]), suffix: 'maj7'}),
-    'minor7': Object.freeze({intervals: Object.freeze([0, 3, 7, 10]), suffix: 'm7'}),
-    'half-diminished7': Object.freeze({intervals: Object.freeze([0, 3, 6, 10]), suffix: 'm7b5'}),
-    'diminished7': Object.freeze({intervals: Object.freeze([0, 3, 6, 9]), suffix: 'dim7'}),
-    'no-chord': Object.freeze({intervals: Object.freeze([]), suffix: 'N.C.'}),
+    'major': Object.freeze({intervals: Object.freeze([0, 4, 7]), suffix: '', plain: 'major'}),
+    'minor': Object.freeze({intervals: Object.freeze([0, 3, 7]), suffix: 'm', plain: 'minor'}),
+    'diminished': Object.freeze({intervals: Object.freeze([0, 3, 6]), suffix: 'dim', plain: 'diminished'}),
+    'augmented': Object.freeze({intervals: Object.freeze([0, 4, 8]), suffix: 'aug', plain: 'augmented'}),
+    'sus2': Object.freeze({intervals: Object.freeze([0, 2, 7]), suffix: 'sus2', plain: 'sus2'}),
+    'sus4': Object.freeze({intervals: Object.freeze([0, 5, 7]), suffix: 'sus4', plain: 'sus4'}),
+    'power': Object.freeze({intervals: Object.freeze([0, 7]), suffix: '5', plain: 'power'}),
+    'major6': Object.freeze({intervals: Object.freeze([0, 4, 7, 9]), suffix: '6', plain: 'major'}),
+    'minor6': Object.freeze({intervals: Object.freeze([0, 3, 7, 9]), suffix: 'm6', plain: 'minor'}),
+    'dominant7': Object.freeze({intervals: Object.freeze([0, 4, 7, 10]), suffix: '7', plain: 'major'}),
+    'major7': Object.freeze({intervals: Object.freeze([0, 4, 7, 11]), suffix: 'maj7', plain: 'major'}),
+    'minor7': Object.freeze({intervals: Object.freeze([0, 3, 7, 10]), suffix: 'm7', plain: 'minor'}),
+    'half-diminished7': Object.freeze({intervals: Object.freeze([0, 3, 6, 10]), suffix: 'm7b5', plain: 'diminished'}),
+    'diminished7': Object.freeze({intervals: Object.freeze([0, 3, 6, 9]), suffix: 'dim7', plain: 'diminished'}),
+    'no-chord': Object.freeze({intervals: Object.freeze([]), suffix: 'N.C.', plain: 'no-chord'}),
 });
 
 const METER_DENOMINATORS = Object.freeze([2, 4, 8, 16]);
@@ -491,8 +495,28 @@ function validateLevelLayers(sheet, tickIndex) {
 }
 
 /**
- * The same sheet at a lower level: drops the layers above it. Asking for a
- * higher level than the sheet holds throws.
+ * Chords as an L1 sheet writes them (owner, 2026-12-11): each its plain
+ * form without a slash bass (C7 -> C, Am7 -> Am, Gmaj7 -> G, D/F# -> D);
+ * a chord that becomes the one before it is dropped, since it changes
+ * nothing.
+ * @param {any[]} chords
+ */
+function plainChords(chords) {
+    const plain = [];
+    for (const chord of chords) {
+        const quality = CHORD_QUALITIES[chord.quality].plain;
+        const last = plain.at(-1);
+        if (last && last.root === chord.root && last.quality === quality)
+            continue;
+        plain.push({bar: chord.bar, tick: chord.tick, root: chord.root, quality, bass: null});
+    }
+    return plain;
+}
+
+/**
+ * The same sheet at a lower level: drops the layers above it, and at L1
+ * writes its chords plain (`plainChords`). Asking for a higher level than
+ * the sheet holds throws.
  * @param {any} sheet a validated lead sheet
  * @param {'L1'|'L2'|'L3'} level
  */
@@ -505,6 +529,7 @@ export function reduceToLevel(sheet, level) {
     return {
         ...sheet,
         level,
+        chords: target === 0 ? plainChords(sheet.chords) : sheet.chords,
         melody: target >= 1 ? sheet.melody : [],
         accompaniment: target >= 2 ? sheet.accompaniment : [],
     };

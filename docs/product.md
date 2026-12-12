@@ -912,6 +912,17 @@ from scratch when they are not.
   recordings, public chord sets) before asking the owner to correct
   sheets by hand; the owner labels songs only where those cannot answer
   a question, and is asked when that point comes.
+- **L1 shows plain chords (owner, 2026-12-11).** A beginner's L1 sheet
+  writes each chord as its three-note core: C7 -> C, Am7 -> Am, Gmaj7 -> G,
+  D/F# -> D; half-diminished and diminished sevenths as diminished; sus
+  and power chords as they are (the agent's reading of "triads", open to
+  the owner's objection). L2 and L3 show chords as detected or typed. Why:
+  an L1 reader plays three-note chords, and an extension is one more note
+  to find; when the owner chose this, most detected sevenths were wrong
+  (the trained recognizer since mostly fixed that). The overlay's own
+  views always show chords as stored, because they are where chords are
+  edited; the plain form is what the service and voice-wei give at L1
+  (docs/lead-sheet-schema.md, "Levels").
 - **Detected chords come from a trained recognizer (2026-12-12).** The
   owner's chord plan (2026-12-11) replaced the hand-tuned chroma templates
   with a trained model if real-song scores were weak. Against HookTheory
