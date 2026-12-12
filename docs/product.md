@@ -825,3 +825,11 @@ from scratch when they are not.
   or a lost service plus a second action timed inside it are not worth
   more changes. A settings-page fault reachable with one pointer and a
   working service is still fixed.
+- **Harmony is for practice: two parts that fit (owner, 2026-12-11).** For
+  practising, the sheet gives two coordinated parts, the melody and one
+  harmony part, as two staves or two sets of notes to sing or play
+  together, written by the rules of part writing (`shared/harmony.js`:
+  chord tones, voice leading, no parallel fifths or octaves) so they
+  merge well. Other uses may want other styles later. How the two staves
+  look and play was proposed to the owner (summon topic
+  `harmony-practice-view`).
