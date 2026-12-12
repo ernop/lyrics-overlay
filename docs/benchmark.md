@@ -151,6 +151,9 @@ What the errors were (first run), and what changed:
 
 ### Chord decoding changes (2026-12-10)
 
+(The chroma decoder described here was replaced on 2026-12-12 by a
+trained recognizer; see "A trained chord recognizer".)
+
 `_detect_chords` in `service/generate-score.py` now decodes triads with
 a **bass-chroma root vote** (55–260 Hz, weight 0.3: the bass rarely
 carries a held melody note) and then adds a **seventh per chord span**
@@ -739,7 +742,8 @@ in recordings. Chosen on either half of the recordings, the best pair
 scores 51 % on the other half, against 16 % and 19 % with today's.
 Decision (the chord plan left this to these numbers): the extractor
 stops writing sevenths; chords are major or minor triads. The seventh
-test and its sweep tool are removed. Analysis records made before keep
+test and its sweep tool are removed. (Superseded the same day: the
+trained recognizer below writes sevenths that are right.) Analysis records made before keep
 their sevenths, and the producer still reads them.
 
 **Mix or instrumental** (same tool, `--source instrumental`): from the
@@ -749,7 +753,41 @@ median difference is zero, and one recording drops to 0 % (its
 instrumental is nearly silent). Not enough to switch; the trained-model
 step measures both sources again.
 
-**Next** (the plan's step 3, taken because root and triad are right only
-59 % of the time): a trained chord recognizer, licences checked first,
-measured on these sections against today's 63 % / 59 %. The decoder also
-writes fewer chord changes than the references (0.76 against 1.08 a bar).
+### A trained chord recognizer (2026-12-12)
+
+The plan's step 3, taken because root and triad were right only 59 % of
+the time. Candidates by licence: lv-chordia (Music X Lab's ISMIR 2019
+large-vocabulary model, MIT, on PyPI with its 28 MB of weights) was
+measured. BTC (ISMIR 2019) was not: its code is MIT, but a repackager
+states its weights are non-commercial, and the original states no
+licence for them. lv-chordia ran on CPU (6 to 10 s a recording, an
+ensemble of five networks) on the kept stems, with its default
+vocabulary (major, minor, sevenths, ninths, sus, diminished, augmented,
+inversions), scored with `score --chords`:
+
+| Measure | Extractor | lv-chordia, mix | lv-chordia, instrumental |
+|---------|-----------|-----------------|--------------------------|
+| Root right | 63 % | 77 % | 77 % |
+| Root and triad right | 59 % | 74 % | 72 % |
+| With the seventh | 16 % | 64 % | 62 % |
+| Plain triads as sevenths | 81 % | 4 % | 5 % |
+| Chords a bar (reference 1.08) | 0.76 | 0.87 | 0.88 |
+
+- **By recording** (root and triad, mix): better on 35 of 46, worse on
+  7, the same on 4; the median recording gains 15 points.
+- **On the sheet's grid:** each beat (or each half bar) given the chord
+  covering most of it, the scores are the same (77 % / 74 %), so the
+  gain survives placing chords on the extractor's beats.
+- **Its sevenths are worth keeping:** reduced to triads, "with the
+  seventh" falls from 64 % to 62 %. Unlike the chroma test, it writes a
+  seventh on 4 % of plain triads.
+- **Where it fails:** one mono recording gets no chord at all (the
+  extractor's chords are 9 % right there); another gets "no chord" over
+  37 % of its time; one minor-key song is read as major chords on the
+  same roots (the extractor had 94 %).
+- **The mix is the source.** The instrumental stem is no better (72 %
+  against 74 %), so the trained model needs no separation pass first.
+
+Decision (the plan: ship only if it beats today's numbers): the
+extractor's chords come from lv-chordia on the mix, placed on its beats,
+replacing the chroma templates.

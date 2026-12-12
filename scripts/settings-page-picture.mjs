@@ -82,8 +82,8 @@ function makeSeededScore(duration) {
         for (const [beat, length, pitch] of pattern)
             notes.push({id: notes.length + 1, start: (at + beat) * spb, end: (at + beat + length) * spb - 0.03, pitch, durBeats: length, voice: 1});
         notes.push({id: notes.length + 1, start: (at + 4) * spb, end: (at + 6) * spb - 0.03, pitch: 67, durBeats: 2, voice: 2});
-        [[0, 'major'], [5, 'major'], [7, '7'], [9, 'minor']].forEach(([root, quality], i) =>
-            chords.push({start: (at + i * 2) * spb, end: (at + i * 2 + 2) * spb, root, quality}));
+        [[0, 'major', 'C'], [5, 'major', 'F'], [7, '7', 'G7'], [9, 'minor', 'Am']].forEach(([root, quality, symbol], i) =>
+            chords.push({start: (at + i * 2) * spb, end: (at + i * 2 + 2) * spb, root, quality, symbol}));
     }
     return {
         version: 2, videoId: SHEET_VIDEO_ID, status: 'ready', quality: 'standard', at: Date.now(), error: '',
@@ -846,7 +846,7 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
                     duration: servedDuration, language: 'en', bpm: 90, meter: [4, 4],
                     key: {root: 0, type: 'major', margin: 1}, tuningCents: 0, medianMidi: 67,
                     beats: durBeats, downbeats: durBeats.filter((_, i) => i % 4 === 0),
-                    chords: [{start: 0, end: 2 * spb, root: 0, quality: 'major'}],
+                    chords: [{start: 0, end: 2 * spb, root: 0, quality: 'major', symbol: 'C'}],
                     notes: [
                         {id: 1, start: 0, end: 2 * spb - 0.03, pitch: 64, durBeats: 2, voice: 1},
                         {id: 2, start: 4 * spb, end: 6 * spb - 0.03, pitch: 72, durBeats: 2, voice: 1},

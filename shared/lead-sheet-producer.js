@@ -9,7 +9,6 @@ import {
     alignDisplayWordsToAudio, applyScoreEdits, buildBeatTimeMap, parseDisplayWords, snapPitchToScale,
 } from './score-layout.js';
 
-const RECORD_QUALITIES = Object.freeze({major: 'major', minor: 'minor', '7': 'dominant7', 'm7': 'minor7'});
 /** The "Scale snap" setting: how far a sung pitch may move to land in the key. */
 export const SCALE_SNAP_MODES = Object.freeze(['soft', 'strict', 'off']);
 /** Scale ids with a major third are written as major keys, the rest as minor. */
@@ -323,13 +322,14 @@ export function produceLeadSheet(record, {lyricLines, scaleSnap, song, source, g
         }
     }
 
-    // Chords on the beat, in the lead-sheet vocabulary.
+    // Chords on the beat, read from the symbol the score views show (records
+    // of every extractor version: "D7", "G#m7", "C/E", "N.C.").
     const chordBeats = [];
     for (const chord of score.chords) {
-        const quality = RECORD_QUALITIES[chord.quality];
-        if (!quality)
-            fail(`analysis chord quality "${chord.quality}" has no lead-sheet quality`);
-        chordBeats.push({beat: Math.round(timeToBeat(chord.start)), root: chord.root, quality, bass: null});
+        const parsed = parseChordSymbol(chord.symbol);
+        if (!parsed)
+            fail(`analysis chord at ${chord.start} s has a symbol the sheet does not read`);
+        chordBeats.push({beat: Math.round(timeToBeat(chord.start)), ...parsed});
     }
 
     // Bars: from the recording's start to the bar holding the last chord, note or word.

@@ -162,8 +162,11 @@ test('the analysis record maps onto the same timeline', () => {
     assert.deepEqual(view.melody, [{start: 1, end: 1.9, midi: 67}]);
     assert.deepEqual(view.chords.map(chord => [chord.quality, chord.start, chord.end]), [['major', 1, 3], ['dominant7', 5, 7]], 'each chord over its own span');
     const record = analysisRecord();
-    record.chords[0].quality = 'sus4';
-    assert.throws(() => analysisView(record), /quality "sus4"/u);
+    record.chords[0].symbol = 'Gblues';
+    assert.throws(() => analysisView(record), /symbol the sheet does not read/u);
+    const stops = analysisRecord();
+    stops.chords[1] = {...stops.chords[1], root: null, quality: 'no-chord', bass: null, symbol: 'N.C.'};
+    assert.deepEqual(analysisView(stops).chords.map(chord => chord.quality), ['major'], 'N.C. is no chord');
     assert.throws(() => analysisView({...analysisRecord(), version: 1}), /version 2/u);
     const older = analysisRecord();
     delete older.chords;

@@ -7,6 +7,8 @@
 #   4. openvpi GAME-1.0-large vocal MIDI note transcription
 #   5. torchaudio MMS_FA forced aligner (lyric words to the lead vocal, ~1.2 GB),
 #      with SudachiPy (Japanese readings, as for furigana) and pypinyin (Chinese)
+#   6. lv-chordia chord recognizer (MIT, Music X Lab; its 28 MB of weights
+#      come inside the package)
 #
 # Re-runnable; skips steps already present on disk.
 
@@ -41,6 +43,7 @@ echo "[score] Installing PyTorch + audio/MIDI pipeline packages ..."
     nvidia-cublas-cu12 nvidia-cudnn-cu12 \
     einops rotary-embedding-torch soxr \
     transformers lightning omegaconf click tqdm \
+    lv-chordia==1.1.0 \
     git+https://github.com/CPJKU/beat_this.git
 
 if [[ ! -d "$GAME_REPO/.git" ]]; then

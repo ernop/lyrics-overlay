@@ -160,7 +160,7 @@ test('encodeLeadSheetMidi emits separate Voice 1 (ch 0), Voice 2 (ch 1), and Cho
         beats: [0, 0.5, 1.0, 1.5, 2.0],
         downbeats: [0, 2.0],
         words: [],
-        chords: [{start: 0, end: 2.0, root: 7, quality: 'major'}],
+        chords: [{start: 0, end: 2.0, root: 7, quality: 'major', symbol: 'G'}],
         notes: [
             {id: 1, start: 0.0, end: 0.9, pitch: 71.0, durBeats: 2.0, voice: 1},
             {id: 2, start: 0.0, end: 0.9, pitch: 67.0, durBeats: 2.0, voice: 2},
@@ -316,7 +316,7 @@ test('scorePayloadSignature and midiPlaybackPlanSignature detect duration-only a
         beats: [0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 4.5, 5.0, 5.5, 6.0, 6.5, 7.0, 7.5],
         downbeats: [0, 2.0, 4.0, 6.0],
         words,
-        chords: [{start: 0, end: 2.0, root: chordRoot, quality: 'major'}],
+        chords: [{start: 0, end: 2.0, root: chordRoot, quality: 'major', symbol: ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'][chordRoot]}],
         notes: [
             {id: 1, start: 0.0, end: noteEnd, pitch, durBeats: 2.0, voice: 1},
             {id: 2, start: 0.0, end: 0.9, pitch: 60, durBeats: 2.0, voice: 2},

@@ -9,6 +9,7 @@ import {
     MAX_SECTIONS_PER_RECORDING, beatClock, chordClass, chordsFromLabels, eligibleSection, exclusionKind, parseHarteLabel, poolScores, sampleSections,
     scoreHooktheoryCase, scoreSectionChords, scoreSectionMelody, sectionView,
 } from '../eval/hooktheory.mjs';
+import {CHORD_QUALITIES} from '../shared/lead-sheet.js';
 
 // Made-up sections in the dataset's shape: 4/4, a beat every 0.5 s from 10 s.
 const BEAT = 0.5;
@@ -41,10 +42,12 @@ function makeSection({split = 'TEST', tags = [], videoId = 'AAAAAAAAAAA', durati
     };
 }
 
+const NAMES = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'];
+
 function analysis({chords, notes, duration = 200}) {
     return {
         version: 2, duration, downbeats: [at(0), at(4)], key: {root: 0, type: 'major'},
-        chords: chords.map(([start, end, root, quality]) => ({start, end, root, quality})),
+        chords: chords.map(([start, end, root, quality]) => ({start, end, root, quality, symbol: `${NAMES[root]}${CHORD_QUALITIES[quality].suffix}`})),
         notes: notes.map(([start, pitch]) => ({start, end: start + 0.4, pitch, voice: 1})),
     };
 }

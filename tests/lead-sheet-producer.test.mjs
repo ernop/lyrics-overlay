@@ -267,6 +267,19 @@ test('intro bars before the first note are kept and counted', () => {
     assert.deepEqual(sheet.chords[0], {bar: 2, tick: 0, root: 7, quality: 'major', bass: null});
 });
 
+test('the trained recognizer\'s chords reach the sheet: slash bass, sus, N.C., and older records\' symbols', () => {
+    const rec = record();
+    rec.chords = [
+        {bar: 1, beatInBar: 0, start: 1.0, end: 3.0, root: 0, quality: 'major', bass: 4, symbol: 'C/E'},
+        {bar: 2, beatInBar: 0, start: 3.0, end: 5.0, root: 2, quality: 'sus4', bass: null, symbol: 'Dsus4'},
+        {bar: 3, beatInBar: 0, start: 5.0, end: 7.0, root: null, quality: 'no-chord', bass: null, symbol: 'N.C.'},
+        {bar: 4, beatInBar: 0, start: 7.0, end: 9.0, root: 8, quality: 'm7', symbol: 'G#m7'},
+    ];
+    const {sheet} = produceLeadSheet(rec, options());
+    assert.deepEqual(sheet.chords.map(c => [c.bar, c.root, c.quality, c.bass]),
+        [[2, 0, 'major', 4], [3, 2, 'sus4', null], [4, null, 'no-chord', null], [5, 8, 'minor7', null]]);
+});
+
 test('a modal key override is written as the major or minor key on that root', () => {
     const {sheet} = produceLeadSheet(record({edits: {keyOverride: {root: 2, type: 'dorian'}}}), options());
     assert.deepEqual(sheet.keys[0], {bar: 1, root: 2, type: 'minor'});
@@ -275,8 +288,8 @@ test('a modal key override is written as the major or minor key on that root', (
 test('records and options it cannot use are refused loudly', () => {
     assert.throws(() => produceLeadSheet(record({key: null}), options()), error => isProducerError(error) && /no key/u.test(error.message));
     const odd = record();
-    odd.chords[0] = {...odd.chords[0], quality: 'sus4'};
-    assert.throws(() => produceLeadSheet(odd, options()), /quality "sus4"/u);
+    odd.chords[0] = {...odd.chords[0], symbol: 'Gblues'};
+    assert.throws(() => produceLeadSheet(odd, options()), /symbol the sheet does not read/u);
     assert.throws(() => produceLeadSheet(record(), options({source: {kind: 'youtube'}})), error => isLeadSheetError(error));
     assert.throws(() => produceLeadSheet(record(), options({scaleSnap: 'loose'})), /scale snap "loose"/u);
     assert.throws(() => produceLeadSheet(record(), options({lyricLines: undefined})), /lyric lines must be a list/u);

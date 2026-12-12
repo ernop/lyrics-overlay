@@ -17,7 +17,7 @@ function stateWith(t, {words}) {
     fs.writeFileSync(path.join(dir, 'scores', 'abcdefghijk.json'), JSON.stringify({
         version: 2, status: 'ready', videoId: 'abcdefghijk', duration: 20, bpm: 120, meter: [4, 4],
         key: {root: 7, type: 'major'}, beats, downbeats: beats.filter((_, i) => i >= 2 && (i - 2) % 4 === 0),
-        chords: [{start: 1.0, end: 5.0, root: 7, quality: 'major'}],
+        chords: [{start: 1.0, end: 5.0, root: 7, quality: 'major', symbol: 'G'}],
         notes: [
             {id: 1, start: 1.0, end: 1.45, pitch: 67}, {id: 2, start: 1.5, end: 1.95, pitch: 69},
             {id: 3, start: 2.0, end: 2.9, pitch: 71}, {id: 4, start: 3.0, end: 3.9, pitch: 72},

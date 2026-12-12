@@ -643,13 +643,19 @@ Active when `scoreGenerator` is configured in `settings.json` and either
      taken, skipped beats filled in evenly; docs/benchmark.md, "Beat run"),
      and regular measures whose phase is the one with the highest mean
      framewise downbeat logit (a two-beat bar becomes 4/4 only when one half
-     clearly leads; docs/product.md, "4/4 over 2/4"), beat-synchronous harmonic chroma
-     + Viterbi chord detection on the full mix (24 triad templates plus a
-     bass-chroma root vote; major and minor triads only, since no chroma
-     test told sevenths from triads in real recordings, docs/benchmark.md,
-     "HookTheory results"; pass 1's instrumental stem is written too, for
-     `--keep-stems` and eval/chord-source.mjs, "Chords from the
-     instrumental"),
+     clearly leads; docs/product.md, "4/4 over 2/4"), chords from
+     lv-chordia (Music X Lab's large-vocabulary recognizer, MIT, PyPI
+     `lv-chordia==1.1.0`, weights in the venv; an ensemble of five networks,
+     on the GPU only inside the gate) on the full mix, placed on the beats
+     between the first and last downbeat: each beat takes the label over
+     most of it, a run of one label is one chord `{bar, beatInBar, start,
+     end, root, quality, bass, symbol}` with `quality` a `CHORD_QUALITIES`
+     id and `symbol` the text the views show and the producer parses
+     (`parseChordSymbol`, so records of every version read the same way);
+     "no chord" for a bar or more after a chord is `N.C.` (root null). A
+     label outside the table stops the run (docs/benchmark.md, "A trained
+     chord recognizer"; pass 1's instrumental stem is written too, for
+     `--keep-stems` and eval/chord-source.mjs),
      lead-vocal word timestamps
      (`faster-whisper large-v3`), lyric-word forced alignment (below),
      discrete vocal note transcription

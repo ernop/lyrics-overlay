@@ -210,10 +210,12 @@ Tests: `tests/lead-sheet-producer.test.mjs`.
   once kept as float beats let a note split 1 ulp before its end round
   to no length. A start exactly halfway between two grid points rounds
   up, counted from bar 1.
-- **Chords:** each detected chord on its nearest beat, qualities `major`,
-  `minor`, `7`, `m7` → `major`, `minor`, `dominant7`, `minor7`;
-  consecutive repeats merge; a chord sounds until the next one (no
-  `no-chord` is inferred yet). The owner's chord overrides are keyed
+- **Chords:** each detected chord on its nearest beat, read from its
+  `symbol` with `parseChordSymbol` (records of every extractor version:
+  `D7`, `G#m7`, `C/E`, `Dsus4`, `N.C.`; a symbol it cannot read stops the
+  sheet); consecutive repeats merge; a chord sounds until the next one,
+  and the extractor writes `N.C.` where it hears no chord for a bar or
+  more after one. The owner's chord overrides are keyed
   `"bar:quarters"`: the sheet's bar number and quarter notes into the
   bar (`"3:0"`, `"3:1.5"`). An empty symbol removes the chord. The
   service refuses to store a malformed key or a symbol `parseChordSymbol`

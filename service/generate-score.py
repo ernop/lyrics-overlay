@@ -1890,191 +1890,106 @@ def _chord_root_name(pc: int, key: dict) -> str:
     return (_FLAT_NAMES if use_flats else _SHARP_NAMES)[pc % 12]
 
 
-# Chord decoding (tuned on the synthetic benchmark, docs/benchmark.md):
-# major and minor triads only. A seventh test on each span's chroma wrote
-# sevenths on 81 % of plain triads in real recordings, and no threshold told
-# them apart (docs/benchmark.md, "HookTheory results").
-_CHORD_BARLINE_CHANGE_PENALTY = 0.09
-_CHORD_MIDBAR_CHANGE_PENALTY = 0.17
-_CHORD_DIATONIC_PRIOR = 0.05
-# The bass votes for the root: a held melody note can outweigh decaying
-# chord tones in the treble chroma, but rarely sits in the bass.
-_CHORD_BASS_ROOT_WEIGHT = 0.3
-_CHORD_SILENCE_RMS = 0.004
-_TRIADS = (
-    ("major", "", (0, 4, 7), (1.0, 0.85, 0.90)),
-    ("minor", "m", (0, 3, 7), (1.0, 0.85, 0.90)),
-)
+# Chords (docs/benchmark.md, "A trained chord recognizer"): lv-chordia, Music
+# X Lab's large-vocabulary model (MIT), on the full mix. Its "submission"
+# qualities in the lead sheet's (shared/lead-sheet.js CHORD_QUALITIES, whose
+# suffixes these copy; tests/score-chords.test.mjs checks them): extended
+# chords by their seventh, 7sus4 as sus4.
+_HARTE_QUALITIES = {
+    "maj": ("major", ""),
+    "min": ("minor", "m"),
+    "7": ("dominant7", "7"),
+    "9": ("dominant7", "7"),
+    "11": ("dominant7", "7"),
+    "13": ("dominant7", "7"),
+    "maj7": ("major7", "maj7"),
+    "maj9": ("major7", "maj7"),
+    "min7": ("minor7", "m7"),
+    "min9": ("minor7", "m7"),
+    "sus2": ("sus2", "sus2"),
+    "sus4": ("sus4", "sus4"),
+    "sus4(b7)": ("sus4", "sus4"),
+    "dim": ("diminished", "dim"),
+    "aug": ("augmented", "aug"),
+    "hdim7": ("half-diminished7", "m7b5"),
+    "dim7": ("diminished7", "dim7"),
+}
+# Harte bass degrees ("C:maj/3" is C/E) as semitones above the root.
+_HARTE_BASS_DEGREES = {"2": 2, "b3": 3, "3": 4, "5": 7, "b7": 10}
+_HARTE_LABEL = re.compile(r"^([A-G])([#b]?):([^/]+)(?:/(.+))?$")
+_NATURAL_PCS = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
 
 
-def _chord_slots(downbeats: list[float], meter: list[int]) -> list[tuple[int, float, float, float]]:
-    """(bar, beatInBar, start, end) per chord slot: half bars in 4/4 and 6/8, whole bars otherwise."""
+def _parse_harte(label: str) -> tuple[int, str, str, int | None]:
+    """(root, quality, suffix, bass or None) of one of lv-chordia's labels."""
+    match = _HARTE_LABEL.match(label)
+    if not match or match.group(3) not in _HARTE_QUALITIES:
+        raise RuntimeError(f"chord recognizer wrote a label this extractor does not read: {label!r}")
+    shift = {"#": 1, "b": -1, "": 0}[match.group(2)]
+    root = (_NATURAL_PCS[match.group(1)] + shift) % 12
+    quality, suffix = _HARTE_QUALITIES[match.group(3)]
+    bass = None
+    if match.group(4) is not None:
+        if match.group(4) not in _HARTE_BASS_DEGREES:
+            raise RuntimeError(f"chord recognizer wrote a bass this extractor does not read: {label!r}")
+        bass = (root + _HARTE_BASS_DEGREES[match.group(4)]) % 12
+    return root, quality, suffix, bass
+
+
+def _chords_on_beats(spans: list[dict], beats: list[float], downbeats: list[float], meter: list[int], key: dict) -> list[dict]:
+    """Recognized chord spans placed on the beats between the first and last
+    downbeat: each beat takes the label sounding over most of it, and a run
+    of beats with one label is one chord. No chord ("N") for a bar or more
+    after a chord is written N.C.; a shorter gap, or none before the first
+    chord, leaves the sheet as it is."""
     beats_per_bar = meter[0] if meter else 4
-    slots_per_bar = 2 if beats_per_bar in (4, 6) else 1
-    slot_beats = beats_per_bar / slots_per_bar
-    slots: list[tuple[int, float, float, float]] = []
-    for bar_idx in range(len(downbeats) - 1):
-        bar_start = downbeats[bar_idx]
-        bar_end = downbeats[bar_idx + 1]
-        if bar_end <= bar_start + 0.25:
+    grid = [b for b in beats if downbeats[0] - 1e-3 <= b <= downbeats[-1] + 1e-3]
+    runs: list[list] = []  # [label, first beat index, last beat index]
+    for i, (t0, t1) in enumerate(zip(grid, grid[1:])):
+        cover: dict[str, float] = {}
+        for span in spans:
+            overlap = min(t1, span["end_time"]) - max(t0, span["start_time"])
+            if overlap > 0:
+                cover[span["chord"]] = cover.get(span["chord"], 0.0) + overlap
+        label = max(cover, key=cover.get) if cover else "N"
+        if runs and runs[-1][0] == label:
+            runs[-1][2] = i
+        else:
+            runs.append([label, i, i])
+
+    downbeat_index = [min(range(len(grid)), key=lambda i: abs(grid[i] - d)) for d in downbeats]
+    chords: list[dict] = []
+    for label, first, last in runs:
+        if label == "N" and (not chords or last - first + 1 < beats_per_bar):
             continue
-        for s_idx in range(slots_per_bar):
-            t0 = bar_start + (bar_end - bar_start) * (s_idx / slots_per_bar)
-            t1 = bar_start + (bar_end - bar_start) * ((s_idx + 1) / slots_per_bar)
-            slots.append((bar_idx + 1, s_idx * slot_beats, t0, t1))
-    return slots
-
-
-def _band_chroma_setup(sr: int, win: int, lo_hz: float, hi_hz: float, tuning_semitones: float):
-    import numpy as np
-
-    freqs = np.fft.rfftfreq(win, d=1.0 / sr)
-    bins = np.nonzero((freqs >= lo_hz) & (freqs <= hi_hz))[0]
-    midis = 69.0 + 12.0 * np.log2(freqs[bins] / 440.0) - tuning_semitones
-    nearest = np.round(midis).astype(np.int64)
-    return bins, np.mod(nearest, 12), np.cos(np.pi * (midis - nearest)) ** 2
-
-
-def _band_chroma(seg, win: int, hop: int, setup) -> "object":
-    """Summed chroma of one band over half-overlapping frames; zero-pads a short segment."""
-    import numpy as np
-
-    bins, pcs, weights = setup
-    hann = np.hanning(win).astype(np.float32)
-    chroma = np.zeros(12, dtype=np.float64)
-    if seg.size < win:
-        padded = np.zeros(win, dtype=np.float32)
-        padded[: seg.size] = seg
-        np.add.at(chroma, pcs, weights * np.abs(np.fft.rfft(padded * hann))[bins])
-        return chroma
-    for pos in range(0, seg.size - win + 1, hop):
-        np.add.at(chroma, pcs, weights * np.abs(np.fft.rfft(seg[pos : pos + win] * hann))[bins])
-    return chroma
-
-
-def _slot_chromas(samples, sr: int, slots: list, tuning_semitones: float):
-    """Per slot: unit-length treble chroma (65-1600 Hz), unit-length bass chroma
-    (55-260 Hz, longer window for semitone resolution down low) and RMS energy.
-    Silent slots have zero chromas."""
-    import numpy as np
-
-    treble_win, bass_win = 4096, 8192
-    treble = _band_chroma_setup(sr, treble_win, 65.0, 1600.0, tuning_semitones)
-    bass = _band_chroma_setup(sr, bass_win, 55.0, 260.0, tuning_semitones)
-    chromas = np.zeros((len(slots), 12), dtype=np.float64)
-    bass_chromas = np.zeros((len(slots), 12), dtype=np.float64)
-    energies = np.zeros(len(slots), dtype=np.float64)
-    for i, (_bar, _beat, t0, t1) in enumerate(slots):
-        s0 = max(0, int(t0 * sr))
-        s1 = min(samples.size, int(t1 * sr))
-        if s1 - s0 < 512:
+        bar = max(k for k, idx in enumerate(downbeat_index) if idx <= first) + 1
+        position = {
+            "bar": bar,
+            "beatInBar": float(first - downbeat_index[bar - 1]),
+            "start": round(grid[first], 3),
+            "end": round(grid[last + 1], 3),
+        }
+        if label == "N":
+            chords.append({**position, "root": None, "quality": "no-chord", "bass": None, "symbol": "N.C."})
             continue
-        seg = samples[s0:s1]
-        energies[i] = float(np.sqrt(np.mean(seg * seg)))
-        if energies[i] < _CHORD_SILENCE_RMS:
-            continue
-        for out, win, setup in ((chromas, treble_win, treble), (bass_chromas, bass_win, bass)):
-            chroma = _band_chroma(seg, win, 2048, setup)
-            norm = float(np.linalg.norm(chroma))
-            if norm > 1e-6:
-                out[i] = chroma / norm
-    return chromas, bass_chromas, energies
+        root, quality, suffix, bass = _parse_harte(label)
+        symbol = f"{_chord_root_name(root, key)}{suffix}"
+        if bass is not None:
+            symbol += f"/{_chord_root_name(bass, key)}"
+        chords.append({**position, "root": root, "quality": quality, "bass": bass, "symbol": symbol})
+    return chords
 
 
-def _detect_chords(
-    audio_wav: Path,
-    env: dict[str, str],
-    beats: list[float],
-    downbeats: list[float],
-    meter: list[int],
-    key: dict,
-    tuning_semitones: float,
-) -> list[dict]:
-    """Beat-synchronous chroma chord recognizer for piano lead sheets (CPU, <0.2 s).
-
-    The extractor reads the full mix. The instrumental stem alone was tried
-    and left songs with sparse or voice-like backing without chords
-    (docs/benchmark.md, "Chords from the instrumental").
-    """
-    import numpy as np
+def _detect_chords(audio_wav: Path, beats: list[float], downbeats: list[float], meter: list[int], key: dict) -> list[dict]:
+    """Chords of the full mix on the beat grid (lv-chordia; on the GPU when
+    one is visible, which is only inside the gate)."""
+    from lv_chordia.chord_recognition import chord_recognition
 
     if len(downbeats) < 2:
         return []
-    sr = 11025
-    samples = _decode_mono_float32(audio_wav, env, sr)
-    slots = _chord_slots(downbeats, meter)
-    if samples.size < 4096 or not slots:
-        return []
-    chromas, bass_chromas, energies = _slot_chromas(samples, sr, slots, tuning_semitones)
-
-    key_root = int(key.get("root", 0))
-    steps = (0, 2, 4, 5, 7, 9, 11) if key.get("type") == "major" else (0, 2, 3, 5, 7, 8, 10)
-    scale_pcs = {(key_root + s) % 12 for s in steps}
-    templates = []
-    meta = []
-    for root in range(12):
-        for q_name, q_suffix, ivs, wts in _TRIADS:
-            vec = np.zeros(12, dtype=np.float64)
-            for iv, wt in zip(ivs, wts):
-                vec[(root + iv) % 12] = wt
-            templates.append(vec / np.linalg.norm(vec))
-            diatonic = all(((root + iv) % 12) in scale_pcs for iv in ivs)
-            meta.append((root, q_name, q_suffix, _CHORD_DIATONIC_PRIOR if diatonic else 0.0))
-    roots = np.asarray([m[0] for m in meta])
-    scores = (
-        chromas @ np.asarray(templates).T
-        + np.asarray([m[3] for m in meta])
-        + _CHORD_BASS_ROOT_WEIGHT * bass_chromas[:, roots]
-    )
-    scores[energies < _CHORD_SILENCE_RMS] = 0.0
-
-    # Viterbi: a change costs more inside a bar than on a bar line.
-    n_slots, n_chords = scores.shape
-    dp = np.zeros_like(scores)
-    back = np.zeros((n_slots, n_chords), dtype=np.int32)
-    dp[0] = scores[0]
-    for i in range(1, n_slots):
-        change = _CHORD_BARLINE_CHANGE_PENALTY if slots[i][1] == 0.0 else _CHORD_MIDBAR_CHANGE_PENALTY
-        best_prev = int(np.argmax(dp[i - 1]))
-        switch = dp[i - 1, best_prev] - change
-        stay = dp[i - 1]
-        use_stay = stay >= switch
-        dp[i] = np.where(use_stay, stay, switch) + scores[i]
-        back[i] = np.where(use_stay, np.arange(n_chords), best_prev)
-    path = [0] * n_slots
-    path[-1] = int(np.argmax(dp[-1]))
-    for i in range(n_slots - 2, -1, -1):
-        path[i] = int(back[i + 1, path[i + 1]])
-
-    # Spans of one triad, broken by silence; each gets one chord entry.
-    spans: list[list[int]] = []
-    for i, c_idx in enumerate(path):
-        if energies[i] < _CHORD_SILENCE_RMS:
-            spans.append([])
-            continue
-        if spans and spans[-1] and path[spans[-1][-1]] == c_idx and spans[-1][-1] == i - 1:
-            spans[-1].append(i)
-        else:
-            spans.append([i])
-
-    chords: list[dict] = []
-    for span in spans:
-        if not span:
-            continue
-        root, triad, suffix, _prior = meta[path[span[0]]]
-        bar, beat_in_bar, t0, _t1 = slots[span[0]]
-        chords.append(
-            {
-                "bar": int(bar),
-                "beatInBar": round(float(beat_in_bar), 2),
-                "start": round(float(t0), 3),
-                "end": round(float(slots[span[-1]][3]), 3),
-                "root": int(root),
-                "quality": triad,
-                "symbol": f"{_chord_root_name(root, key)}{suffix}",
-            }
-        )
-    return chords
+    spans = chord_recognition(str(audio_wav), "submission")
+    _release_gpu()
+    return _chords_on_beats(spans, beats, downbeats, meter, key)
 
 
 def _quantize_notes_to_beats(
@@ -2331,10 +2246,15 @@ def _analyze_audio(
         for n in raw_notes:
             n["pitch"] -= tuning_semi
         key = _detect_song_key(mix_wav, env, raw_notes, tuning_semi)
-        chords = _detect_chords(mix_wav, env, beats, downbeats, meter, key, tuning_semi)
         notes = _quantize_notes_to_beats(raw_notes, beats, downbeats, bpm, meter, words)
         median_midi = _weighted_median_midi(notes)
         timings["quantize"] = round(time.monotonic() - ts, 2)
+
+        # 6. Chords
+        _emit_stage("chords")
+        ts = time.monotonic()
+        chords = _detect_chords(mix_wav, beats, downbeats, meter, key)
+        timings["chords"] = round(time.monotonic() - ts, 2)
         # The kept lead vocal is this run's own file (the service names it per
         # run), written last; the service adopts it with the new score.
         kept_lead_vocal = keep_lead_vocal is not None and bool(notes)

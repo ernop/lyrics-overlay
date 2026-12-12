@@ -276,7 +276,7 @@ function scoreStageMessage(stage) {
     case 'separate':
         return 'Extracting melody \u00b7 isolating lead vocal';
     case 'beats':
-        return 'Extracting melody \u00b7 tracking beats & chords';
+        return 'Extracting melody \u00b7 tracking beats';
     case 'words':
         return 'Extracting melody \u00b7 timing words';
     case 'melody':
@@ -284,7 +284,9 @@ function scoreStageMessage(stage) {
     case 'harmony':
         return 'Extracting melody \u00b7 detecting harmonizing voices';
     case 'quantize':
-        return 'Extracting melody \u00b7 fitting key, chords & rhythm';
+        return 'Extracting melody \u00b7 fitting key & rhythm';
+    case 'chords':
+        return 'Extracting melody \u00b7 recognizing chords';
     default:
         return 'Extracting melody\u2026';
     }

@@ -2,15 +2,17 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {compareCase} from '../eval/chord-source.mjs';
+import {CHORD_QUALITIES} from '../shared/lead-sheet.js';
 
-const chord = (start, end, root, quality) => ({start, end, root, quality});
+const NAMES = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'];
+const chord = (start, end, root, quality) => ({start, end, root, quality, bass: null, symbol: NAMES[root] + CHORD_QUALITIES[quality].suffix});
 
 test('chord-source compares the two readings on the same bars', () => {
     // Four 2 s bars. The mix reads a C7 then a G that the instrumental reads
     // as a plain C over the whole song.
     const analysis = {version: 2, duration: 8, downbeats: [0, 2, 4, 6, 8], notes: [], key: {root: 0, type: 'major'}};
     const row = compareCase('/corpus/case-a', analysis, {
-        mix: [chord(0, 4, 0, '7'), chord(4, 8, 7, 'major')],
+        mix: [chord(0, 4, 0, 'dominant7'), chord(4, 8, 7, 'major')],
         instrumental: [chord(0, 8, 0, 'major')],
     }, null);
     assert.equal(row.case, 'case-a');

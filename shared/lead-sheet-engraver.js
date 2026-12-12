@@ -729,8 +729,9 @@ export function sampleLeadSheetForPreview({scaleSnap = 'soft', harmony = 'off', 
         notes: melody.map(([beat, beats, midi], i) => ({id: i + 1, start: at(beat), end: at(beat + beats) - 0.02, pitch: midi})),
         words: melody.flatMap(([beat], i) => (words[i] ? [{start: at(beat), end: at(beat + 0.5), word: words[i]}] : [])),
         chords: [
-            [1, 7, 'major'], [7, 0, 'major'], [10, 7, 'major'], [13, 7, 'major'], [16, 4, 'minor'], [19, 2, '7'],
-        ].map(([beat, root, quality]) => ({start: at(beat), end: at(beat + 3), root, quality})),
+            [1, 7, 'major', 'G'], [7, 0, 'major', 'C'], [10, 7, 'major', 'G'], [13, 7, 'major', 'G'],
+            [16, 4, 'minor', 'Em'], [19, 2, 'dominant7', 'D7'],
+        ].map(([beat, root, quality, symbol]) => ({start: at(beat), end: at(beat + 3), root, quality, bass: null, symbol})),
     };
     const lyricLines = [
         {time: 0.0, text: 'A- ma- zing grace how sweet the sound'},

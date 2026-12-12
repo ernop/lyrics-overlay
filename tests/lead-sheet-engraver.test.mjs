@@ -83,7 +83,7 @@ test('a 6/8 bar holds six eighths: dotted quarters and beamed eighth groups', ()
 test('bar 1 starts with the recording, and a chord key read off the page edits that chord', () => {
     const raw = record({
         notes: [[8, 2, 64], [10, 2, 65]],
-        chords: [{start: 0, end: 2, root: 0, quality: 'major'}, {start: 2, end: 4, root: 5, quality: 'major'}, {start: 4, end: 8, root: 7, quality: '7'}],
+        chords: [{start: 0, end: 2, root: 0, quality: 'major', symbol: 'C'}, {start: 2, end: 4, root: 5, quality: 'major', symbol: 'F'}, {start: 4, end: 8, root: 7, quality: '7', symbol: 'G7'}],
     });
     const sheet = engrave(raw);
     assert.deepEqual(sheet.measures.slice(0, 3).map(m => [m.barNumber, m.chords.map(c => c.symbol).join(' ')]), [[1, 'C'], [2, 'F'], [3, 'G7']]);
@@ -105,7 +105,7 @@ test('records and settings the engraver cannot use are refused loudly', () => {
     assert.throws(() => engrave(record({notes: [[0, 1, 64]]}), {voiceMode: 'middle'}), /voice mode "middle"/u);
     assert.throws(() => engrave(record({notes: [[0, 1, 64]]}), {harmony: 'fifths'}), /harmony "fifths"/u);
     assert.throws(() => engrave(record({notes: [[0, 1, 64]]}), {voiceRange: {low: 60, high: 64}}), /voice range/u);
-    const onlyBlips = record({notes: [[0, 0.1, 64]], chords: [{start: 0, end: 2, root: 0, quality: 'major'}]});
+    const onlyBlips = record({notes: [[0, 0.1, 64]], chords: [{start: 0, end: 2, root: 0, quality: 'major', symbol: 'C'}]});
     assert.equal(engrave(onlyBlips), null, 'no sung notes: nothing to draw');
 });
 

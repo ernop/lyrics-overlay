@@ -140,8 +140,8 @@ powershell -ExecutionPolicy Bypass -File windows\install.ps1 -InstallAddon
   **Furigana** on the settings page.
 - **White-paper Piano Lead Sheet (floating desktop window + browser editor):**
   run `scripts/install-score.sh` (creates a local `.venv-score` with two-pass
-  RoFormer lead-vocal isolation, `Beat This!`, `faster-whisper`, chord
-  detection, and `openvpi/GAME`), configure `scoreGenerator` in
+  RoFormer lead-vocal isolation, `Beat This!`, `faster-whisper`, the
+  `lv-chordia` chord recognizer, and `openvpi/GAME`), configure `scoreGenerator` in
   `settings.json`, and toggle **Lead sheet** on the settings page — opens a
   standard resizable white-paper window (rows auto-fill height and zoom
   reflows bars cleanly) plus a full-song interactive

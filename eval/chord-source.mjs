@@ -6,7 +6,7 @@
 // A case folder needs analysis.json and the stems that
 // `eval/extract-corpus.mjs --keep-stems` keeps: <name>-mix.wav and
 // <name>-instrumental.wav. With reference.json the chords are scored too.
-// CPU only. Prints means per audio source, or every case with --json; case
+// CPU only (the GPU hidden from the recognizer). Prints means per audio source, or every case with --json; case
 // folders are named by whoever made them, so real cases should not be named
 // after the song.
 // usage: node eval/chord-source.mjs <corpus-dir> [--json]
@@ -20,19 +20,17 @@ import {analysisView, leadSheetView, scoreChords} from './metrics.js';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SOURCES = Object.freeze(['mix', 'instrumental']);
-const SEVENTHS = new Set(['7', 'm7']);
+const SEVENTHS = new Set(['dominant7', 'major7', 'minor7']);
 const AGREEMENT_STEP_SECONDS = 0.1;
 
 const DETECT = `
 import importlib.util, json, sys
 spec = importlib.util.spec_from_file_location("gs", sys.argv[1])
 gs = importlib.util.module_from_spec(spec); spec.loader.exec_module(gs)
-env = gs._augmented_env()
 out = []
 for job in json.load(sys.stdin):
     a = job["analysis"]
-    tuning = float(a["tuningCents"]) / 100.0
-    out.append({source: gs._detect_chords(job[source], env, a["beats"], a["downbeats"], a["meter"], a["key"], tuning)
+    out.append({source: gs._detect_chords(job[source], a["beats"], a["downbeats"], a["meter"], a["key"])
                 for source in ${JSON.stringify(SOURCES)}})
 print(json.dumps(out))
 `;
@@ -53,6 +51,7 @@ function detectAll(jobs) {
         ['-c', DETECT, path.join(repo, 'service', 'generate-score.py')], {
             input: JSON.stringify(jobs),
             encoding: 'utf8',
+            env: {...process.env, CUDA_VISIBLE_DEVICES: ''},
             maxBuffer: 64 * 1024 * 1024,
         });
     if (run.error)
@@ -94,10 +93,8 @@ export function compareCase(caseDir, analysis, chordsBySource, reference) {
             scores: reference ? scoreChords(reference, views[source]) : null,
         };
     }
-    // On the chords as detected: the views carry each chord through silence
-    // to the next, so a chord one source lost would count as agreeing
-    // (Codex audit 264). Against a reference the views are right: a sheet
-    // shows a chord until the next.
+    // On the chords as detected, where N.C. and a gap are a root of their
+    // own: a chord one source lost must not count as agreeing.
     row.rootAgreement = rootAgreement(chordsBySource.mix, chordsBySource.instrumental);
     return row;
 }
@@ -110,7 +107,7 @@ function mean(values) {
 const pct = value => (value === null ? '  -' : `${Math.round(value * 100)}`.padStart(3));
 
 export function summarize(rows) {
-    const lines = [`${rows.length} cases; means. sevenths = share of chords named 7 or m7`, ''];
+    const lines = [`${rows.length} cases; means. sevenths = share of chords with a seventh`, ''];
     const scored = rows.filter(row => row.mix.scores);
     lines.push(`source        sevenths  chords/bar${scored.length ? '  root  majmin  exact' : ''}`);
     for (const source of SOURCES) {

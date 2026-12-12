@@ -157,8 +157,8 @@ test('buildLeadSheet produces numbered measures, opening chord, ties across barl
             {id: 3, start: 6.25, end: 6.875, pitch: 59.0, durBeats: 1.0},
         ],
         chords: [
-            {start: 0.0, end: 5.0, root: 11, quality: 'major'},
-            {start: 5.0, end: 7.5, root: 6, quality: '7'},
+            {start: 0.0, end: 5.0, root: 11, quality: 'major', symbol: 'B'},
+            {start: 5.0, end: 7.5, root: 6, quality: '7', symbol: 'F#7'},
         ],
     };
     const sheet = buildLeadSheet(raw, {
@@ -198,7 +198,7 @@ test('applyScoreEdits handles tempo ½×/2×, meter, key, clef, note overrides, 
             {id: 1, start: 0.0, end: 0.5, pitch: 60, durBeats: 1},
             {id: 2, start: 0.5, end: 1.0, pitch: 64, durBeats: 1},
         ],
-        chords: [{start: 0, end: 2, root: 0, quality: 'major'}],
+        chords: [{start: 0, end: 2, root: 0, quality: 'major', symbol: 'C'}],
         edits: {
             tempoMul: 0.5,
             meter: [3, 4],
@@ -490,8 +490,8 @@ test('buildLeadSheet merges consecutive empty bars across hidden chords when sho
         ],
         // A chord change sits in bar 8 (breaking the 9-bar rest into 6 + 3 when chords are shown).
         chords: [
-            {start: 0, end: 28 * spb, root: 2, quality: 'major'},
-            {start: 28 * spb, end: 44 * spb, root: 7, quality: 'major'},
+            {start: 0, end: 28 * spb, root: 2, quality: 'major', symbol: 'D'},
+            {start: 28 * spb, end: 44 * spb, root: 7, quality: 'major', symbol: 'G'},
         ],
     };
     const withChords = buildLeadSheet(raw, {barsPerSystem: 6, showChords: true});
@@ -630,7 +630,7 @@ test('only the sounding piece of a tied harmony note is active', () => {
     // A held A4 across the first bar line: tied in the melody and in the part.
     const notes = [{start: 0, end: 1, pitch: 67}, {start: 1, end: 3, pitch: 69}, {start: 3, end: 4, pitch: 67}];
     const sheet = buildLeadSheet({bpm: 120, meter: [4, 4], key: {root: 0, type: 'major'}, beats, downbeats, notes,
-        chords: [{start: 0, end: 4, root: 0, quality: 'major'}]}, {barsPerSystem: 4, harmony: 'below'});
+        chords: [{start: 0, end: 4, root: 0, quality: 'major', symbol: 'C'}]}, {barsPerSystem: 4, harmony: 'below'});
     const pieces = sheet.measures.flatMap(m => m.harmonyItems).filter(it => it.kind === 'note' && it.followsNoteId === '2');
     assert.equal(pieces.length, 2, 'the part note is tied over the bar line');
     for (const piece of pieces) {

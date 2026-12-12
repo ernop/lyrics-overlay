@@ -313,7 +313,7 @@ from scratch when they are not.
     duets or quiet verses, peak normalization, `Beat This!` with tempo-octave
     folding into `[62, 154]` BPM, one run of beats a period apart (off-beats
     the tracker adds are left out, skipped beats filled in), and regular
-    phase-locked measures, harmonic chroma + Viterbi chord detection (`B`, `G#m`, `F#7`, etc.),
+    phase-locked measures, chords from a trained recognizer placed on the beats (`B`, `G#m`, `F#7`, `C/E`, `Dsus4`, `N.C.`),
     `openvpi/GAME-1.0-large` vocal transcription, `faster-whisper large-v3` word
     timestamps, and optional `Refine (HQ)` (`overlap=4`) re-extraction that
     preserves song-level edits.
@@ -895,11 +895,18 @@ from scratch when they are not.
   recordings, public chord sets) before asking the owner to correct
   sheets by hand; the owner labels songs only where those cannot answer
   a question, and is asked when that point comes.
-- **Detected chords are major or minor triads (2026-12-12).** The owner's
-  chord plan (2026-12-11) left whether sevenths stay to the real-song
-  measurement. Against HookTheory references, the extractor wrote a
-  seventh on 81 % of plain triads, and no threshold on the chroma told
-  sevenths from triads (docs/benchmark.md, "HookTheory results"), so it
-  writes triads only; a seventh can still be typed in the editor. A
-  trained chord recognizer is the next step, and may bring sevenths back
-  where it can tell them apart.
+- **Detected chords come from a trained recognizer (2026-12-12).** The
+  owner's chord plan (2026-12-11) replaced the hand-tuned chroma templates
+  with a trained model if real-song scores were weak. Against HookTheory
+  references the templates had the root and triad right 59 % of the time
+  and wrote a seventh on 81 % of plain triads; lv-chordia (MIT) has 74 %
+  and 4 % (docs/benchmark.md, "A trained chord recognizer"). It reads the
+  full mix; its chords are placed on the beats (each beat takes the chord
+  over most of it) in the sheet's vocabulary: sevenths (ninths and
+  beyond as their seventh), sus, diminished, augmented, slash basses.
+  Where it hears no chord for a bar or more after a chord, the sheet
+  writes N.C.; a shorter gap leaves the chord before it standing, and no
+  N.C. opens a song. For the same day's few hours the extractor wrote
+  triads only, since the chroma's sevenths were wrong; the trained
+  model's sevenths are right, so they stay. Records made before keep
+  their chords until extracted again.

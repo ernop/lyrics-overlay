@@ -70,7 +70,9 @@ overlay, and the testing lessons behind the rules. What it is for:
   through `sudachipy` + `sudachidict-full` (the furigana reader) and Chinese
   through `pypinyin`, both installed into `.venv-score` by the same script
   (or `uv pip install --python .venv-score/bin/python sudachipy
-  sudachidict-full pypinyin`). With `device: "cuda"`, Whisper runs
+  sudachidict-full pypinyin`). Chords come from `lv-chordia==1.1.0`
+  (MIT; its weights ship in the package, under the venv's
+  `share/lv-chordia`), installed the same way. With `device: "cuda"`, Whisper runs
   on the GPU or the run stops with the reason (a missing CUDA library names
   itself); it never drops to the CPU. Configure `scoreGenerator` in
   `settings.json` and restart `lyrics-overlay.service`:

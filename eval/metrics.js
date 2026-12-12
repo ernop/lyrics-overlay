@@ -4,7 +4,7 @@
 // Everything is computed on a timeline view in recording seconds, so a lead
 // sheet and the extractor's analysis record can be scored the same way.
 
-import {barTimeline, secondsAtTick, validateLeadSheet} from '../shared/lead-sheet.js';
+import {barTimeline, parseChordSymbol, secondsAtTick, validateLeadSheet} from '../shared/lead-sheet.js';
 import {SCALES} from '../shared/scales.js';
 
 /** Standard MIREX tolerances. */
@@ -76,7 +76,6 @@ export function leadSheetView(raw) {
     return {downbeats, start: bars[0].startSeconds, end, chords, melody, keys};
 }
 
-const ANALYSIS_QUALITIES = Object.freeze({major: 'major', minor: 'minor', '7': 'dominant7', 'm7': 'minor7', 'maj7': 'major7'});
 
 /**
  * Timeline view of the extractor's analysis record (generate-score.py, version 2):
@@ -94,14 +93,15 @@ export function analysisView(record) {
     if (!(Number(record.duration) > 0))
         fail('analysis record has no duration');
     const end = Number(record.duration);
-    // Each chord over its recorded span: time between chords has no chord.
-    const chords = record.chords.map(chord => {
-        const quality = ANALYSIS_QUALITIES[chord.quality];
-        if (!quality)
-            fail(`analysis chord quality "${chord.quality}" has no lead-sheet quality`);
+    // Each chord over its recorded span, read from its symbol as the sheet
+    // reads it: time between chords, and N.C., has no chord.
+    const chords = record.chords.flatMap(chord => {
+        const parsed = parseChordSymbol(chord.symbol);
+        if (!parsed)
+            fail(`analysis chord at ${chord.start} s has a symbol the sheet does not read`);
         if (!(chord.end > chord.start))
             fail(`analysis chord at ${chord.start} s ends at ${chord.end} s`);
-        return {start: chord.start, end: chord.end, root: chord.root, quality, bass: null};
+        return parsed.quality === 'no-chord' ? [] : [{start: chord.start, end: chord.end, ...parsed}];
     });
     const melody = record.notes
         .filter(note => (note.voice ?? 1) === 1)
