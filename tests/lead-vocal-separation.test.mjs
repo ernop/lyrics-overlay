@@ -12,8 +12,9 @@ const venvPython = path.join(root, '.venv-score', 'bin', 'python');
 const needsVenv = fs.existsSync(venvPython) ? false : 'needs the optional .venv-score (scripts/install-score.sh)';
 
 // Runs `_separate_lead_vocal` with a stand-in audio-separator whose models in
-// `failing` raise (or, for "empty:<model>", return no stem); prints what it
-// returned or the error it raised.
+// `failing` raise (or, for "empty:<model>", return no stem; "noinstrumental"
+// leaves pass 1's instrumental out); prints what it returned or the error it
+// raised. Pass 1 names its two stems; pass 2 is asked for one.
 async function separate(failing) {
     const program = `
 import importlib.util, json, sys, tempfile, types
@@ -28,7 +29,16 @@ class Separator:
         self.model = model_filename
         if model_filename in failing:
             raise RuntimeError(f"cannot load {model_filename}")
-    def separate(self, path):
+    def separate(self, path, custom_output_names=None):
+        if custom_output_names is not None:
+            written = []
+            t = np.arange(16000) / 16000
+            for stem, out_name in custom_output_names.items():
+                if stem == "Instrumental" and "noinstrumental" in failing:
+                    continue
+                sf.write(str(self.out / f"{out_name}.wav"), 0.3 * np.sin(2 * np.pi * 330 * t), 16000)
+                written.append(f"{out_name}.wav")
+            return written
         if "empty:" + self.model in failing:
             return []
         name = f"{self.model}.wav"
@@ -57,9 +67,10 @@ with tempfile.TemporaryDirectory() as tmp:
     mix = work / "mix.wav"
     sf.write(str(mix), np.zeros(16000), 16000)
     try:
-        lead, vocals, backing, errors = gs._separate_lead_vocal(
+        stems = gs._separate_lead_vocal(
             mix, work, work / "models", vocal_model="vocals.ckpt", karaoke_model=gs.DEFAULT_KARAOKE_MODEL)
-        print(json.dumps({"lead": lead.name, "leadIsVocals": lead == vocals, "errors": errors}))
+        print(json.dumps({"lead": stems.lead.name, "leadIsVocals": stems.lead == stems.vocals,
+                          "instrumental": stems.instrumental.name, "errors": stems.karaoke_errors}))
     except RuntimeError as exc:
         print(json.dumps({"raised": str(exc)}))
 `;
@@ -70,8 +81,14 @@ with tempfile.TemporaryDirectory() as tmp:
 const FIRST = 'mel_band_roformer_karaoke_becruily.ckpt';
 const SECOND = 'mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt';
 
-test('the karaoke pass gives a lead apart from the backing singers', {skip: needsVenv}, async () => {
-    assert.deepEqual(await separate([]), {lead: 'lead_adaptive.wav', leadIsVocals: false, errors: []});
+test('the karaoke pass gives a lead apart from the backing singers, and pass 1 keeps the instrumental', {skip: needsVenv}, async () => {
+    assert.deepEqual(await separate([]), {lead: 'lead_adaptive.wav', leadIsVocals: false, instrumental: 'pass1_instrumental.wav', errors: []});
+});
+
+// The chords are read from the instrumental; a vocal model whose stems are
+// not named Vocals and Instrumental must not leave them to the full mix.
+test('a pass 1 without an instrumental stem fails the run and names the model', {skip: needsVenv}, async () => {
+    assert.deepEqual(await separate(['noinstrumental']), {raised: 'vocal separation pass 1 (vocals.ckpt) wrote no instrumental stem'});
 });
 
 test('a failed first karaoke model is reported when the second one splits the lead', {skip: needsVenv}, async () => {

@@ -575,3 +575,58 @@ voices of a hymn do. Backing vocals in popular songs often move with the
 melody instead, a third or sixth away. Which of the two a singer wants is
 the owner's call; these counts say the parts are singable and follow
 the rules, not that they sound good.
+
+### Chords from the instrumental (2026-12-11)
+
+The question: do the singers' notes, read as chord tones in the full mix,
+cause the false sevenths (73 % of stored songs' chords are `7` or `m7`)?
+Pass 1 of the vocal split computes the instrumental (the mix minus its
+vocals) and used to drop it; it is now written, and kept with
+`--keep-stems`. `node eval/chord-source.mjs <corpus>` reads each case's
+chords from the mix and from the instrumental on the case's own beats,
+so only the audio differs.
+
+```
+node eval/extract-corpus.mjs <dir> --device cuda --keep-stems
+node eval/chord-source.mjs <dir>
+```
+
+A case may now name a YouTube video in `source.json` (`{"videoId": ...}`)
+instead of holding `audio.wav`; the extractor downloads it signed out, as
+the service does. Real cases hold listening history: keep them outside
+the repository, under names that are not the song's.
+
+| Corpus | Source | 7 or m7 | Chords a bar | root / majmin / exact |
+|--------|--------|---------|--------------|-----------------------|
+| synthetic 1–36 | mix | 14 % | 1.26 | 95 / 95 / 91 |
+| synthetic 1–36 | instrumental | 14 % | 1.26 | 95 / 95 / 91 |
+| 12 real songs | mix | 74 % | 0.81 | no reference |
+| 12 real songs | instrumental | 71 % (11 songs) | 0.54 | no reference |
+
+The real songs are a random 12 of the 45 stored songs 2 to 6 minutes
+long with a sung melody, re-extracted for this (whisper `small`). Shares
+are means of each song's share; one song's instrumental gave no chords.
+
+- **The singers are not the cause of the sevenths.** The share hardly
+  moves without them. The seventh test is the likelier cause: it was
+  tuned on synthetic piano, and in recordings the overtones of plain
+  triad tones land on the seventh (the minor third's third harmonic is
+  the minor seventh to 2 cents; the root's seventh harmonic is 31 cents
+  under the flat seventh, inside the chroma's half-semitone bin).
+- **On synthetic songs nothing changes**, because the separator does not
+  take the synthetic lead for a voice: the instrumental is the mix.
+- **On real songs the two readings differ a lot**: the same root only
+  57 % of the time (by song from 10 % to 100 %, and 0 % for the song whose
+  instrumental is silent), and fewer chord changes.
+  Which is right cannot be told without reference chords.
+- **The instrumental alone loses chords** where the separator puts the
+  backing in the vocals: one song's instrumental is silent throughout
+  (RMS 0.0001; no chords at all), another's is silent in 66 % of its
+  chord slots, so those slots get no chord.
+
+Decision: the extractor keeps reading chords from the mix. Real-song
+references (HookTheory sections aligned to YouTube) are the next step;
+they decide the seventh test's thresholds and whether the instrumental,
+or a mix with the vocals turned down, reads chords better.
+`eval/chord-source.mjs` scores both sources against a case's
+`reference.json` when it has one.

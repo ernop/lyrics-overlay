@@ -1,0 +1,25 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import {compareCase} from '../eval/chord-source.mjs';
+
+const chord = (start, end, root, quality) => ({start, end, root, quality});
+
+test('chord-source compares the two readings on the same bars', () => {
+    // Four 2 s bars. The mix reads a C7 then a G that the instrumental reads
+    // as a plain C over the whole song.
+    const analysis = {version: 2, duration: 8, downbeats: [0, 2, 4, 6, 8], notes: [], key: {root: 0, type: 'major'}};
+    const row = compareCase('/corpus/case-a', analysis, {
+        mix: [chord(0, 4, 0, '7'), chord(4, 8, 7, 'major')],
+        instrumental: [chord(0, 8, 0, 'major')],
+    }, null);
+    assert.equal(row.case, 'case-a');
+    assert.deepEqual(row.mix, {chords: 2, sevenths: 0.5, chordsPerBar: 0.5, scores: null});
+    assert.deepEqual(row.instrumental, {chords: 1, sevenths: 0, chordsPerBar: 0.25, scores: null});
+    assert.ok(Math.abs(row.rootAgreement - 0.5) < 0.02, `same root half the time: ${row.rootAgreement}`);
+
+    // No chords at all from one source: no share of sevenths, nothing agrees.
+    const silent = compareCase('/corpus/case-b', analysis, {mix: [chord(0, 8, 0, 'major')], instrumental: []}, null);
+    assert.equal(silent.instrumental.sevenths, null);
+    assert.equal(silent.rootAgreement, 0);
+});

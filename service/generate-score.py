@@ -28,6 +28,7 @@ import sys
 import sysconfig
 import tempfile
 import threading
+from typing import NamedTuple
 import time
 import unicodedata
 import urllib.error
@@ -509,6 +510,19 @@ def _write_backing_residual(vocals_wav: Path, lead_wav: Path, out_wav: Path) -> 
     return out_wav
 
 
+class SeparatedStems(NamedTuple):
+    lead: Path
+    # Pass 1's whole vocal stem: lead and backing singers.
+    vocals: Path
+    # Pass 1's mix minus its vocals. Not read by the extractor: kept with
+    # --keep-stems so eval/chord-source.mjs can compare chords read from it
+    # and from the mix (docs/benchmark.md, "Chords from the instrumental").
+    instrumental: Path
+    # Pass 1 vocals minus the lead; None without a karaoke split.
+    backing: Path | None
+    karaoke_errors: list[str]
+
+
 def _separate_lead_vocal(
     mix_wav: Path,
     work_dir: Path,
@@ -517,8 +531,9 @@ def _separate_lead_vocal(
     vocal_model: str,
     karaoke_model: str,
     quality: str = "standard",
-) -> tuple[Path, Path, Path | None, list[str]]:
-    """Returns `(lead_wav, full_vocals_wav, backing_residual_wav_or_none, karaoke_errors)`.
+) -> SeparatedStems:
+    """Pass 1 splits the mix into vocals and instrumental; pass 2 splits the
+    lead singer from the vocals.
 
     The karaoke pass tries `karaoke_model`, then `FALLBACK_KARAOKE_MODEL`;
     a failed first model is reported in `karaoke_errors`. When both fail the
@@ -551,17 +566,20 @@ def _separate_lead_vocal(
         },
     }
 
-    sep1 = Separator(output_dir=str(stem_dir), **sep_common)
+    # Both stems: the model computes the instrumental (mix minus vocals) either way.
+    sep1 = Separator(output_dir=str(stem_dir), **{**sep_common, "output_single_stem": None})
     sep1.load_model(model_filename=vocal_model)
-    pass1_files = sep1.separate(str(mix_wav))
+    sep1.separate(str(mix_wav), custom_output_names={"Vocals": "pass1_vocals", "Instrumental": "pass1_instrumental"})
     del sep1
     _release_gpu()
-    if not pass1_files:
-        raise RuntimeError("vocal separation pass 1 produced no stem")
-    vocals_wav = _resolve_output_file(stem_dir, pass1_files[0])
+    vocals_wav = stem_dir / "pass1_vocals.wav"
+    instrumental_wav = stem_dir / "pass1_instrumental.wav"
+    for stem in (vocals_wav, instrumental_wav):
+        if not stem.is_file():
+            raise RuntimeError(f"vocal separation pass 1 ({vocal_model}) wrote no {stem.stem.removeprefix('pass1_')} stem")
     vocals_rms = _audio_rms(vocals_wav)
     if vocals_rms < 1e-4:
-        return vocals_wav, vocals_wav, None, []
+        return SeparatedStems(vocals_wav, vocals_wav, instrumental_wav, None, [])
 
     # Pass 2: split lead vocals from backing harmonies on the isolated vocal stem.
     lead_dir = work_dir / "lead"
@@ -591,7 +609,7 @@ def _separate_lead_vocal(
             karaoke_errors.append(f"{attempt_model}: {type(exc).__name__}: {str(exc)[:200]}")
             print(f"karaoke model failed: {karaoke_errors[-1]}", file=sys.stderr, flush=True)
             continue
-        return adaptive_wav, vocals_wav, backing_wav, karaoke_errors
+        return SeparatedStems(adaptive_wav, vocals_wav, instrumental_wav, backing_wav, karaoke_errors)
     raise RuntimeError(f"lead-vocal separation failed with every karaoke model ({'; '.join(karaoke_errors)})")
 
 
@@ -1955,7 +1973,7 @@ def _seventh_for(chroma, root: int, triad: str) -> tuple[str, str] | None:
 
 
 def _detect_chords(
-    mix_wav: Path,
+    audio_wav: Path,
     env: dict[str, str],
     beats: list[float],
     downbeats: list[float],
@@ -1963,13 +1981,18 @@ def _detect_chords(
     key: dict,
     tuning_semitones: float,
 ) -> list[dict]:
-    """Beat-synchronous mix chroma chord recognizer for piano lead sheets (CPU, <0.2 s)."""
+    """Beat-synchronous chroma chord recognizer for piano lead sheets (CPU, <0.2 s).
+
+    The extractor reads the full mix. The instrumental stem alone was tried
+    and left songs with sparse or voice-like backing without chords
+    (docs/benchmark.md, "Chords from the instrumental").
+    """
     import numpy as np
 
     if len(downbeats) < 2:
         return []
     sr = 11025
-    samples = _decode_mono_float32(mix_wav, env, sr)
+    samples = _decode_mono_float32(audio_wav, env, sr)
     slots = _chord_slots(downbeats, meter)
     if samples.size < 4096 or not slots:
         return []
@@ -2209,7 +2232,7 @@ def _analyze_audio(
         # 1. Isolate lead vocal + keep full Pass-1 vocal stem & backing residual for duet/harmony extraction
         _emit_stage("separate")
         ts = time.monotonic()
-        lead_wav, vocals_wav, backing_wav, karaoke_errors = _separate_lead_vocal(
+        stems = _separate_lead_vocal(
             mix_wav,
             work_dir,
             separator_dir,
@@ -2217,14 +2240,20 @@ def _analyze_audio(
             karaoke_model=karaoke_model,
             quality=quality,
         )
+        lead_wav, vocals_wav, backing_wav, karaoke_errors = stems.lead, stems.vocals, stems.backing, stems.karaoke_errors
         timings["separate"] = round(time.monotonic() - ts, 2)
         if keep_stems is not None:
+            # The mix and instrumental too, so eval/chord-source.py can read
+            # chords from either on the same beats.
             keep_stems.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(lead_wav, keep_stems / f"{video_id or 'audio'}-lead.wav")
-            if vocals_wav != lead_wav and vocals_wav.exists():
-                shutil.copy2(vocals_wav, keep_stems / f"{video_id or 'audio'}-vocals.wav")
-            if backing_wav is not None and backing_wav.exists():
-                shutil.copy2(backing_wav, keep_stems / f"{video_id or 'audio'}-backing.wav")
+            name = video_id or "audio"
+            shutil.copy2(mix_wav, keep_stems / f"{name}-mix.wav")
+            shutil.copy2(stems.instrumental, keep_stems / f"{name}-instrumental.wav")
+            shutil.copy2(lead_wav, keep_stems / f"{name}-lead.wav")
+            if vocals_wav != lead_wav:
+                shutil.copy2(vocals_wav, keep_stems / f"{name}-vocals.wav")
+            if backing_wav is not None:
+                shutil.copy2(backing_wav, keep_stems / f"{name}-backing.wav")
 
         # 2. Beat & downbeat tracking on full mix
         _emit_stage("beats")
@@ -2446,7 +2475,7 @@ def main() -> int:
     parser.add_argument("--game-model", default=str(_default_game_model()))
     parser.add_argument("--separator-dir", default=str(_default_separator_dir()))
     parser.add_argument("--gpu-gate-json", default="", help="Optional JSON GPU gate config")
-    parser.add_argument("--keep-stems", default="", help="Optional dir to keep lead vocal WAV for debugging")
+    parser.add_argument("--keep-stems", default="", help="Optional dir to keep the mix and every stem as WAV, for debugging and eval/chord-source.py")
     parser.add_argument("--keep-lead-vocal", default="", help="Where to keep the 16 kHz lead vocal (FLAC) for re-timing words")
     parser.add_argument("--retime-words", default="", help="Re-time words only: JSON {lines, heardWords} from the service; needs --lead-vocal")
     parser.add_argument("--lead-vocal", default="", help="The kept lead vocal that --retime-words aligns to")
