@@ -66,10 +66,10 @@ tritones, share of notes under 0.1 s, share of notes outside the key,
 longest stretch without a 0.25 s breath, and the most notes per second in
 any 2 s window.
 
-`PROVISIONAL_LIMITS` in `eval/metrics.js` flags values above a limit (range
+`SINGABILITY_LIMITS` in `eval/metrics.js` flags values above a limit (range
 19 semitones, octave leaps 2 %, large leaps 8 %, short notes 10 %, out of
-key 10 %, phrase 12 s, 6 notes a second). They are first guesses waiting
-for the owner (STATUS.md).
+key 10 %, phrase 12 s, 6 notes a second), confirmed by the owner
+(docs/product.md, "Singability limits and the singer's range").
 
 ## Baseline (2026-12-09)
 
@@ -186,7 +186,7 @@ That was a fault of the test audio, fixed before these numbers.
 
 `shared/lead-sheet-producer.js` on all 60 stored real analysis records:
 every one becomes a valid L3 sheet. Melody usability, medians and songs
-over the provisional limits, raw lead voice → produced melody (re-run
+over the limits, raw lead voice → produced melody (re-run
 after note lengths came from seconds and the grid from both voices):
 
 | Measure | Raw | Produced | Over limit |

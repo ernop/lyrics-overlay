@@ -812,7 +812,10 @@ from scratch when they are not.
   their words re-timed, so each stored song is extracted again, one at a
   time, in the GPU gate's backfill lane, keeping the song-level edits
   (tempo, meter, key, clef, barline shift). The batch steps aside for a
-  song that is playing and needs its melody.
+  song that is playing and needs its melody. It runs only when the owner
+  asks: the songs whose words went stale when 617175c went live were left
+  as they are (owner, 2026-12-11), and the owner redoes a song with its
+  one-tap button when he needs it.
 - **A failed re-extraction keeps the sheet (2026-12-10).** A song that
   already has a sheet keeps it when extracting it again fails, and the
   settings page says why the new run failed. A failed run used to replace
@@ -830,6 +833,36 @@ from scratch when they are not.
   harmony part, as two staves or two sets of notes to sing or play
   together, written by the rules of part writing (`shared/harmony.js`:
   chord tones, voice leading, no parallel fifths or octaves) so they
-  merge well. Other uses may want other styles later. How the two staves
-  look and play was proposed to the owner (summon topic
-  `harmony-practice-view`).
+  merge well. Other uses may want other styles later. Agreed shape
+  (owner, 2026-12-11): one generated part on its own staff under the
+  melody, lyrics between the two, in the score window, the settings
+  page's sheet and the MIDI export; the Harmony control is Off / Below /
+  Above (Below by default) and replaces the plain-third diamonds; the
+  part stays within an octave of the melody; playback switches Melody,
+  Harmony and Chords separately so one part can be sung while the other
+  plays; the MIDI file has the harmony as its own track. The part is made
+  from the stored sheet when drawn, so it is not hand-edited until the
+  version 2 document.
+- **Singability limits and the singer's range (owner, 2026-12-11).** The
+  usability limits in `eval/metrics.js` (`SINGABILITY_LIMITS`: range 19
+  semitones, octave leaps 2 %, leaps over a sixth 8 %, out of key 10 %,
+  phrase without a breath 12 s, 6 notes a second) are confirmed. A user
+  sets their comfortable range on a simple page; anything the sheet
+  changes or limits because of it is shown once, clearly but quietly.
+  The page's shape was proposed to the owner (summon topic `voice-range`).
+- **A song by name uses the recording of matching length (owner,
+  2026-12-11).** Asked for a song by name and artist with no video
+  playing, the service searches YouTube signed out and takes the upload
+  whose length is closest to LRCLIB's (preferring an "Artist - Topic"
+  upload), never one more than 3 s off: YouTube lengths are whole seconds
+  and uploads often add a second of silence, so an exact match would
+  miss the right one, while live and extended versions differ by far
+  more. It shows which recording it used, with a one-tap "use another",
+  and refuses with the candidates listed when none matches. A playing
+  video is always its own source.
+- **Reference sheets come from public annotations first (owner,
+  2026-12-11).** Accuracy is measured against published annotations of
+  real recordings (HookTheory melodies and chords aligned to YouTube
+  recordings, public chord sets) before asking the owner to correct
+  sheets by hand; the owner labels songs only where those cannot answer
+  a question, and is asked when that point comes.

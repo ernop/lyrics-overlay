@@ -396,10 +396,10 @@ export function scoreCase(ref, est) {
 
 
 /**
- * Provisional limits for flagging a melody as hard to sing or likely wrong.
- * Not yet confirmed by the owner (STATUS.md, "Needs User Feedback").
+ * Limits for flagging a melody as hard to sing or likely wrong, confirmed by
+ * the owner (docs/product.md, "Singability limits and the singer's range").
  */
-export const PROVISIONAL_LIMITS = Object.freeze({
+export const SINGABILITY_LIMITS = Object.freeze({
     rangeSemitones: 19,
     octaveLeapRate: 0.02,
     largeLeapRate: 0.08,
@@ -409,11 +409,11 @@ export const PROVISIONAL_LIMITS = Object.freeze({
     densestNotesPerSecond: 6,
 });
 
-/** Names of the usability measures above their provisional limit. */
+/** Names of the usability measures above their limit. */
 export function usabilityFlags(usability) {
     if (!usability)
         return [];
-    return Object.entries(PROVISIONAL_LIMITS)
+    return Object.entries(SINGABILITY_LIMITS)
         .filter(([name, limit]) => usability[name] !== null && usability[name] > limit)
         .map(([name]) => name);
 }
