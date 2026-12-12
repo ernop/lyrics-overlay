@@ -10,7 +10,11 @@
 //
 //   node eval/hooktheory.mjs sample <Hooktheory.json.gz> <corpus-dir> [--sections 100] [--seed 1] [--split TEST]
 //   node eval/extract-corpus.mjs <corpus-dir> --device cuda --keep-stems=mix,instrumental --keep-going
-//   node eval/hooktheory.mjs score <corpus-dir> [--json]
+//   node eval/hooktheory.mjs score <corpus-dir> [--chords FILE] [--json]
+//
+// --chords scores another recognizer's chords instead of the extractor's:
+// each case's FILE holds [{start_time, end_time, chord}] with Harte labels
+// ("C:maj/3", "A:min7", "N"), as chord recognizers write them.
 //
 // The melody is scored as Sheet Sage scores it: note onsets within 50 ms at
 // the same pitch, after the one octave shift of the reference that scores
@@ -38,13 +42,58 @@ export const DURATION_TOLERANCE_SECONDS = 1.0;
 const OCTAVE_RADIUS = 16;
 const MAJOR_STEPS = '2,2,1,2,2,2';
 const MINOR_STEPS = '2,1,2,2,1,2';
+// Lead-sheet qualities by triad and seventh (as chordClass gives them);
+// chords with neither a major nor a minor triad count as wrong against one.
 const ESTIMATE_CLASSES = Object.freeze({
-    major: {triad: 'maj', seventh: false},
-    minor: {triad: 'min', seventh: false},
-    dominant7: {triad: 'maj', seventh: true},
-    major7: {triad: 'maj', seventh: true},
-    minor7: {triad: 'min', seventh: true},
+    major: {triad: 'maj', seventh: 0},
+    minor: {triad: 'min', seventh: 0},
+    major6: {triad: 'maj', seventh: 0},
+    minor6: {triad: 'min', seventh: 0},
+    dominant7: {triad: 'maj', seventh: 10},
+    major7: {triad: 'maj', seventh: 11},
+    minor7: {triad: 'min', seventh: 10},
+    'minor-major7': {triad: 'min', seventh: 11},
+    diminished: {triad: null, seventh: null},
+    augmented: {triad: null, seventh: null},
+    sus2: {triad: null, seventh: null},
+    sus4: {triad: null, seventh: null},
+    power: {triad: null, seventh: null},
+    'half-diminished7': {triad: null, seventh: null},
+    diminished7: {triad: null, seventh: null},
 });
+/** Harte qualities to lead-sheet qualities (extended chords by their triad and seventh). */
+const HARTE_QUALITIES = Object.freeze({
+    'maj': 'major', 'min': 'minor', 'maj6': 'major6', 'min6': 'minor6',
+    '7': 'dominant7', '9': 'dominant7', '11': 'dominant7', '13': 'dominant7',
+    'maj7': 'major7', 'maj9': 'major7', 'min7': 'minor7', 'min9': 'minor7', 'minmaj7': 'minor-major7',
+    'dim': 'diminished', 'aug': 'augmented', 'sus2': 'sus2', 'sus4': 'sus4', 'sus4(b7)': 'sus4',
+    'dim7': 'diminished7', 'hdim7': 'half-diminished7', '5': 'power',
+});
+const NATURAL_PITCH_CLASSES = Object.freeze({C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11});
+
+/**
+ * A Harte chord label as {root, quality}, or null for no chord (N, X).
+ * The bass after "/" is not scored.
+ * @param {string} label
+ */
+export function parseHarteLabel(label) {
+    if (label === 'N' || label === 'X')
+        return null;
+    const match = /^([A-G])([#b]*)(?::([^/]+))?(?:\/.+)?$/u.exec(label);
+    const quality = HARTE_QUALITIES[match?.[3] ?? 'maj'];
+    if (!match || !quality)
+        fail(`chord label "${label}" is not one this scorer reads`);
+    const shift = [...match[2]].reduce((sum, sign) => sum + (sign === '#' ? 1 : -1), 0);
+    return {root: (NATURAL_PITCH_CLASSES[match[1]] + shift + 12) % 12, quality};
+}
+
+/** Chord spans from a recognizer's [{start_time, end_time, chord}], no-chord spans left out. */
+export function chordsFromLabels(labels) {
+    return labels.flatMap(span => {
+        const chord = parseHarteLabel(span.chord);
+        return chord ? [{start: span.start_time, end: span.end_time, ...chord}] : [];
+    });
+}
 
 function fail(message) {
     throw new Error(`hooktheory: ${message}`);
@@ -160,8 +209,9 @@ export function beatClock(alignment) {
 
 /**
  * The triad and seventh of a chord given as steps between its notes in
- * root position: triad 'maj' or 'min' (null for other chords), and seventh
- * true or false for those (null for other chords).
+ * root position: triad 'maj' or 'min' (null for other chords), and for
+ * those the seventh as semitones above the root, 10 or 11, or 0 for none
+ * (null for other chords). C7 against Cmaj7 is then a wrong seventh.
  * @param {number[]} steps
  */
 export function chordClass(steps) {
@@ -170,7 +220,9 @@ export function chordClass(steps) {
     const triad = above.has(7) && above.has(4) && !above.has(3) ? 'maj'
         : above.has(7) && above.has(3) && !above.has(4) ? 'min'
             : null;
-    return {triad, seventh: triad ? above.has(10) || above.has(11) : null};
+    if (!triad)
+        return {triad, seventh: null};
+    return {triad, seventh: above.has(10) ? 10 : above.has(11) ? 11 : 0};
 }
 
 /**
@@ -212,7 +264,10 @@ export function sectionView(section) {
     };
 }
 
-/** Largest one-to-one matching of reference to estimated notes (augmenting paths). */
+/**
+ * Largest one-to-one matching of reference to estimated notes (augmenting
+ * paths): for each estimated note, the reference note it matched, or -1.
+ */
 function maxMatching(ref, est, fits) {
     const owner = new Array(est.length).fill(-1);
     const tryRef = (r, seen) => {
@@ -227,33 +282,34 @@ function maxMatching(ref, est, fits) {
         }
         return false;
     };
-    let matched = 0;
-    for (let r = 0; r < ref.length; r++) {
-        if (tryRef(r, new Array(est.length).fill(false)))
-            matched++;
-    }
-    return matched;
+    for (let r = 0; r < ref.length; r++)
+        tryRef(r, new Array(est.length).fill(false));
+    return owner;
 }
 
 /**
  * Sheet Sage's melody score: onset within 50 ms at the same pitch, for the
- * reference octave shift with the best F1. Estimated notes starting outside
- * the section (by more than the tolerance) are left out.
+ * reference octave shift with the best F1. The section owns the estimated
+ * notes starting inside it; a note starting up to 50 ms outside counts only
+ * when it matches, so the next section's first note is not a wrong note here.
  */
 export function scoreSectionMelody(ref, estMelody) {
     const tol = ONSET_TOLERANCE_SECONDS;
-    const est = estMelody.filter(note => note.start >= ref.start - tol && note.start <= ref.end + tol);
-    let best = {f1: 0, precision: 0, recall: 0, octaveShift: 0};
+    const est = estMelody.filter(note => note.start >= ref.start - tol && note.start < ref.end + tol);
+    const inside = note => note.start >= ref.start && note.start < ref.end;
+    let best = {f1: 0, precision: 0, recall: 0, octaveShift: 0, estNotes: est.filter(inside).length};
     for (let shift = -OCTAVE_RADIUS; shift <= OCTAVE_RADIUS; shift++) {
-        const matched = maxMatching(ref.melody, est,
+        const owner = maxMatching(ref.melody, est,
             (r, e) => Math.abs(r.start - e.start) <= tol && r.midi + 12 * shift === e.midi);
-        const precision = est.length ? matched / est.length : 0;
+        const matched = owner.filter(r => r >= 0).length;
+        const estNotes = est.filter((note, e) => inside(note) || owner[e] >= 0).length;
+        const precision = estNotes ? matched / estNotes : 0;
         const recall = matched / ref.melody.length;
         const f1 = precision + recall ? 2 * precision * recall / (precision + recall) : 0;
         if (f1 > best.f1)
-            best = {f1, precision, recall, octaveShift: shift};
+            best = {f1, precision, recall, octaveShift: shift, estNotes};
     }
-    return {...best, refNotes: ref.melody.length, estNotes: est.length};
+    return {...best, refNotes: ref.melody.length};
 }
 
 const spanAt = (spans, time) => spans.find(span => time >= span.start && time < span.end) ?? null;
@@ -337,13 +393,16 @@ export function scoreSectionChords(ref, estChords) {
 
 /**
  * Every section of one case scored against its analysis record, or the
- * reason the case cannot be scored.
+ * reason the case cannot be scored. `chords` replaces the record's chords
+ * (another recognizer's, from chordsFromLabels).
  */
-export function scoreHooktheoryCase(sectionsFile, analysis) {
+export function scoreHooktheoryCase(sectionsFile, analysis, chords = null) {
     const gap = Math.abs(Number(analysis.duration) - sectionsFile.duration);
     if (!(gap <= DURATION_TOLERANCE_SECONDS))
         return {excluded: `recording is ${Number(analysis.duration).toFixed(1)} s, the annotation's ${sectionsFile.duration.toFixed(1)} s`};
     const est = analysisView(analysis);
+    if (chords)
+        est.chords = chords;
     return {
         sections: sectionsFile.sections.map(section => {
             const ref = sectionView(section);
@@ -363,7 +422,7 @@ function readJson(file) {
     return JSON.parse(fs.readFileSync(file, 'utf8'));
 }
 
-export function scoreCorpus(dir) {
+export function scoreCorpus(dir, {chordsFile = null} = {}) {
     const cases = fs.readdirSync(dir, {withFileTypes: true})
         .filter(entry => entry.isDirectory() && fs.existsSync(path.join(dir, entry.name, 'sections.json')))
         .map(entry => entry.name)
@@ -378,7 +437,10 @@ export function scoreCorpus(dir) {
             return {case: name, sectionCount, excluded: `extraction failed: ${readJson(path.join(caseDir, 'extract-error.json')).error}`};
         if (!fs.existsSync(path.join(caseDir, 'analysis.json')))
             return {case: name, sectionCount, excluded: 'not extracted yet'};
-        return {case: name, sectionCount, ...scoreHooktheoryCase(sectionsFile, readJson(path.join(caseDir, 'analysis.json')))};
+        if (chordsFile && !fs.existsSync(path.join(caseDir, chordsFile)))
+            return {case: name, sectionCount, excluded: `no ${chordsFile}`};
+        const chords = chordsFile ? chordsFromLabels(readJson(path.join(caseDir, chordsFile))) : null;
+        return {case: name, sectionCount, ...scoreHooktheoryCase(sectionsFile, readJson(path.join(caseDir, 'analysis.json')), chords)};
     });
 }
 
@@ -405,7 +467,8 @@ export function poolScores(rows) {
             majmin: share(time.triadHit, time.triad),
             withSeventh: share(time.exactHit, time.triad),
             plainAsSeventh: share(time.plainAsSeventh, time.plain),
-            seventhFound: share(time.seventhHit, time.seventh),
+            // Any seventh written over the reference's seventh time, whatever its root.
+            seventhWritten: share(time.seventhHit, time.seventh),
             refSeventhShare: share(time.seventh, time.triad),
             estSeventhShare: share(time.estSeventh, time.estTime),
             refChordsPerBar: share(sum(s => s.chords.refChords), sum(s => s.bars)),
@@ -448,7 +511,7 @@ export function summarize(pooled) {
         ...[...kinds].map(([kind, cases]) => `  left out, ${kind}: ${cases.length} (${cases.join(', ')})`),
         `chords: root ${pct(c.root)}, root and triad ${pct(c.majmin)}, and the seventh too ${pct(c.withSeventh)}`,
         `sevenths: reference ${pct(c.refSeventhShare)} of its triad time, estimate ${pct(c.estSeventhShare)} of its chord time;`
-            + ` plain triads written as sevenths ${pct(c.plainAsSeventh)}, sevenths found ${pct(c.seventhFound)}`,
+            + ` plain triads written as sevenths ${pct(c.plainAsSeventh)}, a seventh written over the reference's sevenths ${pct(c.seventhWritten)}`,
         `chords a bar: reference ${c.refChordsPerBar?.toFixed(2)}, estimate ${c.estChordsPerBar?.toFixed(2)}`,
         `melody F1 (Sheet Sage's measure) ${pct(pooled.melodyF1)}; ${pct(pooled.melodyF1Sung)} over the ${pooled.sungSections} sections where notes were written; octave shifts ${JSON.stringify(pooled.melodyOctaveShifts)}`,
         `downbeat F ${pct(pooled.downbeatF)}, key ${pct(pooled.key)}`,
@@ -472,12 +535,12 @@ if (import.meta.url === `file://${process.argv[1]}`) {
         writeCases(picked, args[1]);
         console.log(`${picked.reduce((n, r) => n + r.sections.length, 0)} sections from ${picked.length} recordings in ${args[1]}`);
     } else if (command === 'score' && args.length >= 1) {
-        const rows = scoreCorpus(args[0]);
+        const rows = scoreCorpus(args[0], {chordsFile: option(args, '--chords', null)});
         const pooled = poolScores(rows);
         console.log(args.includes('--json') ? JSON.stringify({pooled, rows}, null, 2) : summarize(pooled));
     } else {
         console.error('usage: node eval/hooktheory.mjs sample <Hooktheory.json.gz> <corpus-dir> [--sections N] [--seed N] [--split TEST]\n'
-            + '       node eval/hooktheory.mjs score <corpus-dir> [--json]');
+            + '       node eval/hooktheory.mjs score <corpus-dir> [--chords FILE] [--json]');
         process.exit(2);
     }
 }

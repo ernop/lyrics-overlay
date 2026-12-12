@@ -626,7 +626,11 @@ Active when `scoreGenerator` is configured in `settings.json` and either
 - **Extraction worker** (`service/generate-score.py`, isolated `.venv-score`,
   schema `version: 2`):
   1. Acquires audio on CPU (opportunistic `ytarchive` soundtrack or `yt-dlp`)
-     into a `TemporaryDirectory` that is always deleted on exit.
+     into a `TemporaryDirectory` that is always deleted on exit. A video
+     that cannot be had (yt-dlp's ERROR line says removed, private,
+     blocked or not available here) fails with `code: "video-unavailable"`
+     beside `error` in the `{ok: false}` answer; other failures carry no
+     code (eval/extract-corpus.mjs `--keep-going` passes only coded ones).
   2. Runs the GPU analysis child under the optional `gpuGate`:
      two-pass FP16 vocal isolation (`model_bs_roformer_ep_317_sdr_12.9755.ckpt`
      -> `mel_band_roformer_karaoke_becruily.ckpt` with `use_autocast=True`,

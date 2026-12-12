@@ -45,3 +45,35 @@ test('--device cpu hides the GPU from the analysis worker', async () => {
 test('--device cuda leaves the GPU visible', async () => {
     assert.equal(await workerCudaVisibility('cuda'), null);
 });
+
+// A stand-in yt-dlp that fails as YouTube's would, ahead of the real one on PATH.
+async function downloadFailure(stderrText) {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'score-download-test-'));
+    try {
+        fs.writeFileSync(path.join(tmp, 'yt-dlp'), `#!/usr/bin/env python3
+import sys
+sys.stderr.write(${JSON.stringify(stderrText)})
+sys.exit(1)
+`, {mode: 0o755});
+        const env = {...process.env, PATH: `${tmp}${path.delimiter}${process.env.PATH}`};
+        const run = await execFileAsync('python3', [scriptPath, '--video-id=aaaaaaaaaaa', '--device', 'cpu'], {env, timeout: 20_000})
+            .catch(err => err);
+        return JSON.parse(run.stdout.trim().split('\n').at(-1));
+    } finally {
+        fs.rmSync(tmp, {recursive: true, force: true});
+    }
+}
+
+test('a video YouTube no longer serves is reported with its reason and the code video-unavailable', async () => {
+    const payload = await downloadFailure('ERROR: [youtube] aaaaaaaaaaa: The uploader has not made this video available in your country\nYou might want to use a VPN or a proxy server (with --proxy) to workaround.\n');
+    assert.equal(payload.ok, false);
+    assert.equal(payload.code, 'video-unavailable');
+    assert.match(payload.error, /not made this video available in your country/u, 'the reason, not the hint after it');
+});
+
+test('a refused download that is not the video\'s fault carries no code', async () => {
+    const payload = await downloadFailure('ERROR: [youtube] aaaaaaaaaaa: Sign in to confirm you\'re not a bot\n');
+    assert.equal(payload.ok, false);
+    assert.equal(payload.code, undefined);
+    assert.match(payload.error, /not a bot/u);
+});

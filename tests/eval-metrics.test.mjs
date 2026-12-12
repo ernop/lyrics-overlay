@@ -160,7 +160,7 @@ function analysisRecord() {
 test('the analysis record maps onto the same timeline', () => {
     const view = analysisView(analysisRecord());
     assert.deepEqual(view.melody, [{start: 1, end: 1.9, midi: 67}]);
-    assert.deepEqual(view.chords.map(chord => [chord.quality, chord.start, chord.end]), [['major', 1, 5], ['dominant7', 5, 10]]);
+    assert.deepEqual(view.chords.map(chord => [chord.quality, chord.start, chord.end]), [['major', 1, 3], ['dominant7', 5, 7]], 'each chord over its own span');
     const record = analysisRecord();
     record.chords[0].quality = 'sus4';
     assert.throws(() => analysisView(record), /quality "sus4"/u);

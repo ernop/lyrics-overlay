@@ -656,23 +656,32 @@ node eval/hooktheory.mjs score build/eval/hooktheory/<corpus> [--json]
   recording (`ht-001`, ...) holds `source.json` (the video) and
   `sections.json` (its sections' annotations).
 - **Extract:** the whole recording, as the service would, downloaded
-  signed out. Downloads start at least 20 s apart; a video that is gone
-  is recorded in the case's `extract-error.json`, not tried again, and
-  counted as left out. A recording whose length differs from the
+  signed out. Downloads start at least 20 s apart. A video that cannot be
+  had (the extractor's error code `video-unavailable`: removed, private,
+  blocked, or not available here) is recorded in the case's
+  `extract-error.json`, not tried again, and counted as left out; any
+  other failure stops the run. A recording whose length differs from the
   annotation's by more than 1 s is left out too: the beats were aligned
   to other audio.
 - **Melody:** Sheet Sage's measure, for comparison with published
   results: a note counts when its onset is within 50 ms of a reference
   note's and its pitch is the same after the one octave shift of the
   reference that scores best (the annotations' octave is relative), as F1
-  per section, averaged. Only the extractor's voice 1 is scored, and only
-  notes starting inside the section.
-- **Chords:** over the reference's chord time, pooled over all sections:
+  per section, averaged. Only the extractor's voice 1 is scored. A
+  section owns the notes starting inside it; a note starting up to 50 ms
+  outside counts only when it matches, so the next section's first note
+  is not a wrong note here.
+- **Chords:** over the reference's chord time, pooled over all sections,
+  each written chord over its own span (time between chords has none):
   the root; the root and the major or minor triad (a reference seventh,
   ninth or added note counts as its triad; other chords, such as sus,
-  diminished and power chords, are left out); the share of plain-triad
+  diminished and power chords, are left out); those and the kind of
+  seventh (a `7` against a `maj7` is wrong); the share of plain-triad
   time written as a `7`, `m7` or `maj7` (false sevenths); and the share of
-  seventh time found as one. Chords a bar counts chord changes.
+  seventh time written with any seventh. Chords a bar counts chord
+  changes. `--chords FILE` scores another recognizer's chords, each
+  case's FILE holding `[{start_time, end_time, chord}]` with Harte labels
+  (`A:min7`, `D:maj/3`, `N`).
 - **Also:** downbeat F (±70 ms) and the MIREX key score, per section.
 
 `eval/chord-sevenths.mjs` set the seventh test on the same cases, on CPU
@@ -697,7 +706,7 @@ extractor fails (both karaoke models return a silent lead).
 |---------|--------|
 | Chord root right | 63 % |
 | Root and triad right | 59 % |
-| Root, triad and seventh right | 17 % |
+| Root, triad and seventh right | 16 % |
 | Reference sevenths | 16 % of triad time |
 | Written sevenths | 83 % of chord time |
 | Plain triads written as sevenths | 81 % |
@@ -705,6 +714,10 @@ extractor fails (both karaoke models return a silent lead).
 | Melody F1, all sections | 27 % |
 | Melody F1, sections with sung notes (58) | 31 % |
 | Downbeat F / key score | 77 % / 63 % |
+
+Scored again after three corrections to the scorer (each chord over its
+own span rather than to the next chord, the kind of seventh compared, a
+section's boundary notes): only "with the seventh" moved, from 17 %.
 
 For the melody, Sheet Sage's paper reports 0.51 to 0.62 F1 on this test
 set for its own models (trained on HookTheory, placing notes on the

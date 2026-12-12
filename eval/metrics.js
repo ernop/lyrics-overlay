@@ -94,12 +94,14 @@ export function analysisView(record) {
     if (!(Number(record.duration) > 0))
         fail('analysis record has no duration');
     const end = Number(record.duration);
-    const chords = record.chords.map((chord, idx) => {
+    // Each chord over its recorded span: time between chords has no chord.
+    const chords = record.chords.map(chord => {
         const quality = ANALYSIS_QUALITIES[chord.quality];
         if (!quality)
             fail(`analysis chord quality "${chord.quality}" has no lead-sheet quality`);
-        const next = record.chords[idx + 1];
-        return {start: chord.start, end: next ? next.start : Math.max(chord.end, end), root: chord.root, quality, bass: null};
+        if (!(chord.end > chord.start))
+            fail(`analysis chord at ${chord.start} s ends at ${chord.end} s`);
+        return {start: chord.start, end: chord.end, root: chord.root, quality, bass: null};
     });
     const melody = record.notes
         .filter(note => (note.voice ?? 1) === 1)

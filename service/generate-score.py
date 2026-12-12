@@ -142,6 +142,35 @@ def _last_error_line(stderr: str, code: int) -> str:
     return next((line.strip() for line in reversed(stderr.splitlines()) if line.strip()), f"exit {code}")
 
 
+class VideoUnavailableError(RuntimeError):
+    """The video cannot be had at all (removed, private, blocked, not in this
+    country): that one video's fault, unlike a rate limit or a broken install,
+    so a batch run may record it and go on (eval/extract-corpus.mjs)."""
+
+    code = "video-unavailable"
+
+
+_VIDEO_UNAVAILABLE = re.compile(
+    r"Video unavailable|This video is unavailable|Private video|This video has been removed"
+    r"|not made this video available in your country|not available from your location"
+)
+
+
+def _yt_dlp_error(stderr: str, code: int) -> str:
+    # yt-dlp may print a hint ("You might want to use a VPN ...") after its ERROR line.
+    return next(
+        (line.strip() for line in reversed(stderr.splitlines()) if line.startswith("ERROR:")),
+        _last_error_line(stderr, code),
+    )
+
+
+def _error_payload(exc: Exception) -> dict:
+    payload = {"ok": False, "error": str(exc)}
+    if isinstance(exc, VideoUnavailableError):
+        payload["code"] = exc.code
+    return payload
+
+
 def _parse_int_field(raw: str) -> int:
     text = raw.strip()
     if not text or text.upper() == "NA":
@@ -253,8 +282,10 @@ def _download_youtube_audio(
         downloaded, code, stderr = _try_format(fallback_fmt)
         if downloaded is not None:
             return downloaded
-    detail = _last_error_line(stderr, code)
-    raise RuntimeError(f"audio download failed: {detail[:200]}")
+    detail = _yt_dlp_error(stderr, code)[:200]
+    if _VIDEO_UNAVAILABLE.search(detail):
+        raise VideoUnavailableError(f"audio download failed: {detail}")
+    raise RuntimeError(f"audio download failed: {detail}")
 
 
 def _probe_duration(audio_path: Path, env: dict[str, str]) -> float:
@@ -2623,7 +2654,7 @@ def main() -> int:
             print(json.dumps(result, ensure_ascii=False), flush=True)
             return 0
         except Exception as exc:
-            print(json.dumps({"ok": False, "error": str(exc)}), flush=True)
+            print(json.dumps(_error_payload(exc)), flush=True)
             return 1
 
 

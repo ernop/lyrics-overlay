@@ -7,10 +7,13 @@
 // keeps only those (a stem is about 70 MB for 3 minutes).
 // --device cuda goes through the GPU gate in the backfill lane; cpu needs no
 // gate. Checks `overseer pause-check` before each case and stops when paused.
-// Downloads start at least 20 s apart. --keep-going records a case's
-// failure in its extract-error.json and goes on (a removed video must not
-// stop a long run); such a case is not tried again until the file is
-// deleted, and the run exits 1 when any case failed.
+// Downloads start at least 20 s apart (the extractor tries a second format
+// once after an HTTP 403, so at most two requests a case). --keep-going
+// records a video that cannot be had (the extractor's code
+// "video-unavailable": removed, private, blocked) in its extract-error.json
+// and goes on; such a case is not tried again until the file is deleted, and
+// the run exits 1 when any case failed. Any other failure (a rate limit, a
+// missing model, the GPU) stops the run, as it would stop every case after.
 // usage: node eval/extract-corpus.mjs <corpus-dir> [--device cpu|cuda] [--whisper-model NAME] [--keep-stems[=STEM,...]] [--keep-going]
 
 import {spawnSync} from 'node:child_process';
@@ -26,6 +29,16 @@ const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const STEMS = Object.freeze(['mix', 'instrumental', 'lead', 'vocals', 'backing']);
 const DOWNLOAD_GAP_MS = 20_000;
 const ERROR_FILE = 'extract-error.json';
+/** Extractor error codes that are one recording's fault, which --keep-going passes. */
+export const RECORDING_FAILURES = Object.freeze(['video-unavailable']);
+
+/** An extractor failure with its error code (null when it gave none). */
+export class ExtractorFailure extends Error {
+    constructor(message, code) {
+        super(message);
+        this.extractorCode = code ?? null;
+    }
+}
 
 const GPU_GATE = Object.freeze({
     command: 'gpu',
@@ -119,7 +132,7 @@ export function extractCase(caseDir, {device, whisperModel, keepStems = null}) {
         throw new Error(`${caseDir}: extractor printed no JSON (exit ${run.status}): ${tail}`);
     }
     if (!payload.ok)
-        throw new Error(`${caseDir}: extractor failed: ${payload.error}`);
+        throw new ExtractorFailure(`${caseDir}: extractor failed: ${payload.error}`, payload.code);
     fs.writeFileSync(path.join(caseDir, 'analysis.json'), `${JSON.stringify(payload)}\n`);
     if (keepStems)
         pruneStems(caseDir, keepStems);
@@ -161,9 +174,9 @@ export function extractAll(dir, {keepGoing = false, extract, isPaused = paused, 
             result.done.push(caseDir);
             log(`${caseDir}: ${seconds.toFixed(0)} s`);
         } catch (err) {
-            if (!keepGoing)
+            if (!keepGoing || !RECORDING_FAILURES.includes(err.extractorCode))
                 throw err;
-            fs.writeFileSync(path.join(caseDir, ERROR_FILE), `${JSON.stringify({error: err.message})}\n`);
+            fs.writeFileSync(path.join(caseDir, ERROR_FILE), `${JSON.stringify({error: err.message, code: err.extractorCode})}\n`);
             result.failed.push({caseDir, error: err.message});
             log(`${caseDir}: FAILED ${err.message}`);
         }

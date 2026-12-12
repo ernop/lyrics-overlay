@@ -4,9 +4,9 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import {caseInput, extractAll, keepStemsOption, pruneStems} from '../eval/extract-corpus.mjs';
+import {ExtractorFailure, caseInput, extractAll, keepStemsOption, pruneStems} from '../eval/extract-corpus.mjs';
 import {
-    MAX_SECTIONS_PER_RECORDING, beatClock, chordClass, eligibleSection, exclusionKind, poolScores, sampleSections,
+    MAX_SECTIONS_PER_RECORDING, beatClock, chordClass, chordsFromLabels, eligibleSection, exclusionKind, parseHarteLabel, poolScores, sampleSections,
     scoreHooktheoryCase, scoreSectionChords, scoreSectionMelody, sectionView,
 } from '../eval/hooktheory.mjs';
 
@@ -49,12 +49,13 @@ function analysis({chords, notes, duration = 200}) {
     };
 }
 
-test('chords are read as a triad and whether a seventh is written', () => {
-    assert.deepEqual(chordClass([4, 3]), {triad: 'maj', seventh: false});
-    assert.deepEqual(chordClass([3, 4, 3]), {triad: 'min', seventh: true});
-    assert.deepEqual(chordClass([4, 3, 4]), {triad: 'maj', seventh: true});
-    assert.deepEqual(chordClass([4, 3, 7]), {triad: 'maj', seventh: false}, 'add9 has no seventh');
-    assert.deepEqual(chordClass([4, 3, 3, 4]), {triad: 'maj', seventh: true}, 'a ninth chord has one');
+test('chords are read as a triad and which seventh is written', () => {
+    assert.deepEqual(chordClass([4, 3]), {triad: 'maj', seventh: 0});
+    assert.deepEqual(chordClass([3, 4, 3]), {triad: 'min', seventh: 10});
+    assert.deepEqual(chordClass([4, 3, 4]), {triad: 'maj', seventh: 11});
+    assert.deepEqual(chordClass([4, 3, 3]), {triad: 'maj', seventh: 10});
+    assert.deepEqual(chordClass([4, 3, 7]), {triad: 'maj', seventh: 0}, 'add9 has no seventh');
+    assert.deepEqual(chordClass([4, 3, 3, 4]), {triad: 'maj', seventh: 10}, 'a ninth chord has one');
     assert.deepEqual(chordClass([5, 2]), {triad: null, seventh: null});
     assert.deepEqual(chordClass([3, 3]), {triad: null, seventh: null});
     assert.deepEqual(chordClass([]), {triad: null, seventh: null});
@@ -75,7 +76,7 @@ test('a section becomes downbeats, chords, melody and key in recording seconds',
     assert.deepEqual(view.downbeats, [at(0), at(4)]);
     assert.equal(view.bars, 2);
     assert.deepEqual(view.chords.map(c => [c.start, c.end, c.root, c.triad, c.seventh]),
-        [[at(0), at(4), 0, 'maj', false], [at(4), at(8), 9, 'min', true]]);
+        [[at(0), at(4), 0, 'maj', 0], [at(4), at(8), 9, 'min', 10]]);
     assert.deepEqual(view.melody.map(n => n.midi), [64, 67, 72, 69]);
     assert.deepEqual(view.keys, [{start: at(0), end: at(8), root: 0, type: 'major'}]);
 });
@@ -117,6 +118,14 @@ test('the melody is scored after the best octave shift, and notes outside the se
     // 60 ms late is outside the 50 ms window.
     const late = scoreSectionMelody(ref, est.map(n => ({...n, start: n.start + 0.03})));
     assert.equal(late.f1, 0);
+    // The next section's first note, at this one's end: not a wrong note here.
+    const right = [[at(0), 52], [at(2), 55], [at(4), 60], [at(6), 57]].map(([start, midi]) => ({start, midi}));
+    const boundary = scoreSectionMelody(ref, [...right, {start: at(8), midi: 40}]);
+    assert.equal(boundary.f1, 1);
+    assert.equal(boundary.estNotes, 4);
+    // A right note 30 ms before the section counts as right.
+    const early = scoreSectionMelody(ref, [{...right[0], start: at(0) - 0.03}, ...right.slice(1)]);
+    assert.equal(early.f1, 1);
 });
 
 test('a seventh where the reference has a plain triad is counted, and a found seventh too', () => {
@@ -143,6 +152,13 @@ test('a seventh where the reference has a plain triad is counted, and a found se
     assert.equal(partial.time.rootHit, 1);
     assert.equal(partial.time.plainAsSeventh, 0);
     assert.equal(partial.time.seventhHit, 0);
+    // Cmaj7 over the C bar and A minor-major 7 over the Am7 bar: wrong sevenths.
+    const wrongKind = scoreSectionChords(ref, [
+        {start: at(0), end: at(4), root: 0, quality: 'major7'},
+        {start: at(4), end: at(8), root: 9, quality: 'minor-major7'},
+    ]);
+    assert.equal(wrongKind.time.triadHit, 4);
+    assert.equal(wrongKind.time.exactHit, 0, 'a major seventh is not a minor seventh');
 });
 
 test('a case whose recording length differs from the annotation is left out, others pool', () => {
@@ -180,11 +196,11 @@ function corpus(t, names) {
     return dir;
 }
 
-test('extraction goes on past a failed case with --keep-going, records it and does not retry it', t => {
+test('extraction goes on past an unavailable video with --keep-going, records it and does not retry it', t => {
     const dir = corpus(t, ['a', 'b', 'c']);
     const extract = caseDir => {
         if (caseDir.endsWith('b'))
-            throw new Error('audio download failed: Video unavailable');
+            throw new ExtractorFailure('audio download failed: Video unavailable', 'video-unavailable');
         fs.writeFileSync(path.join(caseDir, 'analysis.json'), '{}');
         return 1;
     };
@@ -200,9 +216,24 @@ test('extraction goes on past a failed case with --keep-going, records it and do
     const result = extractAll(dir, {...opts, keepGoing: true});
     assert.deepEqual(result.done.map(d => path.basename(d)), ['a', 'c']);
     assert.deepEqual(result.failed.map(f => [path.basename(f.caseDir), f.error]), [['b', 'audio download failed: Video unavailable']]);
-    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'b', 'extract-error.json'), 'utf8')), {error: 'audio download failed: Video unavailable'});
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'b', 'extract-error.json'), 'utf8')),
+        {error: 'audio download failed: Video unavailable', code: 'video-unavailable'});
     assert.ok(waits.every(ms => ms === 20_000) && waits.length >= 2, 'downloads start 20 s apart');
     assert.deepEqual(extractAll(dir, {...opts, keepGoing: true}), {done: [], failed: [], pausedBefore: null});
+});
+
+test('--keep-going stops on a failure that is not one recording\'s fault', t => {
+    const dir = corpus(t, ['a', 'b', 'c']);
+    const extract = caseDir => {
+        if (caseDir.endsWith('b'))
+            throw new ExtractorFailure('audio download failed: ERROR: [youtube] x: Sign in to confirm you\'re not a bot', null);
+        fs.writeFileSync(path.join(caseDir, 'analysis.json'), '{}');
+        return 1;
+    };
+    const opts = {extract, isPaused: () => false, wait: () => {}, now: () => 0, log: () => {}, keepGoing: true};
+    assert.throws(() => extractAll(dir, opts), /not a bot/u);
+    assert.ok(!fs.existsSync(path.join(dir, 'b', 'extract-error.json')), 'not recorded as the video\'s fault');
+    assert.ok(!fs.existsSync(path.join(dir, 'c', 'analysis.json')), 'and no case after it runs');
 });
 
 test('extraction stops before the next case when overseer says pause', t => {
@@ -231,4 +262,27 @@ test('a video ID that starts with a dash reaches the extractor as the value', t 
     const dir = corpus(t, ['a']);
     fs.writeFileSync(path.join(dir, 'a', 'source.json'), '{"videoId":"-vglLxV5yYk"}');
     assert.deepEqual(caseInput(path.join(dir, 'a')), ['--video-id=-vglLxV5yYk']);
+});
+
+test('another recognizer\'s Harte labels are read as root and quality, its no-chord spans left out', () => {
+    assert.deepEqual(parseHarteLabel('C:maj'), {root: 0, quality: 'major'});
+    assert.deepEqual(parseHarteLabel('Bb:min7'), {root: 10, quality: 'minor7'});
+    assert.deepEqual(parseHarteLabel('F#:maj/3'), {root: 6, quality: 'major'});
+    assert.deepEqual(parseHarteLabel('G'), {root: 7, quality: 'major'});
+    assert.deepEqual(parseHarteLabel('E:9'), {root: 4, quality: 'dominant7'});
+    assert.deepEqual(parseHarteLabel('D:sus4(b7)'), {root: 2, quality: 'sus4'});
+    assert.deepEqual(parseHarteLabel('Cb:hdim7'), {root: 11, quality: 'half-diminished7'});
+    assert.equal(parseHarteLabel('N'), null);
+    assert.throws(() => parseHarteLabel('C:blues'), /not one this scorer reads/u);
+    const chords = chordsFromLabels([
+        {start_time: 0, end_time: at(0), chord: 'N'},
+        {start_time: at(0), end_time: at(4), chord: 'C:maj'},
+        {start_time: at(4), end_time: at(8), chord: 'A:sus4'},
+    ]);
+    assert.deepEqual(chords.map(c => [c.root, c.quality]), [[0, 'major'], [9, 'sus4']]);
+    const s = makeSection();
+    const ref = sectionView({alignment: s.alignment.refined, annotations: s.annotations});
+    const {time} = scoreSectionChords(ref, chords);
+    assert.equal(time.rootHit, 4, 'the A sus4 has the Am7\'s root');
+    assert.equal(time.triadHit, 2, 'but not its triad');
 });
