@@ -277,10 +277,17 @@ export function harmonize(sheet, {voices}) {
     const events = melodyEvents(sheet);
     const layers = [];
     for (const [n, event] of events.entries()) {
-        const scored = states(event, voices, melodyAt).map(state => ({state, own: nodeCost(state, event, voices, melodyAt)}));
+        const scored = states(event, voices, melodyAt).map(state => ({
+            state,
+            own: nodeCost(state, event, voices, melodyAt),
+            total: Infinity,
+            from: -1,
+        }));
         if (n === 0) {
-            for (const s of scored)
-                Object.assign(s, {total: s.own, from: -1});
+            for (const s of scored) {
+                s.total = s.own;
+                s.from = -1;
+            }
         } else {
             const prev = layers[n - 1];
             for (const s of scored) {
@@ -293,7 +300,8 @@ export function harmonize(sheet, {voices}) {
                         from = k;
                     }
                 });
-                Object.assign(s, {total: best, from});
+                s.total = best;
+                s.from = from;
             }
         }
         scored.sort((a, b) => a.total - b.total);

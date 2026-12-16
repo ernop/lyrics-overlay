@@ -187,4 +187,10 @@ steps, see [docs/product.md](docs/product.md),
 
 ## License
 
-MIT; see [LICENSE](LICENSE).
+Code in this repository is MIT; see [LICENSE](LICENSE).
+
+Optional lead-sheet extraction (`scripts/install-score.sh`) downloads third-party model weights under their own licences:
+
+- **GAME** (`openvpi/GAME-1.0-large`, melody notes): code MIT, weights CC BY-NC-SA 4.0 (non-commercial).
+- **MMS_FA** (`torchaudio` forced aligner, word timing): weights CC BY-NC 4.0 (non-commercial).
+- **lv-chordia** (chords), **Beat This!** (beats/downbeats), **faster-whisper / Whisper** (transcription), and **audio-separator / RoFormer** checkpoints (vocal/karaoke separation): MIT / upstream model licences (see each project's repository).
