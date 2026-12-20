@@ -614,6 +614,23 @@ process.stdout.write(JSON.stringify({
     assert.equal(kept.score.edits.tempoMul, 2);
     assert.equal(kept.score.edits.chordOverrides, undefined);
 
+    // GET /api/score?videoId= serves a stored score by id and rejects invalid ids loudly.
+    const byId = await request(port, {urlPath: '/api/score?videoId=scorevid123'});
+    assert.equal(byId.status, 200);
+    const byIdBody = JSON.parse(byId.body);
+    assert.equal(byIdBody.videoId, 'scorevid123');
+    assert.equal(byIdBody.status, 'ready');
+    assert.equal(byIdBody.score.edits.tempoMul, 2);
+    const badScoreId = await request(port, {urlPath: '/api/score?videoId=../budget'});
+    assert.equal(badScoreId.status, 400);
+    assert.equal(JSON.parse(badScoreId.body).code, 'bad_video_id');
+    const midiById = await request(port, {urlPath: '/api/score/midi?videoId=scorevid123'});
+    assert.equal(midiById.status, 200);
+    assert.equal(midiById.body.slice(0, 4), 'MThd');
+    const badMidiId = await request(port, {urlPath: '/api/score/midi?videoId=../budget'});
+    assert.equal(badMidiId.status, 400);
+    assert.equal(JSON.parse(badMidiId.body).code, 'bad_video_id');
+
     // The stored-song batch: the listing, and commands that name their song.
     const listing = JSON.parse((await request(port, {urlPath: '/api/stored-scores'})).body);
     assert.deepEqual(listing.songs.map(song => [song.videoId, song.status]), [['scorevid123', 'ready']]);

@@ -86,11 +86,28 @@ async function call(method, path, body) {
     // Only the service's own answers are JSON; anything in between (a proxy
     // or a dying service) answers with something else, said plainly here.
     const isJson = (response.headers.get('Content-Type') ?? '').startsWith('application/json');
-    const json = response.status !== 204 && isJson ? await response.json() : null;
-    if (!response.ok)
-        throw new Error(json?.error ?? `the service answered ${response.status}`);
-    if (response.status !== 204 && !isJson)
-        throw new Error(`the service answered ${response.status} without JSON`);
+    const raw = response.status === 204 ? '' : await response.text();
+    let json = null;
+    if (response.status !== 204 && isJson && raw) {
+        try {
+            json = JSON.parse(raw);
+        } catch {
+            const err = new Error(`the service answered ${response.status} with unreadable JSON`);
+            err.status = response.status;
+            throw err;
+        }
+    }
+    if (!response.ok) {
+        const err = new Error(json?.error ?? `the service answered ${response.status}`);
+        err.status = response.status;
+        err.body = json;
+        throw err;
+    }
+    if (response.status !== 204 && !isJson) {
+        const err = new Error(`the service answered ${response.status} without JSON`);
+        err.status = response.status;
+        throw err;
+    }
     return json;
 }
 
@@ -1455,6 +1472,368 @@ function buildScoreGrid() {
     };
 }
 
+// ----- Sheet from a song name (docs/product.md, "A song by name uses the
+// recording of matching length"): Song + Artist -> Find -> picked upload
+// with length beside song's -> Use another -> Make sheet (opens when ready).
+
+function formatSongLength(seconds) {
+    if (!Number.isFinite(seconds) || seconds < 0)
+        return '\u2014';
+    const whole = Math.round(seconds);
+    return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`;
+}
+
+function formatLengthDiff(offBy) {
+    if (!Number.isFinite(offBy))
+        return '\u2014';
+    const rounded = Math.round(offBy * 10) / 10;
+    if (rounded === 0)
+        return '0 s';
+    return `${rounded > 0 ? '+' : '\u2212'}${Math.abs(rounded)} s`;
+}
+
+function buildSongByNameBox() {
+    const titleInput = el('input', {
+        id: 'song-by-name-title',
+        type: 'text',
+        class: 'sbn-input',
+        placeholder: 'Song',
+        'aria-label': 'Song title',
+    });
+    const artistInput = el('input', {
+        id: 'song-by-name-artist',
+        type: 'text',
+        class: 'sbn-input',
+        placeholder: 'Artist',
+        'aria-label': 'Artist name',
+    });
+    const findBtn = el('button', {type: 'submit', class: 'primary compact'}, 'Find');
+    const form = el('form', {class: 'sbn-form'},
+        el('label', {class: 'sbn-field'}, el('span', {class: 'label'}, 'Song'), titleInput),
+        el('label', {class: 'sbn-field'}, el('span', {class: 'label'}, 'Artist'), artistInput),
+        el('div', {class: 'sbn-submit'}, findBtn),
+    );
+
+    const statusBox = el('div', {class: 'sbn-status', role: 'status', hidden: 'hidden'});
+    const errorBox = el('div', {class: 'sbn-error', role: 'alert', hidden: 'hidden'});
+    const resultWrap = el('div', {class: 'sbn-result', hidden: 'hidden'});
+
+    let finding = false;
+    let making = false;
+    let findSeq = 0;
+    let pendingSeq = 0;
+    let pendingChecking = false;
+
+    let lastQuery = null; // {title, artist}
+    let foundSong = null; // {artist, title, album, duration, lyrics, lrclibId}
+    let candidates = [];
+    let selectedVideoId = null;
+    let showOthers = false;
+    let noMatchCandidates = [];
+
+    let pendingVideoId = null;
+    let pendingMessage = '';
+    let autoOpenVideoId = null;
+    let readyVideoId = null;
+
+    let statusText = '';
+    let errorState = null; // {message, retryKind: 'find' | 'sheet' | null}
+
+    const fittingCandidates = () => candidates.filter(c => c.fits);
+    const selectedCandidate = () => fittingCandidates().find(c => c.videoId === selectedVideoId) ?? null;
+
+    function buildCandidatesTable(rows, {selectable}) {
+        const colgroup = el('colgroup', {},
+            el('col', {class: 'sbn-col-title'}),
+            el('col', {class: 'sbn-col-channel'}),
+            el('col', {class: 'sbn-col-len'}),
+            el('col', {class: 'sbn-col-diff'}),
+            selectable ? el('col', {class: 'sbn-col-action'}) : null,
+        );
+        const thead = el('thead', {},
+            el('tr', {},
+                el('th', {scope: 'col'}, 'Upload'),
+                el('th', {scope: 'col'}, 'Channel'),
+                el('th', {scope: 'col', class: 'num'}, 'Length'),
+                el('th', {scope: 'col', class: 'num'}, 'Diff'),
+                selectable ? el('th', {scope: 'col', class: 'sbn-action-col'}, 'Pick') : null,
+            ),
+        );
+        const tbody = el('tbody', {}, ...rows.map(row => el('tr', {},
+            el('td', {class: 'sbn-cell-text', title: row.title}, row.title),
+            el('td', {class: 'sbn-cell-text', title: row.channel}, row.channel),
+            el('td', {class: 'num'}, formatSongLength(row.duration)),
+            el('td', {class: 'num'}, formatLengthDiff(row.offBy)),
+            selectable ? el('td', {class: 'sbn-action-col'},
+                pressButton('Use', () => {
+                    selectedVideoId = row.videoId;
+                    showOthers = false;
+                    errorState = null;
+                    if (readyVideoId !== row.videoId)
+                        readyVideoId = null;
+                    renderBox();
+                }, {class: 'compact', disabled: finding || making || Boolean(pendingVideoId)})) : null,
+        )));
+        return el('div', {class: 'sbn-table-wrap'},
+            el('table', {class: selectable ? 'sbn-table' : 'sbn-table is-readonly'}, colgroup, thead, tbody));
+    }
+
+    function renderBox() {
+        const busy = finding || making || Boolean(pendingVideoId);
+        titleInput.disabled = finding;
+        artistInput.disabled = finding;
+        findBtn.disabled = finding;
+        findBtn.textContent = finding ? 'Finding\u2026' : 'Find';
+
+        const shownStatus = pendingVideoId
+            ? (pendingMessage || 'Extracting melody\u2026')
+            : statusText;
+        statusBox.hidden = !shownStatus;
+        if (shownStatus) {
+            const cancelBtn = pendingVideoId
+                ? pressButton('Cancel', () => command({op: 'cancelScore'}), {class: 'compact'})
+                : null;
+            statusBox.replaceChildren(el('span', {}, shownStatus), cancelBtn);
+        } else {
+            statusBox.replaceChildren();
+        }
+
+        errorBox.hidden = !errorState;
+        if (errorState) {
+            const retryBtn = errorState.retryKind === 'find'
+                ? pressButton('Try again', () => runFind(), {class: 'compact', disabled: finding})
+                : (errorState.retryKind === 'sheet'
+                    ? pressButton('Try again', () => runMakeSheet(), {class: 'compact', disabled: busy})
+                    : null);
+            errorBox.replaceChildren(el('span', {}, errorState.message), retryBtn);
+        } else {
+            errorBox.replaceChildren();
+        }
+
+        const chosen = selectedCandidate();
+        if (!foundSong && !noMatchCandidates.length) {
+            resultWrap.hidden = true;
+            resultWrap.replaceChildren();
+            return;
+        }
+        resultWrap.hidden = false;
+        const nodes = [];
+        if (foundSong) {
+            const lyricsPill = el('span', {class: foundSong.lyrics === 'timed' ? 'pill pill-good' : 'pill pill-warn'},
+                foundSong.lyrics === 'timed' ? 'Timed lyrics' : 'Plain lyrics');
+            nodes.push(el('div', {class: 'sbn-song-head'},
+                el('span', {class: 'sbn-song-name'}, `${foundSong.title} \u2014 ${foundSong.artist}`),
+                el('span', {class: 'sbn-song-len'}, `Song ${formatSongLength(foundSong.duration)}`),
+                lyricsPill,
+            ));
+        }
+        if (chosen) {
+            const others = fittingCandidates().filter(c => c.videoId !== chosen.videoId);
+            const makeBtn = pressButton(
+                making || pendingVideoId === chosen.videoId ? 'Making sheet\u2026' : 'Make sheet',
+                () => runMakeSheet(),
+                {class: 'primary compact', disabled: busy},
+            );
+            const othersBtn = others.length
+                ? pressButton(
+                    showOthers ? 'Hide other uploads' : `Use another (${others.length})`,
+                    () => {
+                        showOthers = !showOthers;
+                        renderBox();
+                    },
+                    {class: 'compact', 'aria-expanded': String(showOthers)},
+                )
+                : null;
+            const openBtn = readyVideoId === chosen.videoId
+                ? pressButton('Open sheet', () => model.scoreModal?.open(chosen.videoId), {class: 'compact'})
+                : null;
+            nodes.push(el('div', {class: 'sbn-picked'},
+                el('div', {class: 'sbn-picked-main'},
+                    el('div', {class: 'sbn-picked-title'}, chosen.title),
+                    el('div', {class: 'sbn-picked-meta'},
+                        el('span', {class: 'sbn-picked-channel'}, chosen.channel),
+                        chosen.topic ? el('span', {class: 'pill'}, 'Topic') : null,
+                        el('span', {class: 'sbn-picked-length'},
+                            `${formatSongLength(chosen.duration)} vs song ${formatSongLength(foundSong.duration)} (${formatLengthDiff(chosen.offBy)})`),
+                    ),
+                ),
+                el('div', {class: 'sbn-picked-actions'}, makeBtn, othersBtn, openBtn),
+            ));
+            if (showOthers && others.length)
+                nodes.push(buildCandidatesTable(others, {selectable: true}));
+        } else if (noMatchCandidates.length) {
+            nodes.push(buildCandidatesTable(noMatchCandidates, {selectable: false}));
+        }
+        resultWrap.replaceChildren(...nodes);
+    }
+
+    async function runFind() {
+        const title = titleInput.value.trim();
+        const artist = artistInput.value.trim();
+        if (!title || !artist) {
+            errorState = {message: 'Enter both the song title and the artist.', retryKind: null};
+            renderBox();
+            (!title ? titleInput : artistInput).focus();
+            return;
+        }
+        const seq = ++findSeq;
+        finding = true;
+        autoOpenVideoId = null;
+        errorState = null;
+        statusText = 'Searching LRCLIB and YouTube\u2026';
+        foundSong = null;
+        candidates = [];
+        selectedVideoId = null;
+        showOthers = false;
+        noMatchCandidates = [];
+        readyVideoId = null;
+        renderBox();
+        try {
+            const answer = await call('POST', '/api/song-by-name/find', {artist, title});
+            if (seq !== findSeq)
+                return;
+            lastQuery = {artist, title};
+            foundSong = answer.song;
+            candidates = Array.isArray(answer.candidates) ? answer.candidates : [];
+            selectedVideoId = answer.picked ?? fittingCandidates()[0]?.videoId ?? null;
+            statusText = '';
+            trackEvent('song_by_name.find', {meta: {ok: true, fittingCount: fittingCandidates().length}});
+        } catch (error) {
+            if (seq !== findSeq)
+                return;
+            const body = error.body ?? null;
+            const code = body?.code ?? 'network';
+            statusText = '';
+            if (code === 'no_recording_of_that_length') {
+                foundSong = body?.song ?? null;
+                noMatchCandidates = Array.isArray(body?.candidates) ? body.candidates : [];
+                errorState = {message: error.message, retryKind: null};
+            } else {
+                const retryable = !error.status || error.status >= 500;
+                errorState = {message: error.message, retryKind: retryable ? 'find' : null};
+            }
+            trackEvent('song_by_name.find', {meta: {ok: false, code}});
+        } finally {
+            if (seq === findSeq) {
+                finding = false;
+                renderBox();
+            }
+        }
+    }
+
+    async function runMakeSheet() {
+        const chosen = selectedCandidate();
+        if (!chosen || !lastQuery || making || pendingVideoId)
+            return;
+        const seq = ++pendingSeq;
+        making = true;
+        errorState = null;
+        statusText = 'Starting sheet extraction\u2026';
+        renderBox();
+        try {
+            const answer = await call('POST', '/api/song-by-name/sheet', {
+                artist: lastQuery.artist,
+                title: lastQuery.title,
+                videoId: chosen.videoId,
+            });
+            if (seq !== pendingSeq)
+                return;
+            if (answer.ready) {
+                readyVideoId = answer.videoId;
+                statusText = 'Sheet ready.';
+                trackEvent('song_by_name.sheet', {meta: {ok: true, ready: true}});
+                model.scoreModal?.open(answer.videoId);
+            } else {
+                pendingVideoId = answer.videoId;
+                autoOpenVideoId = answer.videoId;
+                pendingMessage = 'Extracting melody\u2026';
+                statusText = '';
+                trackEvent('song_by_name.sheet', {meta: {ok: true, ready: false}});
+                pollState();
+            }
+        } catch (error) {
+            if (seq !== pendingSeq)
+                return;
+            const code = error.body?.code ?? 'network';
+            const retryable = error.status === 409 || !error.status || error.status >= 500;
+            statusText = '';
+            errorState = {message: error.message, retryKind: retryable ? 'sheet' : null};
+            trackEvent('song_by_name.sheet', {meta: {ok: false, code}});
+        } finally {
+            if (seq === pendingSeq) {
+                making = false;
+                renderBox();
+            }
+        }
+    }
+
+    async function checkPendingScore(state) {
+        if (!pendingVideoId || pendingChecking)
+            return;
+        const videoId = pendingVideoId;
+        const seq = pendingSeq;
+        const bg = state?.score?.background;
+        if (bg?.videoId === videoId && bg.message) {
+            pendingMessage = bg.message;
+            renderBox();
+        } else if (state?.videoId === videoId && state.score?.status === 'running' && state.score.message) {
+            pendingMessage = state.score.message;
+            renderBox();
+        }
+        pendingChecking = true;
+        try {
+            const sc = await call('GET', `/api/score?videoId=${encodeURIComponent(videoId)}`);
+            if (seq !== pendingSeq || pendingVideoId !== videoId)
+                return;
+            if (sc.status === 'ready') {
+                pendingVideoId = null;
+                pendingMessage = '';
+                readyVideoId = videoId;
+                statusText = 'Sheet ready.';
+                errorState = null;
+                const shouldOpen = autoOpenVideoId === videoId;
+                autoOpenVideoId = null;
+                renderBox();
+                if (shouldOpen)
+                    model.scoreModal?.open(videoId);
+            } else if (sc.status === 'running') {
+                pendingMessage = sc.message || 'Extracting melody\u2026';
+                renderBox();
+            } else if (sc.status === 'error' || sc.status === 'skipped') {
+                pendingVideoId = null;
+                pendingMessage = '';
+                autoOpenVideoId = null;
+                statusText = '';
+                errorState = {message: sc.message || 'Melody extraction did not finish.', retryKind: 'sheet'};
+                renderBox();
+            } else if (sc.status === 'idle') {
+                pendingVideoId = null;
+                pendingMessage = '';
+                autoOpenVideoId = null;
+                statusText = '';
+                errorState = {message: 'Melody extraction stopped before finishing.', retryKind: 'sheet'};
+                renderBox();
+            }
+        } catch {
+            // pollState reports service disconnects; retry on next poll tick.
+        } finally {
+            pendingChecking = false;
+        }
+    }
+
+    form.addEventListener('submit', event => {
+        event.preventDefault();
+        runFind();
+    });
+
+    model.stateViews.push(state => {
+        if (pendingVideoId)
+            checkPendingScore(state);
+    });
+
+    return el('div', {class: 'section-body sbn-box'}, form, statusBox, errorBox, resultWrap);
+}
+
 // ----- Your voice: the singer's comfortable range (docs/product.md,
 // "Singability limits and the singer's range")
 
@@ -2471,6 +2850,7 @@ function buildWorkspace() {
     document.getElementById('workspace').replaceChildren(
         pageSection('lyrics', 'Lyrics', buildLyricsGrid()),
         pageSection('score', 'Lead sheet', score.body, {headerRight: score.headerRight}),
+        pageSection('song-by-name', 'Sheet from a song name', buildSongByNameBox()),
         pageSection('voice', 'Your voice', voice.body, {headerRight: voice.headerRight}),
         pageSection('pitch', 'Pitch', pitch.body, {headerRight: pitch.headerRight}),
     );

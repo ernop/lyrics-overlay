@@ -903,9 +903,12 @@ from scratch when they are not.
   and refuses with the candidates listed when none matches. A playing
   video is always its own source. Among uploads of the right length an
   "Artist - Topic" upload (the label's audio of the album recording) wins
-  over a closer one from another channel. The service side and its HTTP
-  API are built (docs/architecture.md, "Song by name"); the settings-page
-  box waits on the owner's yes to its shape.
+  over a closer one from another channel. Owner approved the settings-page
+  "Sheet from a song name" box over the existing API (2026-12-16): Song +
+  Artist fields and Find, the picked upload's title, channel, and length
+  beside the song's, "Use another" listing the other fitting uploads in a
+  fixed-column table, and "Make sheet" extracting and opening the sheet
+  when ready (docs/architecture.md, "Song by name").
 - **Reference sheets come from public annotations first (owner,
   2026-12-11).** Accuracy is measured against published annotations of
   real recordings (HookTheory melodies and chords aligned to YouTube

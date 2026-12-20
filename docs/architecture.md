@@ -874,10 +874,18 @@ Active when `scoreGenerator` is configured in `settings.json` and either
      `overrideDurationCap`, which only a sheet asked for while the song
      plays and stored-song re-extraction carry; the interactive GPU
      lane), or answers 409 `busy` while another runs or the song
-     playing needs its melody. Progress is in `GET /api/stored-scores`,
-     the sheet at `GET /api/lead-sheet`.
-  The settings-page box for it waits on the owner's yes; voice-wei, on
-  another origin, cannot call these until a cross-origin rule is chosen.
+     playing needs its melody. Progress is in `GET /api/stored-scores` and
+     `GET /api/score?videoId=<id>` (`core.scoreFor(videoId)`), the sheet at
+     `GET /api/lead-sheet` (and in the settings page's interactive modal via
+     `GET /api/score?videoId=<id>` and `GET /api/score/midi?videoId=<id>`).
+  The settings page's `#song-by-name` section ("Sheet from a song name")
+  calls these endpoints directly: Song + Artist + Find shows the picked
+  upload (title, channel, its length beside the song's), a fixed-column
+  "Use another" table for other uploads within 3 s (or lists all returned
+  candidates on 422 `no_recording_of_that_length`), and "Make sheet" tracks
+  `GET /api/score?videoId=<id>` until ready and opens the lead-sheet modal
+  pinned to that video (`?score=1&videoId=<id>`). Voice-wei, on another
+  origin, still cannot call these until a cross-origin rule is chosen.
 - **Decoupled D-Bus signal, vocal-fused lyrics, floating window & in-sheet
   live config**: `LineChanged` stays pure `{text, key, ruby?}` for
   `desktop/lyric-window.js` (which renders constant-size wrapped lyrics inside

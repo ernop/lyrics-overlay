@@ -2293,3 +2293,240 @@ kbd {
     font-weight: 700;
     font-variant-numeric: tabular-nums;
 }
+
+/* ----- Sheet from a song name */
+
+.sbn-box {
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+}
+
+.sbn-form {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+    gap: 0.5rem;
+    align-items: end;
+}
+
+@media (max-width: 640px) {
+    .sbn-form {
+        grid-template-columns: 1fr;
+    }
+}
+
+.sbn-field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.22rem;
+    min-width: 0;
+}
+
+.sbn-input {
+    width: 100%;
+    min-width: 0;
+    padding: 0.34rem 0.58rem;
+    border-radius: 7px;
+    border: 1px solid var(--hairline);
+    background: var(--well);
+    color: var(--ink);
+    font: inherit;
+}
+
+.sbn-input:focus {
+    outline: none;
+    border-color: var(--accent-border);
+}
+
+.sbn-submit {
+    display: flex;
+    align-items: center;
+}
+
+.sbn-status,
+.sbn-error {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.6rem;
+    flex-wrap: wrap;
+    padding: 0.42rem 0.65rem;
+    border-radius: 7px;
+    font-size: 0.84rem;
+}
+
+.sbn-status {
+    background: rgba(59, 130, 246, 0.10);
+    border: 1px solid rgba(110, 168, 254, 0.32);
+    color: var(--ink-soft);
+}
+
+.sbn-error {
+    background: rgba(248, 113, 113, 0.10);
+    border: 1px solid rgba(248, 113, 113, 0.42);
+    color: var(--danger);
+}
+
+.sbn-result {
+    display: flex;
+    flex-direction: column;
+    gap: 0.55rem;
+}
+
+.sbn-song-head {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+}
+
+.sbn-song-name {
+    font-weight: 650;
+    color: var(--ink);
+}
+
+.sbn-song-len {
+    font-size: 0.84rem;
+    color: var(--val-ink);
+    font-variant-numeric: tabular-nums;
+}
+
+.sbn-picked {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.55rem 0.85rem;
+    padding: 0.58rem 0.72rem;
+    border-radius: 8px;
+    background: var(--well);
+    border: 1px solid var(--hairline);
+}
+
+.sbn-picked-main {
+    display: flex;
+    flex-direction: column;
+    gap: 0.22rem;
+    min-width: 0;
+    flex: 1 1 14rem;
+}
+
+.sbn-picked-title {
+    font-weight: 600;
+    color: var(--ink);
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.sbn-picked-meta {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.42rem;
+    font-size: 0.82rem;
+    color: var(--ink-2);
+}
+
+.sbn-picked-length {
+    color: var(--val-ink);
+    font-variant-numeric: tabular-nums;
+}
+
+.sbn-picked-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.38rem;
+}
+
+.sbn-table-wrap {
+    width: 100%;
+    overflow-x: auto;
+    border: 1px solid var(--hairline);
+    border-radius: 8px;
+    background: var(--well);
+}
+
+.sbn-table {
+    width: 100%;
+    min-width: 520px;
+    table-layout: fixed;
+    border-collapse: collapse;
+    font-size: 0.82rem;
+}
+
+.sbn-col-title {
+    width: 42%;
+}
+
+.sbn-col-channel {
+    width: 26%;
+}
+
+.sbn-col-len {
+    width: 11%;
+}
+
+.sbn-col-diff {
+    width: 10%;
+}
+
+.sbn-col-action {
+    width: 11%;
+}
+
+.sbn-table.is-readonly .sbn-col-title {
+    width: 48%;
+}
+
+.sbn-table.is-readonly .sbn-col-channel {
+    width: 30%;
+}
+
+.sbn-table.is-readonly .sbn-col-diff {
+    width: 11%;
+}
+
+.sbn-table th,
+.sbn-table td {
+    padding: 0.4rem 0.52rem;
+    border-bottom: 1px solid var(--hairline);
+    text-align: left;
+    vertical-align: middle;
+}
+
+.sbn-table tbody tr:last-child td {
+    border-bottom: none;
+}
+
+.sbn-table th {
+    font-size: 0.7rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--label-ink);
+    background: rgba(255, 255, 255, 0.02);
+}
+
+.sbn-table th.num,
+.sbn-table td.num {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.sbn-table td.num {
+    color: var(--val-ink);
+}
+
+.sbn-cell-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.sbn-table th.sbn-action-col,
+.sbn-table td.sbn-action-col {
+    text-align: right;
+    white-space: nowrap;
+}

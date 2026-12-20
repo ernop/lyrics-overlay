@@ -909,6 +909,7 @@ function renderSystemSvg(leadSheet, sys, {
  */
 export function createLeadSheetModal({model, call, command, set, view, trackEvent = null}) {
     let open = false;
+    let pinnedVideoId = null;
     let configOpen = false;
     let payload = null;
     let leadSheet = null;
@@ -1139,7 +1140,10 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
     const reextractBtn = el('button', {
         type: 'button', class: 'compact',
         onClick: async () => {
-            await command({op: 'generateScore', force: true, quality: 'standard'});
+            if (pinnedVideoId && pinnedVideoId !== model.state?.videoId)
+                await command({op: 'reextractStored', videoId: pinnedVideoId});
+            else
+                await command({op: 'generateScore', force: true, quality: 'standard'});
             refreshScore(true);
         },
     }, 'Re-extract');
@@ -1891,8 +1895,10 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
         redoBtn.disabled = !editable || redoStack.length === 0;
         resetEditsBtn.disabled = !editable || Object.keys(edits).length === 0;
         const running = payload?.status === 'running' || model.state?.score?.status === 'running';
+        const isPinnedOther = Boolean(pinnedVideoId && pinnedVideoId !== model.state?.videoId);
+        refineHqBtn.hidden = isPinnedOther;
         refineHqBtn.disabled = !model.state?.active || running;
-        reextractBtn.disabled = !model.state?.active || running;
+        reextractBtn.disabled = (isPinnedOther ? !payload?.active : !model.state?.active) || running;
         refineHqBtn.textContent = running ? 'Extracting\u2026' : (score?.quality === 'high' ? 'Refine (HQ \u2713)' : 'Refine (HQ)');
 
         // Sync note inspector bar
@@ -2071,10 +2077,14 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
                 payload.message || 'Extracting piano lead sheet\u2026',
             ));
         } else if (leadSheetError) {
+            const isPinnedOther = Boolean(pinnedVideoId && pinnedVideoId !== model.state?.videoId);
             const extractAgain = el('button', {
                 type: 'button', class: 'compact primary',
                 onClick: async () => {
-                    await command({op: 'generateScore', force: true, quality: 'standard'});
+                    if (isPinnedOther)
+                        await command({op: 'reextractStored', videoId: pinnedVideoId});
+                    else
+                        await command({op: 'generateScore', force: true, quality: 'standard'});
                     refreshScore(true);
                 },
             }, 'Extract melody again');
@@ -2083,15 +2093,18 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
                 extractAgain,
             ));
         } else if (isSample && payload?.active && payload?.status !== 'ready') {
-            const extractNow = el('button', {
-                type: 'button', class: 'compact primary',
-                onClick: async () => {
-                    await command({op: 'generateScore', force: true, quality: 'standard'});
-                    refreshScore(true);
-                },
-            }, 'Extract melody for current song');
+            const isPinnedOther = Boolean(pinnedVideoId && pinnedVideoId !== model.state?.videoId);
+            const extractNow = isPinnedOther
+                ? null
+                : el('button', {
+                    type: 'button', class: 'compact primary',
+                    onClick: async () => {
+                        await command({op: 'generateScore', force: true, quality: 'standard'});
+                        refreshScore(true);
+                    },
+                }, 'Extract melody for current song');
             systemsWrap.append(el('div', {class: 'ls-paper-banner'},
-                el('span', {}, payload.message || 'No lead sheet extracted for the current song yet (showing sample below).'),
+                el('span', {}, payload.message || 'No lead sheet extracted for this song yet (showing sample below).'),
                 extractNow,
             ));
         }
@@ -2296,7 +2309,10 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
         const seq = ++scoreRequestSeq;
         let next;
         try {
-            next = await call('GET', '/api/score');
+            const scorePath = pinnedVideoId
+                ? `/api/score?videoId=${encodeURIComponent(pinnedVideoId)}`
+                : '/api/score';
+            next = await call('GET', scorePath);
         } catch {
             // Only the request: the main settings poller shows the service as
             // unreachable. Drawing errors below must surface, not vanish here.
@@ -2337,18 +2353,25 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
 
     function syncUrl() {
         const url = new URL(window.location.href);
-        if (open)
+        if (open) {
             url.searchParams.set('score', '1');
-        else
+            if (pinnedVideoId)
+                url.searchParams.set('videoId', pinnedVideoId);
+            else
+                url.searchParams.delete('videoId');
+        } else {
             url.searchParams.delete('score');
+            url.searchParams.delete('videoId');
+        }
         window.history.replaceState(null, '', url.toString());
     }
 
-    function openModal() {
+    function openModal(videoId = null) {
+        pinnedVideoId = typeof videoId === 'string' && videoId ? videoId : null;
         open = true;
         backdrop.hidden = false;
         syncUrl();
-        trackEvent?.('lead_sheet.open', {target: model.state?.videoId ?? undefined});
+        trackEvent?.('lead_sheet.open', {target: pinnedVideoId ?? model.state?.videoId ?? undefined});
         refreshScore(true);
         if (!rafId)
             rafId = requestAnimationFrame(tickRaf);
@@ -2361,8 +2384,10 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
         clearPlaybackMarks();
         closeChordPopup();
         open = false;
+        const closedTarget = pinnedVideoId ?? model.state?.videoId ?? undefined;
+        pinnedVideoId = null;
         backdrop.hidden = true;
-        trackEvent?.('lead_sheet.close', {target: model.state?.videoId ?? undefined});
+        trackEvent?.('lead_sheet.close', {target: closedTarget});
         if (rafId) {
             cancelAnimationFrame(rafId);
             rafId = 0;
@@ -2449,8 +2474,9 @@ export function createLeadSheetModal({model, call, command, set, view, trackEven
     const controller = {open: openModal, close, isOpen: () => open};
     model.scoreModal = controller;
 
-    if (new URLSearchParams(window.location.search).get('score') === '1')
-        openModal();
+    const initialParams = new URLSearchParams(window.location.search);
+    if (initialParams.get('score') === '1')
+        openModal(initialParams.get('videoId') || null);
 
     return controller;
 }

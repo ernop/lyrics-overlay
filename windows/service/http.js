@@ -8,7 +8,7 @@ import http from 'node:http';
 import path from 'node:path';
 
 import {PAGE_COMMAND_OPS} from '../../service/core.js';
-import {isReportError, parseCommandResult, parseGone, parseReport} from '../../service/report-schema.js';
+import {isReportError, isValidVideoId, parseCommandResult, parseGone, parseReport} from '../../service/report-schema.js';
 import {orderMonitors} from '../../shared/overlay-geometry.js';
 import {isLeadSheetError} from '../../shared/lead-sheet.js';
 import {buildLeadSheet} from '../../shared/lead-sheet-engraver.js';
@@ -363,13 +363,24 @@ export function startHttp({port, hostname, files, core, browser, addon, settings
                 case '/api/lyrics':
                     respondJson(res, 200, core.activeLyrics());
                     return;
-                case '/api/score':
+                case '/api/score': {
+                    const videoId = parsed.searchParams.get('videoId') ?? '';
+                    if (videoId) {
+                        if (!isValidVideoId(videoId))
+                            throw new RequestError(400, 'videoId is not a valid YouTube video id', 'bad_video_id');
+                        respondJson(res, 200, core.scoreFor(videoId));
+                        return;
+                    }
                     respondJson(res, 200, core.activeScore());
                     return;
+                }
                 case '/api/score/midi': {
-                    const payload = core.activeScore();
+                    const videoId = parsed.searchParams.get('videoId') ?? '';
+                    if (videoId && !isValidVideoId(videoId))
+                        throw new RequestError(400, 'videoId is not a valid YouTube video id', 'bad_video_id');
+                    const payload = videoId ? core.scoreFor(videoId) : core.activeScore();
                     if (!payload?.score || payload.status !== 'ready') {
-                        respondJson(res, 404, {error: 'no extracted score for the active song yet'});
+                        respondJson(res, 404, {error: videoId ? 'no extracted score for this song yet' : 'no extracted score for the active song yet'});
                         return;
                     }
                     const vals = settings.values();

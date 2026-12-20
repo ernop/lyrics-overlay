@@ -338,7 +338,7 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
         const checks = {
             fontsLoaded,
             stageCanvas: Boolean(document.querySelector('#stage canvas')),
-            fourSections: document.querySelectorAll('.settings-group').length === 4,
+            fiveSections: document.querySelectorAll('.settings-group').length === 5,
             songPanel: Boolean(document.getElementById('song')),
             fontButtons: document.querySelectorAll('.fonts button').length > 1,
             threeMicrophones: document.querySelectorAll('[aria-label="Microphones"] button').length === 3,
@@ -2305,6 +2305,179 @@ process.stdout.write(${JSON.stringify(JSON.stringify(makeFakeTranscript()))} + '
     if (skipSeen.hidden !== false || !skipSeen.text.includes(`Melody: ${NO_SINGING}`))
         throw new Error(`a skipped melody did not show its reason: ${skipRes.value}`);
     console.log('settings page: a skipped melody shows its reason (no singing)');
+
+    // 14. Sheet from a song name: Find -> picked upload with length beside song's ->
+    // Use another fixed-column table -> Make sheet (409 busy recovery -> running ->
+    // ready auto-opens the sheet pinned to that videoId) -> 422 no_recording_of_that_length
+    // lists the non-matching candidates.
+    const {result: sbnRes} = await session.send('script.evaluate', {
+        target: {context},
+        awaitPromise: true,
+        expression: `(async () => {
+            const box = document.getElementById('song-by-name');
+            if (!box)
+                throw new Error('missing #song-by-name section');
+            const realFetch = window.fetch.bind(window);
+            const until = async (fn, ms = 5000) => {
+                const end = Date.now() + ms;
+                while (Date.now() < end) {
+                    if (fn()) return true;
+                    await new Promise(r => setTimeout(r, 40));
+                }
+                return false;
+            };
+            const btnIn = label => [...box.querySelectorAll('button')].find(b => b.textContent.trim().startsWith(label));
+            const titleIn = document.getElementById('song-by-name-title');
+            const artistIn = document.getElementById('song-by-name-artist');
+            const findBtn = box.querySelector('button[type="submit"]');
+
+            // Stub /api/song-by-name/* and /api/score?videoId=sbnalt00002 to drive
+            // deterministic UI transitions while keeping the real page & modal rendering.
+            let sheetCalls = 0;
+            let scorePolls = 0;
+            const realSheetPayload = await (await realFetch('/api/score?videoId=${SHEET_VIDEO_ID}')).json();
+            const altScorePayload = {
+                ...realSheetPayload,
+                active: true,
+                videoId: 'sbnalt00002',
+                title: 'Folk Singer - Harbor Reel',
+                status: 'ready',
+                score: {...realSheetPayload.score, videoId: 'sbnalt00002'},
+                clock: null,
+            };
+            const jsonResp = (status, body) => new Response(JSON.stringify(body), {
+                status,
+                headers: {'Content-Type': 'application/json'},
+            });
+            window.fetch = async (url, init) => {
+                const s = String(url);
+                if (s.endsWith('/api/song-by-name/find')) {
+                    const req = JSON.parse(init?.body ?? '{}');
+                    if (req.title === 'No Match Song') {
+                        return jsonResp(422, {
+                            ok: false,
+                            code: 'no_recording_of_that_length',
+                            error: 'No upload is within 3 s of the song\\u2019s 3:20',
+                            song: {artist: 'Folk Singer', title: 'No Match Song', album: '', duration: 200, lyrics: 'timed', lrclibId: 9},
+                            candidates: [
+                                {videoId: 'nomatch0001', title: 'No Match Song (Live)', channel: 'Live Channel', duration: 245, offBy: 45, fits: false, topic: false},
+                            ],
+                        });
+                    }
+                    return jsonResp(200, {
+                        ok: true,
+                        song: {artist: 'Folk Singer', title: 'Harbor Reel', album: 'Sea Songs', duration: 195, lyrics: 'timed', lrclibId: 42},
+                        picked: 'sbntopic001',
+                        candidates: [
+                            {videoId: 'sbntopic001', title: 'Harbor Reel', channel: 'Folk Singer - Topic', duration: 196, offBy: 1, fits: true, topic: true},
+                            {videoId: 'sbnalt00002', title: 'Harbor Reel (Official Audio)', channel: 'Folk Archive', duration: 195, offBy: 0, fits: true, topic: false},
+                            {videoId: 'sbnlive0003', title: 'Harbor Reel (Live)', channel: 'Concert Stage', duration: 240, offBy: 45, fits: false, topic: false},
+                        ],
+                    });
+                }
+                if (s.endsWith('/api/song-by-name/sheet')) {
+                    sheetCalls++;
+                    const req = JSON.parse(init?.body ?? '{}');
+                    if (sheetCalls === 1)
+                        return jsonResp(409, {ok: false, code: 'busy', busy: true, error: 'Another melody is being extracted; try again when it is done.'});
+                    return jsonResp(200, {
+                        ok: true,
+                        videoId: req.videoId,
+                        song: {artist: 'Folk Singer', title: 'Harbor Reel', album: 'Sea Songs', duration: 195, lyrics: 'timed', lrclibId: 42},
+                        recording: {videoId: req.videoId, title: 'Harbor Reel (Official Audio)', channel: 'Folk Archive', duration: 195, offBy: 0, fits: true, topic: false},
+                    });
+                }
+                if (s.includes('/api/score?videoId=sbnalt00002')) {
+                    scorePolls++;
+                    if (scorePolls === 1) {
+                        return jsonResp(200, {
+                            active: true, videoId: 'sbnalt00002', title: 'Folk Singer - Harbor Reel',
+                            status: 'running', quality: null, stage: 'vocal', message: 'Separating lead vocal\\u2026',
+                            score: null, wordTiming: null, lyricsLines: [], clock: null,
+                        });
+                    }
+                    return jsonResp(200, altScorePayload);
+                }
+                return realFetch(url, init);
+            };
+
+            try {
+                // 14a. Find -> picked upload shown with length beside song's.
+                titleIn.value = 'Harbor Reel';
+                artistIn.value = 'Folk Singer';
+                findBtn.click();
+                const pickedShown = await until(() => box.querySelector('.sbn-picked-title')?.textContent === 'Harbor Reel');
+                const lengthShown = box.querySelector('.sbn-picked-length')?.textContent ?? '';
+                const topicShown = box.querySelector('.sbn-picked .pill')?.textContent === 'Topic';
+
+                // 14b. Use another -> fixed-column table lists only other fitting upload, and Use switches.
+                const useAnotherBtn = btnIn('Use another');
+                if (!useAnotherBtn) throw new Error('missing Use another button');
+                useAnotherBtn.click();
+                const table = box.querySelector('.sbn-table');
+                const tableLayout = table ? getComputedStyle(table).tableLayout : '';
+                const otherRows = box.querySelectorAll('.sbn-table tbody tr').length;
+                const pickUseBtn = box.querySelector('.sbn-table tbody button');
+                if (!pickUseBtn) throw new Error('missing Use button in candidates table');
+                pickUseBtn.click();
+                const switchedTitle = box.querySelector('.sbn-picked-title')?.textContent ?? '';
+
+                // 14c. Make sheet -> 409 busy shows inline error + Try again; retry starts extraction ->
+                // auto-opens the lead-sheet modal pinned to sbnalt00002 once ready.
+                const makeBtn = btnIn('Make sheet');
+                if (!makeBtn) throw new Error('missing Make sheet button');
+                makeBtn.click();
+                const busyShown = await until(() => !box.querySelector('.sbn-error').hidden
+                    && box.querySelector('.sbn-error').textContent.includes('Another melody'));
+                const retryBtn = box.querySelector('.sbn-error button');
+                if (!retryBtn) throw new Error('missing Try again button after 409 busy');
+                retryBtn.click();
+                const openedModal = await until(() => {
+                    const modal = document.querySelector('.ls-modal');
+                    const backdrop = modal?.closest('.modal-backdrop');
+                    return Boolean(backdrop && !backdrop.hidden
+                        && modal.querySelector('.modal-title')?.textContent === 'Folk Singer - Harbor Reel'
+                        && modal.querySelectorAll('.ls-system-svg').length > 0);
+                }, 8000);
+                const pinnedUrl = new URL(window.location.href).searchParams.get('videoId');
+                const openAgainVisible = Boolean(btnIn('Open sheet'));
+                // Close modal before refusal check.
+                document.querySelector('.ls-modal .modal-head-right button:last-child').click();
+
+                // 14d. 422 no_recording_of_that_length lists non-matching candidates in the table.
+                titleIn.value = 'No Match Song';
+                artistIn.value = 'Folk Singer';
+                findBtn.click();
+                const refusalShown = await until(() => !box.querySelector('.sbn-error').hidden
+                    && box.querySelector('.sbn-error').textContent.includes('within 3 s')
+                    && box.querySelectorAll('.sbn-table tbody tr').length === 1);
+
+                return JSON.stringify({
+                    pickedShown,
+                    lengthShown,
+                    topicShown,
+                    tableLayout,
+                    otherRows,
+                    switchedTitle,
+                    busyShown,
+                    openedModal,
+                    pinnedUrl,
+                    openAgainVisible,
+                    refusalShown,
+                });
+            } finally {
+                window.fetch = realFetch;
+            }
+        })()`,
+    });
+    const sbnSeen = JSON.parse(sbnRes.value);
+    if (!sbnSeen.pickedShown || !sbnSeen.lengthShown.includes('3:16') || !sbnSeen.lengthShown.includes('3:15')
+        || !sbnSeen.topicShown || sbnSeen.tableLayout !== 'fixed' || sbnSeen.otherRows !== 1
+        || sbnSeen.switchedTitle !== 'Harbor Reel (Official Audio)'
+        || !sbnSeen.busyShown || !sbnSeen.openedModal || sbnSeen.pinnedUrl !== 'sbnalt00002'
+        || !sbnSeen.openAgainVisible || !sbnSeen.refusalShown)
+        throw new Error(`sheet-from-a-song-name UI check failed: ${sbnRes.value}`);
+    console.log('settings page: Sheet from a song name verified (Find, length comparison, fixed-column Use another table, 409 busy retry, auto-open pinned sheet on ready, and 422 no-match candidates)');
 
     await session.send('session.end', {});
     session.close();

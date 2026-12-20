@@ -380,3 +380,20 @@ test('the settings page writes settings only through its ordered queue', () => {
         settingsWriteBypasses(fs.readFileSync(path.join(dir, name), 'utf8')).map(line => `${name}:${line}`));
     assert.deepEqual(found, []);
 });
+
+test('the song-by-name box uses the song-by-name API, pinned score view, and fixed-column table layout', () => {
+    const settingsJs = fs.readFileSync(path.join(SETTINGS_DIR, 'settings.js'), 'utf8');
+    const settingsCss = fs.readFileSync(path.join(SETTINGS_DIR, 'settings.css'), 'utf8');
+    const leadSheetJs = fs.readFileSync(path.join(SETTINGS_DIR, 'lead-sheet.js'), 'utf8');
+
+    assert.ok(settingsJs.includes("pageSection('song-by-name', 'Sheet from a song name'"),
+        'settings.js must mount the Sheet from a song name section');
+    assert.ok(settingsJs.includes("'/api/song-by-name/find'") && settingsJs.includes("'/api/song-by-name/sheet'"),
+        'settings.js must call both song-by-name endpoints through call()');
+    assert.ok(leadSheetJs.includes('/api/score?videoId='),
+        'lead-sheet.js must support opening a pinned stored videoId via /api/score?videoId=');
+    assert.ok(/\.sbn-table\s*\{[\s\S]*?table-layout:\s*fixed;/u.test(settingsCss),
+        'song-by-name candidates table must use table-layout: fixed');
+    assert.ok(/\.sbn-table th\.num,\s*\.sbn-table td\.num\s*\{[\s\S]*?tabular-nums;/u.test(settingsCss),
+        'song-by-name numeric columns must use tabular-nums');
+});

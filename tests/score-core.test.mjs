@@ -1516,3 +1516,62 @@ test('shutdown stops a running YouTube search and waits for it; the request it s
     assert.deepEqual(await asked, {ok: false, status: 503, code: 'stopping', error: 'The service is stopping; try again once it has started again'});
     assert.equal(extractions.length, 0);
 });
+
+test('scoreFor serves a stored or extracting song-by-name score without mutating caches for unknown ids', async () => {
+    let settleScore;
+    let emitStage;
+    const yt = youtube([() => ({ok: true, results: [
+        {videoId: 'sbnvid00001', title: 'Amazing Grace (Audio)', channel: 'Singer - Topic', duration: 200},
+    ]})]);
+    const h = makeHarness({
+        searchYoutube: yt.search,
+        generateScore: req => {
+            emitStage = req.onStage;
+            return {
+                promise: new Promise(resolve => { settleScore = resolve; }),
+                cancel: () => {},
+            };
+        },
+    });
+
+    assert.equal(h.core.scoreFor('../bad'), null);
+    assert.equal(h.core.scoreFor(''), null);
+
+    // Unknown valid id returns idle/inactive and must not pollute saved/in-memory maps.
+    const unknown = h.core.scoreFor('unknown0001');
+    assert.deepEqual([unknown.active, unknown.videoId, unknown.status, unknown.score, unknown.clock],
+        [false, 'unknown0001', 'idle', null, null]);
+    assert.equal(h.saved.videos.has('unknown0001'), false);
+    assert.equal(h.core._videos.has('unknown0001'), false);
+    assert.equal(h.core._scores.has('unknown0001'), false);
+
+    // Start extraction by name with no active browser tab playing.
+    const started = await h.core.makeSheetByName({artist: 'Singer', title: 'Amazing Grace', videoId: 'sbnvid00001'});
+    assert.equal(started.ok, true);
+    const running = h.core.scoreFor('sbnvid00001');
+    assert.equal(running.active, true);
+    assert.equal(running.status, 'running');
+    assert.equal(running.clock, null);
+    assert.match(running.title, /Singer.*Amazing Grace/u);
+
+    emitStage('vocal');
+    const stageUpdate = h.core.scoreFor('sbnvid00001');
+    assert.equal(stageUpdate.stage, 'vocal');
+    assert.ok(stageUpdate.message.length > 0);
+
+    settleScore({...structuredClone(SAMPLE_SCORE), heardWords: []});
+    await h.flush();
+    const ready = h.core.scoreFor('sbnvid00001');
+    assert.equal(ready.active, true);
+    assert.equal(ready.status, 'ready');
+    assert.equal(ready.score.videoId, 'sbnvid00001');
+    assert.ok(ready.lyricsLines.length > 0, 'includes LRCLIB synced lines stored during makeSheetByName');
+    assert.equal(ready.clock, null);
+
+    // When a song IS actively playing, scoreFor delegates to scorePayload() with its live clock.
+    h.report(12, true);
+    await h.flush();
+    const active = h.core.scoreFor('grace001');
+    assert.equal(active.videoId, 'grace001');
+    assert.equal(active.clock?.mediaTime, 12);
+});

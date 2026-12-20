@@ -419,9 +419,17 @@ export function startHttp({port, hostname, files, core, browser, addon, settings
             case '/api/lyrics':
                 respondJson(message, 200, core.activeLyrics());
                 return;
-            case '/api/score':
+            case '/api/score': {
+                const videoId = queryParam(message, 'videoId');
+                if (videoId) {
+                    if (!isValidVideoId(videoId))
+                        throw new RequestError(400, 'videoId is not a valid YouTube video id', 'bad_video_id');
+                    respondJson(message, 200, core.scoreFor(videoId));
+                    return;
+                }
                 respondJson(message, 200, core.activeScore());
                 return;
+            }
             case '/api/stored-scores':
                 respondJson(message, 200, core.storedScores());
                 return;
@@ -457,9 +465,12 @@ export function startHttp({port, hostname, files, core, browser, addon, settings
                 return;
             }
             case '/api/score/midi': {
-                const payload = core.activeScore();
+                const videoId = queryParam(message, 'videoId');
+                if (videoId && !isValidVideoId(videoId))
+                    throw new RequestError(400, 'videoId is not a valid YouTube video id', 'bad_video_id');
+                const payload = videoId ? core.scoreFor(videoId) : core.activeScore();
                 if (!payload?.score || payload.status !== 'ready') {
-                    respondJson(message, 404, {error: 'no extracted score for the active song yet'});
+                    respondJson(message, 404, {error: videoId ? 'no extracted score for this song yet' : 'no extracted score for the active song yet'});
                     return;
                 }
                 const vals = settings.values();

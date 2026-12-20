@@ -1027,6 +1027,52 @@ export class LyricsCore {
         return this.scorePayload();
     }
 
+    /**
+     * Lead-sheet payload for a stored or extracting video (`GET /api/score?videoId=`),
+     * matching `activeScore()`'s shape without mutating the video/score caches.
+     * Delegates to `scorePayload()` (with live clock) when `videoId` is the active song.
+     */
+    scoreFor(videoId) {
+        if (typeof videoId !== 'string' || !isValidVideoId(videoId))
+            return null;
+        if (this._activeSession()?.videoId === videoId)
+            return this.scorePayload();
+        const record = this._videos.get(videoId) ?? this._deps.store.loadVideo(videoId);
+        const existing = this._scores.has(videoId)
+            ? this._scores.get(videoId)
+            : normalizeLoadedScore(this._deps.store.loadScore?.(videoId) ?? null);
+        const running = this._scoring?.videoId === videoId
+            ? {stage: this._scoring.stage, message: scoreStageMessage(this._scoring.stage), label: this._scoring.label}
+            : (this._scoreAfterCancel?.videoId === videoId
+                ? {stage: 'stopping', message: scoreStageMessage('stopping'), label: this._scoreAfterCancel.label}
+                : null);
+        const failure = this._scoreFailures.get(videoId) ?? null;
+        const effective = record ? this._effective(record) : null;
+        const lines = effective?.timed ? this._linesFor(effective) : [];
+        const lyricsLines = sheetLyricLines(lines, Number(record?.offsetSeconds) || 0);
+        const title = record?.identity ? describeIdentity(record.identity) : (running?.label || videoId);
+        const status = running ? 'running'
+            : existing ? existing.status
+                : failure ? 'error' : 'idle';
+        const message = running ? running.message
+            : existing ? (existing.error ?? '')
+                : (failure?.error ?? '');
+        const active = Boolean(running || existing || record?.identity || failure);
+        return {
+            active,
+            videoId,
+            title,
+            status,
+            quality: existing?.quality ?? null,
+            stage: running?.stage ?? null,
+            message,
+            score: existing?.status === 'ready' ? drawnScore(existing) : null,
+            wordTiming: existing?.status === 'ready' ? this._wordTiming(videoId, existing) : null,
+            lyricsLines,
+            clock: null,
+        };
+    }
+
     /** Persists non-destructive user edits onto the cached score record for `videoId` (or active video). */
     editScore({videoId = null, edits = {}}) {
         const targetId = videoId || this._activeSession()?.videoId;
