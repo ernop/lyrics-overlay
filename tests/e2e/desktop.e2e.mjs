@@ -2,12 +2,16 @@
 // headless GNOME Shell 50 with XWayland.
 // Run with `npm run test:desktop`; screenshots land in build/e2e-artifacts.
 import assert from 'node:assert/strict';
+import {execFile} from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import {promisify} from 'node:util';
 
 import {MONITOR, sleep, startHarness} from './shell-harness.mjs';
+
+const run = promisify(execFile);
 
 const VIDEO = 'abcdefghijk';
 const VIDEO2 = 'zyxwvutsrqp';
@@ -849,6 +853,167 @@ async function multiMonitorScenario(h, monitors) {
     await sleep(200);
     assert.ok((await h.desktopStatus()).lyricBox.x >= mon0Right, JSON.stringify(lyricOn1.lyricBox));
     assert.equal((await h.gsettings.get('box-monitor')).trim(), '1');
+
+    playing.stop();
+    assert.doesNotMatch(h.desktopLog, /JS ERROR|TypeError|ReferenceError|SyntaxError/u, h.desktopLog);
+}
+
+test('XWayland redraws pause when Lead Sheet is occluded, minimized, or displays enter PowerSaveMode', {timeout: 90000}, async t => {
+    const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lyrics-pace-state-'));
+    t.after(() => fs.rmSync(stateDir, {recursive: true, force: true}));
+    fs.mkdirSync(path.join(stateDir, 'scores'), {recursive: true});
+    const spb = 0.5;
+    const beats = 32;
+    fs.writeFileSync(path.join(stateDir, 'scores', `${VIDEO}.json`), JSON.stringify({
+        status: 'ready',
+        version: 2,
+        videoId: VIDEO,
+        duration: 180,
+        bpm: 120,
+        meter: [4, 4],
+        key: {root: 0, type: 'major'},
+        beats: Array.from({length: beats}, (_, i) => i * spb),
+        downbeats: Array.from({length: 8}, (_, i) => i * 4 * spb),
+        notes: [
+            {id: 1, start: 0, end: 0.9, pitch: 64},
+            {id: 2, start: 1.0, end: 1.9, pitch: 67},
+            {id: 3, start: 2.0, end: 3.9, pitch: 69},
+            {id: 4, start: 4.0, end: 5.9, pitch: 67},
+            {id: 5, start: 6.0, end: 7.9, pitch: 64},
+        ],
+        chords: [],
+        words: [],
+    }));
+
+    const h = await startHarness({
+        answers: ANSWERS,
+        extraSettings: {stateDir},
+        xwayland: true,
+        enableRaiser: false,
+    });
+    t.after(() => h.close());
+
+    await paceScenario(h).catch(error => {
+        error.message += `\n--- desktop log:\n${h.desktopLog.split('\n').slice(-40).join('\n')}`
+            + `\n--- service log:\n${h.serviceLog.split('\n').slice(-30).join('\n')}`;
+        throw error;
+    });
+});
+
+async function paceScenario(h) {
+    const setPowerSave = mode => run('gdbus', [
+        'call', '--session',
+        '--dest', 'org.gnome.Mutter.DisplayConfig',
+        '--object-path', '/org/gnome/Mutter/DisplayConfig',
+        '--method', 'org.freedesktop.DBus.Properties.Set',
+        'org.gnome.Mutter.DisplayConfig', 'PowerSaveMode', `<int32 ${mode}>`,
+    ], {env: h.env});
+
+    await h.evalJs('Main.overview.hide(); true');
+    await h.waitFor(async () => !(await h.evalJs('Main.overview.visible')), 'overview to close');
+
+    await h.gsettings.set('overlay-enabled', 'true');
+    await h.gsettings.set('score-enabled', 'true');
+    await h.gsettings.set('score-always-on-top', 'false');
+    await h.gsettings.set('pitch-enabled', 'true');
+
+    await h.startDesktop();
+    const playing = await h.play({tabId: 5, heartbeatMs: 5000, media: media(2), metadata: METADATA, next: null});
+    assert.equal(playing.status, 204);
+
+    // 1. Visible Lead Sheet animates smoothly while playing.
+    await h.waitFor(async () => {
+        const s = await h.desktopStatus();
+        return s.scoreVisible && s.scoreTickActive && !s.scoreOccluded && !s.displaySuspended;
+    }, 'Lead Sheet playhead tick to start');
+    const drawsVisibleBefore = (await h.desktopStatus()).scoreDrawCount;
+    await sleep(300);
+    const drawsVisibleAfter = (await h.desktopStatus()).scoreDrawCount;
+    assert.ok(drawsVisibleAfter > drawsVisibleBefore + 2,
+        `expected visible Lead Sheet to draw continuously (${drawsVisibleBefore} -> ${drawsVisibleAfter})`);
+
+    // 2. Full occlusion by a maximized window pauses the tick and stops drawing.
+    await h.openWindow('Full Cover');
+    await h.evalJs(`(() => {
+        const w = global.display.list_all_windows().find(x => x.get_title() === 'Full Cover');
+        w.maximize(imports.gi.Meta.MaximizeFlags.BOTH);
+        w.activate(global.get_current_time());
+        return true;
+    })()`);
+    await h.waitFor(async () => {
+        const s = await h.desktopStatus();
+        return s.scoreOccluded && !s.scoreTickActive;
+    }, 'Lead Sheet to pause when occluded behind a maximized window');
+    const drawsOccludedBefore = (await h.desktopStatus()).scoreDrawCount;
+    await sleep(400);
+    const drawsOccludedAfter = (await h.desktopStatus()).scoreDrawCount;
+    assert.equal(drawsOccludedAfter, drawsOccludedBefore,
+        `occluded Lead Sheet kept drawing (${drawsOccludedBefore} -> ${drawsOccludedAfter})`);
+
+    // 3. Closing the covering window and focusing Lead Sheet resumes drawing immediately.
+    await h.evalJs(`(() => {
+        const cover = global.display.list_all_windows().find(x => x.get_title() === 'Full Cover');
+        cover?.delete(global.get_current_time());
+        const score = global.display.list_all_windows().find(x => (x.get_title() ?? '').startsWith('Piano Lead Sheet'));
+        score?.activate(global.get_current_time());
+        return true;
+    })()`);
+    await h.waitFor(async () => {
+        const s = await h.desktopStatus();
+        return !s.scoreOccluded && s.scoreTickActive;
+    }, 'Lead Sheet to resume when focused again');
+    const drawsResumedBefore = (await h.desktopStatus()).scoreDrawCount;
+    await sleep(300);
+    const drawsResumedAfter = (await h.desktopStatus()).scoreDrawCount;
+    assert.ok(drawsResumedAfter > drawsResumedBefore + 2,
+        `expected resumed Lead Sheet to draw again (${drawsResumedBefore} -> ${drawsResumedAfter})`);
+
+    // 4. Minimizing Lead Sheet pauses drawing until unminimized.
+    await h.evalJs(`(() => {
+        const score = global.display.list_all_windows().find(x => (x.get_title() ?? '').startsWith('Piano Lead Sheet'));
+        score?.minimize();
+        return true;
+    })()`);
+    await h.waitFor(async () => {
+        const s = await h.desktopStatus();
+        return s.scoreWindowHidden && !s.scoreTickActive;
+    }, 'minimized Lead Sheet to pause');
+    const drawsMinBefore = (await h.desktopStatus()).scoreDrawCount;
+    await sleep(350);
+    assert.equal((await h.desktopStatus()).scoreDrawCount, drawsMinBefore, 'minimized Lead Sheet kept drawing');
+
+    await h.evalJs(`(() => {
+        const score = global.display.list_all_windows().find(x => (x.get_title() ?? '').startsWith('Piano Lead Sheet'));
+        score?.unminimize();
+        score?.activate(global.get_current_time());
+        return true;
+    })()`);
+    await h.waitFor(async () => {
+        const s = await h.desktopStatus();
+        return !s.scoreWindowHidden && s.scoreTickActive;
+    }, 'unminimized Lead Sheet to resume');
+
+    // 5. PowerSaveMode = 3 suspends Lead Sheet and Pitch redraws; PowerSaveMode = 0 resumes both.
+    await setPowerSave(3);
+    await h.waitFor(async () => {
+        const s = await h.desktopStatus();
+        return s.displaySuspended && !s.scoreTickActive;
+    }, 'PowerSaveMode = 3 to suspend desktop redraws');
+    const statusAtOff = await h.desktopStatus();
+    await h.pushPitchFrames([
+        {at: 1000, voiced: true, samples: [{t: 1000, midi: 64}]},
+        {at: 1050, voiced: true, samples: [{t: 1050, midi: 66}]},
+    ]);
+    await sleep(350);
+    const statusStillOff = await h.desktopStatus();
+    assert.equal(statusStillOff.scoreDrawCount, statusAtOff.scoreDrawCount, 'Lead Sheet drew during PowerSaveMode=3');
+    assert.equal(statusStillOff.pitchDrawCount, statusAtOff.pitchDrawCount, 'Pitch panel drew during PowerSaveMode=3');
+
+    await setPowerSave(0);
+    await h.waitFor(async () => {
+        const s = await h.desktopStatus();
+        return !s.displaySuspended && s.scoreTickActive && s.pitchDrawCount > statusStillOff.pitchDrawCount;
+    }, 'PowerSaveMode = 0 to resume Lead Sheet and flush deferred Pitch draw');
 
     playing.stop();
     assert.doesNotMatch(h.desktopLog, /JS ERROR|TypeError|ReferenceError|SyntaxError/u, h.desktopLog);

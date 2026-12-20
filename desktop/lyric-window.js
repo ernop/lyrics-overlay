@@ -150,6 +150,10 @@ export class LyricWindow {
         this._statusText = '';
         this._pillBox = null;
         this._shown = false;
+        this._displaySuspended = false;
+        this._dirtyWhilePaused = false;
+        this._drawCount = 0;
+        this._frozenGdkWin = null;
 
         this._dragMode = null; // null | 'pending-move' | 'move' | 'pending-resize' | 'resize'
         this._drag = null;
@@ -221,6 +225,7 @@ export class LyricWindow {
 
     destroy() {
         this._cancelDrag();
+        this._thawUpdates();
         this._stopFade();
         if (this._scrollCommitId) {
             GLib.source_remove(this._scrollCommitId);
@@ -273,6 +278,59 @@ export class LyricWindow {
         return this._fontSizePreview ?? this._settings.get_double('font-size');
     }
 
+    get drawCount() {
+        return this._drawCount;
+    }
+
+    setDisplaySuspended(suspended) {
+        const next = Boolean(suspended);
+        if (next === this._displaySuspended)
+            return;
+        this._displaySuspended = next;
+        this._syncUpdatesFrozen();
+        if (next) {
+            if (this._fadeTimerId) {
+                this._stopFade();
+                this._dirtyWhilePaused = true;
+            }
+            return;
+        }
+        if (this._dirtyWhilePaused && this.visible && this._win.get_visible()) {
+            this._dirtyWhilePaused = false;
+            this._area.queue_draw();
+        }
+    }
+
+    _thawUpdates() {
+        if (this._frozenGdkWin) {
+            this._frozenGdkWin.thaw_updates();
+            this._frozenGdkWin = null;
+        }
+    }
+
+    _syncUpdatesFrozen() {
+        const wantFrozen = this._displaySuspended && this._win.get_visible();
+        const gdkWin = this._win.get_window();
+        if (wantFrozen && gdkWin) {
+            if (this._frozenGdkWin === gdkWin)
+                return;
+            this._thawUpdates();
+            gdkWin.freeze_updates();
+            this._frozenGdkWin = gdkWin;
+        } else {
+            this._thawUpdates();
+        }
+    }
+
+    _queueDraw() {
+        if (this._displaySuspended) {
+            this._dirtyWhilePaused = true;
+            return;
+        }
+        this._dirtyWhilePaused = false;
+        this._area.queue_draw();
+    }
+
     setShown(shown) {
         const next = Boolean(shown);
         if (next === this._shown)
@@ -298,7 +356,7 @@ export class LyricWindow {
         this._computeStatusPill();
         this._syncWindowVisible();
         this._applyInputShape();
-        this._area.queue_draw();
+        this._queueDraw();
     }
 
     setStatus(text) {
@@ -309,7 +367,7 @@ export class LyricWindow {
         this._computeStatusPill();
         this._syncWindowVisible();
         this._applyInputShape();
-        this._area.queue_draw();
+        this._queueDraw();
     }
 
     previewFontSize(size) {
@@ -464,13 +522,13 @@ export class LyricWindow {
         this._computeStatusPill();
         this._syncWindowVisible();
         this._applyInputShape();
-        this._area.queue_draw();
+        this._queueDraw();
     }
 
     _crossTo(text) {
         this._stopFade();
         const choice = this._settings.get_string('transition');
-        const animate = this._shown && choice !== 'instant' && Boolean(text);
+        const animate = this._shown && !this._displaySuspended && choice !== 'instant' && Boolean(text);
         this._fitAndResize(text);
         if (!animate) {
             this._fadeAlpha = 1;
@@ -479,16 +537,22 @@ export class LyricWindow {
         this._fadeAlpha = 0;
         this._fadeStartUs = GLib.get_monotonic_time();
         this._fadeTimerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, FADE_FRAME_MS, () => {
+            if (this._displaySuspended) {
+                this._fadeAlpha = 1;
+                this._fadeTimerId = 0;
+                this._dirtyWhilePaused = true;
+                return GLib.SOURCE_REMOVE;
+            }
             const elapsedMs = (GLib.get_monotonic_time() - this._fadeStartUs) / 1000;
             const progress = elapsedMs / FADE_DURATION_MS;
             if (progress >= 1) {
                 this._fadeAlpha = 1;
                 this._fadeTimerId = 0;
-                this._area.queue_draw();
+                this._queueDraw();
                 return GLib.SOURCE_REMOVE;
             }
             this._fadeAlpha = easeOutQuad(progress);
-            this._area.queue_draw();
+            this._queueDraw();
             return GLib.SOURCE_CONTINUE;
         });
     }
@@ -553,8 +617,10 @@ export class LyricWindow {
                     this._win.move(Math.round(this._renderBox.x), Math.round(this._renderBox.y));
                 this._applyInputShape();
             }
+            this._syncUpdatesFrozen();
         } else {
             this._cancelDrag();
+            this._thawUpdates();
             if (this._win.get_visible())
                 this._win.hide();
         }
@@ -601,6 +667,7 @@ export class LyricWindow {
     }
 
     _onDraw(cr) {
+        this._drawCount++;
         cr.setOperator(Cairo.Operator.SOURCE);
         cr.setSourceRGBA(0, 0, 0, 0);
         cr.paint();

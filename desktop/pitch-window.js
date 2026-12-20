@@ -74,6 +74,10 @@ export class PitchWindow {
         this._savingGeometry = false;
         this._box = null;
         this._monitorIndex = monitors.primaryIndex;
+        this._displaySuspended = false;
+        this._dirtyWhilePaused = false;
+        this._drawCount = 0;
+        this._frozenGdkWin = null;
 
         this._win = new Gtk.Window({type: Gtk.WindowType.TOPLEVEL});
         this._win.set_title('Lyrics overlay pitch panel');
@@ -105,7 +109,7 @@ export class PitchWindow {
             settings,
             onRedraw: () => {
                 if (this._shown && this._win.get_visible())
-                    this._area.queue_draw();
+                    this._queueDraw();
             },
         });
 
@@ -134,6 +138,7 @@ export class PitchWindow {
 
     destroy() {
         this._cancelDrag();
+        this._thawUpdates();
         this._painter.destroy();
         if (this._settingsId) {
             this._settings.disconnect(this._settingsId);
@@ -149,6 +154,52 @@ export class PitchWindow {
 
     get box() {
         return this._box ? {...this._box} : null;
+    }
+
+    get drawCount() {
+        return this._drawCount;
+    }
+
+    setDisplaySuspended(suspended) {
+        const next = Boolean(suspended);
+        if (next === this._displaySuspended)
+            return;
+        this._displaySuspended = next;
+        this._syncUpdatesFrozen();
+        if (!next && this._dirtyWhilePaused && this._shown && this._win.get_visible()) {
+            this._dirtyWhilePaused = false;
+            this._area.queue_draw();
+        }
+    }
+
+    _thawUpdates() {
+        if (this._frozenGdkWin) {
+            this._frozenGdkWin.thaw_updates();
+            this._frozenGdkWin = null;
+        }
+    }
+
+    _syncUpdatesFrozen() {
+        const wantFrozen = this._displaySuspended && this._win.get_visible();
+        const gdkWin = this._win.get_window();
+        if (wantFrozen && gdkWin) {
+            if (this._frozenGdkWin === gdkWin)
+                return;
+            this._thawUpdates();
+            gdkWin.freeze_updates();
+            this._frozenGdkWin = gdkWin;
+        } else {
+            this._thawUpdates();
+        }
+    }
+
+    _queueDraw() {
+        if (this._displaySuspended) {
+            this._dirtyWhilePaused = true;
+            return;
+        }
+        this._dirtyWhilePaused = false;
+        this._area.queue_draw();
     }
 
     setLyricBox(box, monitorIndex) {
@@ -229,7 +280,7 @@ export class PitchWindow {
         }
         this._win.move(x, y);
         if (this._win.get_visible())
-            this._area.queue_draw();
+            this._queueDraw();
     }
 
     _syncVisible() {
@@ -238,8 +289,10 @@ export class PitchWindow {
                 this._win.show_all();
                 this._win.move(Math.round(this._box.x), Math.round(this._box.y));
             }
+            this._syncUpdatesFrozen();
         } else {
             this._cancelDrag();
+            this._thawUpdates();
             if (this._win.get_visible())
                 this._win.hide();
         }
@@ -248,6 +301,7 @@ export class PitchWindow {
     // ----- drawing
 
     _onDraw(cr) {
+        this._drawCount++;
         cr.setOperator(Cairo.Operator.SOURCE);
         cr.setSourceRGBA(0, 0, 0, 0);
         cr.paint();

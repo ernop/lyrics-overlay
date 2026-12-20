@@ -26,6 +26,7 @@ import {
     RAISER_BUS_NAME, getRaiserTrayStateSync, notify, openCompiledSettings,
     raiseBrowser, setRaiserTrayState, subscribeRaiserTrayAction,
 } from './desktop-actions.js';
+import {DisplayPowerMonitor} from './display-power.js';
 import {LyricWindow} from './lyric-window.js';
 import {MonitorManager} from './monitors.js';
 import {PitchWindow} from './pitch-window.js';
@@ -68,6 +69,7 @@ class DesktopApp {
         const runtimeDir = GLib.build_filenamev([GLib.get_user_runtime_dir(), 'lyrics-overlay', 'desktop-schemas']);
         this._settings = openCompiledSettings(schemaSourceDir, runtimeDir, SCHEMA_ID);
         this._monitors = new MonitorManager();
+        this._displayPower = new DisplayPowerMonitor();
         this._state = null;
         this._micRequested = false;
         this._raiserPresent = false;
@@ -119,6 +121,11 @@ class DesktopApp {
             onEditScore: patch => this._client.command({op: 'editScore', patch}),
             onEvent: event => this._recordEvent(event),
         });
+
+        this._disconnectDisplayPower = this._displayPower.onChanged(suspended => {
+            this._applyDisplaySuspended(suspended);
+        });
+        this._applyDisplaySuspended(this._displayPower.suspended);
 
         this._traySni = new TraySni({
             iconsDir,
@@ -197,10 +204,19 @@ class DesktopApp {
             this._exported.unexport();
             this._exported = null;
         }
+        this._disconnectDisplayPower?.();
+        this._disconnectDisplayPower = null;
+        this._displayPower.destroy();
         this._traySni.destroy();
         this._scoreWindow.destroy();
         this._pitchWindow.destroy();
         this._lyricWindow.destroy();
+    }
+
+    _applyDisplaySuspended(suspended) {
+        this._lyricWindow.setDisplaySuspended(suspended);
+        this._pitchWindow.setDisplaySuspended(suspended);
+        this._scoreWindow.setDisplaySuspended(suspended);
     }
 
     _statusSnapshot() {
@@ -214,14 +230,21 @@ class DesktopApp {
             scoreVisible: this._scoreWindow.visible,
             scoreBox: this._scoreWindow.box,
             scoreConfigVisible: this._scoreWindow.configVisible,
+            scoreTickActive: this._scoreWindow.tickActive,
+            scoreOccluded: this._scoreWindow.occluded,
+            scoreWindowHidden: this._scoreWindow.windowHidden,
+            scoreDrawCount: this._scoreWindow.drawCount,
+            displaySuspended: this._displayPower.suspended,
             trayMode: this._raiserTrayReady ? 'gnome-panel' : 'sni',
             lyricVisible: this._lyricWindow.visible,
             lyricBox: this._lyricWindow.renderBox,
+            lyricDrawCount: this._lyricWindow.drawCount,
             savedBox: this._lyricWindow.box,
             inkBox: this._lyricWindow.inkBox,
             statusVisible: this._lyricWindow.statusVisible,
             pitchVisible: this._pitchWindow.visible,
             pitchBox: this._pitchWindow.box,
+            pitchDrawCount: this._pitchWindow.drawCount,
             traySniWatcher: this._traySni.watcherPresent,
             traySniActive: this._traySni.registered,
             trayButtonVisible: Boolean(nativeTray?.visible),

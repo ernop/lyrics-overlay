@@ -9,10 +9,12 @@
 // by a fixed bar count.
 
 import Gdk from 'gi://Gdk?version=3.0';
+import GdkX11 from 'gi://GdkX11?version=3.0';
 import GLib from 'gi://GLib';
 import Gtk from 'gi://Gtk?version=3.0';
 import Pango from 'gi://Pango';
 
+import {FramePaceGate} from '../shared/frame-pace.js';
 import {
     boxFromGeometry, clampGeometry, geometryFromBox,
 } from '../shared/overlay-geometry.js';
@@ -28,6 +30,8 @@ import {QuietMapGuard} from './desktop-actions.js';
 import {ScoreConfigPanel} from './score-config-panel.js';
 
 const PLAYHEAD_TICK_MS = 33; // ~30 fps while playing
+const WAIT_POLL_MS = 250; // quiet check while a prior frame is still in flight (e.g. another workspace)
+const WAIT_BACKOFF_TICKS = 5;
 const SAVE_DEBOUNCE_MS = 280;
 const SCROLL_COMMIT_MS = 180;
 const MIN_WIN_W = 360;
@@ -175,12 +179,18 @@ export class ScoreWindow {
         this._canvasHeight = 360;
         this._monitorIndex = 0;
         this._tickId = 0;
+        this._tickIntervalMs = 0;
         this._saveTimerId = 0;
         this._scalePreview = null;
         this._scaleCommitId = 0;
         this._applyingStored = false;
         this._savingGeometry = false;
         this._lastPainted = null;
+        this._toolbarDirty = false;
+        this._drawCount = 0;
+        this._frameClock = null;
+        this._afterPaintId = 0;
+        this._frozenGdkWin = null;
 
         this._configPanel = new ScoreConfigPanel({
             settings,
@@ -205,12 +215,56 @@ export class ScoreWindow {
         this._win.set_type_hint(Gdk.WindowTypeHint.NORMAL);
         this._win.set_size_request(MIN_WIN_W, MIN_WIN_H);
         this._win.set_keep_above(this._settings.get_boolean('score-always-on-top'));
+        this._win.add_events(Gdk.EventMask.FOCUS_CHANGE_MASK | Gdk.EventMask.STRUCTURE_MASK);
         this._quietMap = new QuietMapGuard(this._win, {restoreSkipTaskbar: false});
+
+        const screen = this._win.get_screen();
+        const supportsFrameTimings = screen instanceof GdkX11.X11Screen
+            ? screen.supports_net_wm_hint(Gdk.Atom.intern('_NET_WM_FRAME_TIMINGS', false))
+            : false;
+        this._pace = new FramePaceGate({supportsFrameTimings, windowHidden: true});
 
         this._win.connect('map-event', () => {
             this._win.set_keep_above(this._settings.get_boolean('score-always-on-top'));
             if (this._box)
                 this._win.move(Math.round(this._box.x), Math.round(this._box.y));
+            this._attachFrameClock();
+            this._pace.setWindowHidden(false);
+            this._wakeFromOcclusion({redraw: false});
+            return false;
+        });
+
+        this._win.connect('unmap-event', () => {
+            this._pace.setWindowHidden(true);
+            this._syncUpdatesFrozen();
+            this._stopTick();
+            return false;
+        });
+
+        this._win.connect('window-state-event', (_w, ev) => {
+            const ws = ev.window_state;
+            const state = ws ? ws.new_window_state : (this._win.get_window()?.get_state() ?? 0);
+            const changed = ws ? ws.changed_mask : 0;
+            const hidden = !this._win.get_visible()
+                || Boolean(state & (Gdk.WindowState.ICONIFIED | Gdk.WindowState.WITHDRAWN));
+            const {shouldDraw} = this._pace.setWindowHidden(hidden);
+            this._syncUpdatesFrozen();
+            const focused = Boolean(state & Gdk.WindowState.FOCUSED);
+            const revealedMask = Gdk.WindowState.ICONIFIED
+                | Gdk.WindowState.WITHDRAWN
+                | Gdk.WindowState.ABOVE
+                | Gdk.WindowState.MAXIMIZED
+                | Gdk.WindowState.FULLSCREEN;
+            if (!hidden && (focused || Boolean(changed & revealedMask)))
+                this._wakeFromOcclusion({redraw: true});
+            else if (shouldDraw || (!hidden && this._toolbarDirty))
+                this._flushDeferred();
+            this._syncTick();
+            return false;
+        });
+
+        this._win.connect('focus-in-event', () => {
+            this._wakeFromOcclusion({redraw: true});
             return false;
         });
 
@@ -226,8 +280,11 @@ export class ScoreWindow {
 
         this._win.connect('delete-event', () => {
             this._configPanel.hide();
+            this._thawUpdates();
             this._quietMap.prepareHide();
             this._win.hide();
+            this._pace.setWindowHidden(true);
+            this._stopTick();
             if (this._settings.get_boolean('score-enabled'))
                 this._settings.set_boolean('score-enabled', false);
             return true;
@@ -238,6 +295,10 @@ export class ScoreWindow {
                 return false;
             const [wx, wy] = this._win.get_position();
             const [ww, wh] = this._win.get_size();
+            const prev = this._box;
+            const movedOrResized = !prev
+                || Math.round(prev.x) !== wx || Math.round(prev.y) !== wy
+                || Math.round(prev.width) !== ww || Math.round(prev.height) !== wh;
             if (ww >= MIN_WIN_W && wh >= MIN_WIN_H) {
                 this._box = {x: wx, y: wy, width: ww, height: wh};
                 const under = this._monitors.indexAtPoint(wx + ww / 2, wy + wh / 2);
@@ -245,6 +306,8 @@ export class ScoreWindow {
                     this._monitorIndex = under;
                 this._scheduleSaveGeometry();
             }
+            if (movedOrResized)
+                this._wakeFromOcclusion({redraw: false});
             return false;
         });
 
@@ -256,10 +319,15 @@ export class ScoreWindow {
         this._area.set_vexpand(true);
         this._area.add_events(
             Gdk.EventMask.BUTTON_PRESS_MASK
+            | Gdk.EventMask.ENTER_NOTIFY_MASK
             | Gdk.EventMask.SCROLL_MASK
             | Gdk.EventMask.SMOOTH_SCROLL_MASK,
         );
         this._area.connect('draw', (_a, cr) => this._onDraw(cr));
+        this._area.connect('enter-notify-event', () => {
+            this._wakeFromOcclusion({redraw: true});
+            return false;
+        });
         this._area.connect('size-allocate', (_a, alloc) => {
             const w = Math.max(200, Math.round(alloc.width));
             const h = Math.max(120, Math.round(alloc.height));
@@ -270,7 +338,7 @@ export class ScoreWindow {
                 if (desiredCols !== this._builtCols && this._payload?.score?.notes?.length)
                     this._rebuildLeadSheet();
                 this._syncToolbar();
-                this._area.queue_draw();
+                this._queueDraw();
             }
         });
         this._area.connect('button-press-event', (_a, ev) => this._onCanvasClick(ev));
@@ -287,6 +355,8 @@ export class ScoreWindow {
 
     destroy() {
         this._stopTick();
+        this._thawUpdates();
+        this._detachFrameClock();
         if (this._saveTimerId) {
             GLib.source_remove(this._saveTimerId);
             this._saveTimerId = 0;
@@ -315,6 +385,36 @@ export class ScoreWindow {
 
     get configVisible() {
         return this._configPanel.visible;
+    }
+
+    get tickActive() {
+        return this._tickId !== 0;
+    }
+
+    get occluded() {
+        return this._pace.occluded;
+    }
+
+    get windowHidden() {
+        return this._pace.windowHidden;
+    }
+
+    get drawCount() {
+        return this._drawCount;
+    }
+
+    setDisplaySuspended(suspended) {
+        const {changed, shouldDraw} = this._pace.setDisplaySuspended(suspended);
+        if (!changed)
+            return;
+        this._syncUpdatesFrozen();
+        if (this._pace.displaySuspended) {
+            this._stopTick();
+            return;
+        }
+        if (shouldDraw || this._toolbarDirty)
+            this._flushDeferred();
+        this._syncTick();
     }
 
     toggleConfigPanel() {
@@ -353,7 +453,7 @@ export class ScoreWindow {
         this._syncVisible();
         this._syncTick();
         this._syncToolbar();
-        this._area.queue_draw();
+        this._queueDraw();
     }
 
     // ----- toolbar
@@ -397,8 +497,9 @@ export class ScoreWindow {
         this._liveBtn.set_tooltip_text('Return to live playback position');
         this._liveBtn.connect('clicked', () => {
             this._manualSystemOffset = 0;
+            this._wakeFromOcclusion({redraw: false});
             this._syncToolbar();
-            this._area.queue_draw();
+            this._queueDraw();
         });
         bar.pack_start(this._liveBtn, false, false, 0);
 
@@ -464,6 +565,11 @@ export class ScoreWindow {
     _syncToolbar() {
         if (!this._zoomBtn)
             return;
+        if (!this._pace.canPaint) {
+            this._toolbarDirty = true;
+            return;
+        }
+        this._toolbarDirty = false;
         const plan = this._planPage();
         const effScale = this._lastPainted?.effectiveScale ?? plan.effectiveScale;
         const pct = Math.round(effScale * 100);
@@ -586,8 +692,9 @@ export class ScoreWindow {
             const nextPage = clamp(curPage + this._manualSystemOffset + delta, 0, maxPage);
             this._manualSystemOffset = nextPage - curPage;
         }
+        this._wakeFromOcclusion({redraw: false});
         this._syncToolbar();
-        this._area.queue_draw();
+        this._queueDraw();
     }
 
     // ----- geometry persistence
@@ -683,13 +790,19 @@ export class ScoreWindow {
                 this._win.set_keep_above(this._settings.get_boolean('score-always-on-top'));
                 if (this._box)
                     this._win.move(Math.round(this._box.x), Math.round(this._box.y));
+                this._pace.setWindowHidden(false);
+                if (this._toolbarDirty || this._pace.dirtyWhilePaused)
+                    this._flushDeferred();
             }
         } else {
             this._configPanel.hide();
+            this._thawUpdates();
             if (this._win.get_visible()) {
                 this._quietMap.prepareHide();
                 this._win.hide();
             }
+            this._pace.setWindowHidden(true);
+            this._stopTick();
         }
     }
 
@@ -757,22 +870,148 @@ export class ScoreWindow {
         return clock.mediaTime + elapsed * (clock.rate || 1);
     }
 
+    _attachFrameClock() {
+        const clock = this._win.get_frame_clock();
+        if (!clock || clock === this._frameClock)
+            return;
+        this._detachFrameClock();
+        this._frameClock = clock;
+        this._afterPaintId = clock.connect('after-paint', () => {
+            this._pace.noteFramePainted(clock.get_frame_counter());
+        });
+    }
+
+    _detachFrameClock() {
+        if (this._frameClock && this._afterPaintId) {
+            this._frameClock.disconnect(this._afterPaintId);
+            this._afterPaintId = 0;
+        }
+        this._frameClock = null;
+    }
+
+    _readFrameTiming(frameCounter) {
+        const clock = this._win.get_frame_clock();
+        if (!clock)
+            return null;
+        let timings = clock.get_timings(frameCounter);
+        if (!timings) {
+            // Pending frame aged out of GDK's 16-frame history ring; inspect the latest entry.
+            const latest = clock.get_frame_counter();
+            const start = clock.get_history_start();
+            for (let c = latest; c >= start; c--) {
+                const candidate = clock.get_timings(c);
+                if (candidate) {
+                    timings = candidate;
+                    break;
+                }
+            }
+        }
+        if (!timings)
+            return null;
+        return {
+            complete: Boolean(timings.get_complete()),
+            presentationTime: timings.get_presentation_time(),
+            refreshInterval: timings.get_refresh_interval(),
+        };
+    }
+
+    _queueDraw() {
+        if (!this._shown || !this._win.get_visible())
+            return;
+        if (this._pace.requestDraw())
+            this._area.queue_draw();
+    }
+
+    _flushDeferred() {
+        if (!this._pace.canPaint)
+            return;
+        if (this._toolbarDirty)
+            this._syncToolbar();
+        this._queueDraw();
+    }
+
+    _thawUpdates() {
+        if (this._frozenGdkWin) {
+            this._frozenGdkWin.thaw_updates();
+            this._frozenGdkWin = null;
+        }
+    }
+
+    _syncUpdatesFrozen() {
+        const wantFrozen = !this._pace.canPaint && this._win.get_visible();
+        const gdkWin = this._win.get_window();
+        if (wantFrozen && gdkWin) {
+            if (this._frozenGdkWin === gdkWin)
+                return;
+            this._thawUpdates();
+            gdkWin.freeze_updates();
+            this._frozenGdkWin = gdkWin;
+        } else {
+            this._thawUpdates();
+        }
+    }
+
+    _wakeFromOcclusion({redraw = true} = {}) {
+        const wasOccluded = this._pace.wakeFromOcclusion();
+        this._syncUpdatesFrozen();
+        if (wasOccluded || redraw) {
+            if (this._toolbarDirty)
+                this._syncToolbar();
+            if (wasOccluded || this._pace.dirtyWhilePaused)
+                this._queueDraw();
+        }
+        this._syncTick();
+    }
+
+    _scheduleTick(intervalMs) {
+        if (this._tickId && this._tickIntervalMs === intervalMs)
+            return;
+        this._stopTick();
+        this._tickIntervalMs = intervalMs;
+        this._tickId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, intervalMs, () => {
+            if (!this._shown || !this._leadSheet || !this._payload?.clock?.playing) {
+                this._tickId = 0;
+                this._tickIntervalMs = 0;
+                return GLib.SOURCE_REMOVE;
+            }
+            const action = this._pace.onTick(frame => this._readFrameTiming(frame));
+            if (action === 'stop') {
+                this._tickId = 0;
+                this._tickIntervalMs = 0;
+                this._syncUpdatesFrozen();
+                return GLib.SOURCE_REMOVE;
+            }
+            if (action === 'wait') {
+                if (this._pace.waitTicks >= WAIT_BACKOFF_TICKS && this._tickIntervalMs !== WAIT_POLL_MS) {
+                    this._tickId = 0;
+                    this._tickIntervalMs = 0;
+                    this._scheduleTick(WAIT_POLL_MS);
+                    return GLib.SOURCE_REMOVE;
+                }
+                return GLib.SOURCE_CONTINUE;
+            }
+            this._area.queue_draw();
+            if (this._tickIntervalMs !== PLAYHEAD_TICK_MS) {
+                this._tickId = 0;
+                this._tickIntervalMs = 0;
+                this._scheduleTick(PLAYHEAD_TICK_MS);
+                return GLib.SOURCE_REMOVE;
+            }
+            return GLib.SOURCE_CONTINUE;
+        });
+    }
+
     _syncTick() {
-        const want = this._shown && Boolean(this._leadSheet) && Boolean(this._payload?.clock?.playing);
+        const want = this._shown
+            && this._win.get_visible()
+            && this._pace.canPaint
+            && Boolean(this._leadSheet)
+            && Boolean(this._payload?.clock?.playing);
         if (!want) {
             this._stopTick();
             return;
         }
-        if (this._tickId)
-            return;
-        this._tickId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, PLAYHEAD_TICK_MS, () => {
-            if (!this._shown || !this._leadSheet || !this._payload?.clock?.playing) {
-                this._tickId = 0;
-                return GLib.SOURCE_REMOVE;
-            }
-            this._area.queue_draw();
-            return GLib.SOURCE_CONTINUE;
-        });
+        this._scheduleTick(PLAYHEAD_TICK_MS);
     }
 
     _stopTick() {
@@ -780,6 +1019,7 @@ export class ScoreWindow {
             GLib.source_remove(this._tickId);
             this._tickId = 0;
         }
+        this._tickIntervalMs = 0;
     }
 
     // ----- drawing
@@ -798,6 +1038,7 @@ export class ScoreWindow {
     }
 
     _onDraw(cr) {
+        this._drawCount++;
         const alloc = this._area.get_allocation();
         const width = Math.max(1, Math.round(alloc.width));
         const height = Math.max(1, Math.round(alloc.height));
@@ -875,6 +1116,7 @@ export class ScoreWindow {
     _onCanvasClick(ev) {
         if (ev.get_event_type() !== Gdk.EventType.BUTTON_PRESS)
             return false;
+        this._wakeFromOcclusion({redraw: true});
         const [, button] = ev.get_button();
         if (button === 3) {
             this.toggleConfigPanel();
@@ -903,6 +1145,7 @@ export class ScoreWindow {
 
         // Ctrl+wheel zooms smoothly 60%..350% and auto-reflows immediately!
         if (ctrl) {
+            this._wakeFromOcclusion({redraw: false});
             const step = this._currentScale() >= 2.0 ? 0.12 : 0.08;
             const nextScale = clamp(Math.round((this._currentScale() - delta * step) * 100) / 100, 0.6, 3.5);
             this._scalePreview = nextScale;
@@ -910,7 +1153,7 @@ export class ScoreWindow {
             if (this._effectiveBarsPerSystem() !== this._builtCols)
                 this._rebuildLeadSheet();
             this._syncToolbar();
-            this._area.queue_draw();
+            this._queueDraw();
             if (this._scaleCommitId)
                 GLib.source_remove(this._scaleCommitId);
             this._scaleCommitId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, SCROLL_COMMIT_MS, () => {
@@ -943,7 +1186,10 @@ export class ScoreWindow {
 
     _onSettingChanged(key) {
         if (key === 'score-always-on-top') {
-            this._win.set_keep_above(this._settings.get_boolean('score-always-on-top'));
+            const onTop = this._settings.get_boolean('score-always-on-top');
+            this._win.set_keep_above(onTop);
+            if (onTop)
+                this._wakeFromOcclusion({redraw: true});
             this._syncToolbar();
             return;
         }
@@ -958,7 +1204,7 @@ export class ScoreWindow {
             this._rebuildLeadSheet();
         if (LOOK_KEYS.has(key)) {
             this._syncToolbar();
-            this._area.queue_draw();
+            this._queueDraw();
         }
     }
 }
